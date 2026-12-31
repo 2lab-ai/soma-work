@@ -98,6 +98,8 @@ reviews: [`.prd/51-project-chat-architecture.md`](../../.prd/51-project-chat-arc
 
 ## Evidence
 
+- What tasks ask, and what is done with them: `src/projects/chat/{requests,grades,ground,acts,act-desk}.ts`.
+
 - Code: `src/projects/chat/`, `src/agent-runtime/host-tool-turn.ts`, `src/task-turn/thread-handover.ts`,
   `src/projects/cut-turns.ts`, `src/conversation/project-chat.ts`, `src/conversation/projects-chat-client.ts`.
 - Tests: `src/projects/chat/__tests__/`, `src/conversation/__tests__/project-chat.test.ts`,
@@ -119,5 +121,19 @@ reviews: [`.prd/51-project-chat-architecture.md`](../../.prd/51-project-chat-arc
 > as merges are read (they have no common form). The price is one short model call for each task an approval goes to, about
 > five seconds. How often it is wrong is measured (`probe-approval-reader.ts`), and so is what the chat makes of it
 > (`probe-project-chat.ts`, S17–S21).
+
+> **2026-12-31, later. The project answers what tasks ask, and does with them what their person can.** Until then every
+> question and permission went to a person, also what they had ordered hours before. The owner asked for grades: only what
+> matters most goes to them, always, and what they have ordered is done.
+> The host grades (`grades.ts`), because a model that has read a task can be talked into a lower grade. Ordinary questions
+> and calls the bot's own look finds right are the project's. Everything that cannot be undone needs the person's word: from
+> this message, from a post of theirs of the last day, or from the instructions, found by the host and read by the second
+> reading with all they wrote since (`ground.ts`). Nothing else is a word: no task's result, no other person's post.
+> What is done with a task goes through the route its page uses, as that person (`acts.ts`, `requestAs`), so there is one
+> place that says what they may do. What ends work or loses something needs their word too, or is offered with a yes and a
+> no. A call the bot advises against is allowed by the person's explicit word, since the card with the advice was before
+> them; the project alone never allows one.
+> Not chosen: a tool for each act (forty tools are read at every turn; one with a table is not); a list of words in the host
+> for what counts as an order (tried, and wrong in both directions, as with approvals).
 
 > **2026-12-30.** The task beside the chat is no longer the dashboard’s card in a frame: the project page draws the conversation itself (`src/conversation/project-task.ts`, `projects-sheet-client.ts`). The frame loaded the whole dashboard at every press (0.8 s and 88 requests on an idle machine). It stays behind **자세히** for the plan, the goal, the work log and the code changes.

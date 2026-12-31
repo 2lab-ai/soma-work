@@ -37,7 +37,7 @@ PreToolUse 훅 / MCP 권한서버 = 위 결정의 **집행자**일 뿐, 독자 �
 | 모드/기본값 해석 | `policy/permission-mode.ts` | 단일 정의 |
 | grant 영속 | 단일 grant store | CAS + atomic |
 | 집행(프롬프트/차단) | hooks · MCP 권한서버 · action handler | **결정 금지, 집행만** |
-| 프롬프트에 대한 사람의 답 | `src/permission-prompt-response.ts` 한 곳 | Slack 단추 · 대시보드 · 프로젝트 채팅이 모두 이 함수로. 채팅에서 한 승인은 사람이 그 턴에 쓴 말을 호스트가 확인하고 두 번째 읽기가 같은 뜻으로 읽은 것만(`src/projects/chat/{approvals,reader}.ts`, ADR 0006) |
+| 프롬프트에 대한 사람의 답 | `src/permission-prompt-response.ts` 한 곳 | Slack 단추 · 대시보드 · 프로젝트 채팅이 모두 이 함수로. 채팅에서 한 승인은 그 사람이 쓴 말(그 턴의 말, 하루 안의 글, 지침)을 호스트가 찾고 두 번째 읽기가 같은 뜻으로 읽은 것만(`src/projects/chat/{approvals,ground,reader}.ts`, ADR 0006). 프로젝트가 스스로 하는 답(`byProject`)은 거절이거나 봇의 검토가 괜찮다고 한 것만 — 그 검사는 이 함수 안에 있다 |
 
 ## 새 권한 분기 추가 시
 

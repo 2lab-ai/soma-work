@@ -331,7 +331,7 @@ export function putIntoProject(
       '이 서버에서는 멈춰 있는 작업만 프로젝트에 넣을 수 있습니다. 샌드박스 밖에서 실행하던 일이나 남은 프로세스가 있을 수 있습니다. 작업이 끝난 뒤 다시 넣거나, 프로젝트에서 새 작업으로 시작해 주세요',
     );
   }
-  // It could not go on in there, and there is no way back out.
+  // It could not go on in there.
   const held = projectSandboxRefusal(by);
   if (held) return refuse(409, held.text);
   const joined = projectVault().join(projectId, {
