@@ -120,10 +120,16 @@ describe('the 프로젝트 strip', () => {
       }),
     ]);
     expect(all('img')).toEqual([]);
-    expect(texts('.ps-who')).toEqual([evil]);
+    expect(texts('.ps-who')).toEqual([`소유자 ${evil}`]);
     expect(texts('.ps-counts span')).toEqual(['답 필요 1', '진행 중 2']);
     expect(texts('.ps-now')).toEqual([`${evil}실패로 멈춤`, 'Write the notes진행 중', 'In the line차례 기다림']);
     expect(all('.ps-card')[0].getAttribute('href')).toBe('/dashboard/projects/a');
+  });
+
+  it('every card names its owner; the viewer’s own says so after the name', async () => {
+    await shown([project('a', { mine: true, ownerName: 'Zhuge' }), project('b', { ownerName: 'Lee "Jay" Kim' })]);
+    expect(texts('.ps-who')).toEqual(['소유자 Zhuge (나)', '소유자 Lee "Jay" Kim']);
+    expect(all('.ps-who').map((el) => el.getAttribute('title'))).toEqual(['Zhuge (나)', 'Lee "Jay" Kim']);
   });
 
   it('a change keeps the focus on its card', async () => {
