@@ -145,7 +145,11 @@ import {
   setCodeChangesRefresher,
   setCodeChangesSessionOf,
 } from './conversation/code-changes-routes';
-import { noteInstructionStage, setInstructionProgressListener } from './conversation/instruction-progress';
+import {
+  noteInstructionStage,
+  setInstructionProgressListener,
+  whileUnderWay,
+} from './conversation/instruction-progress';
 import { setMailboxRoutesSessionOwner } from './conversation/mailbox-routes';
 import type { NewTaskAttachment } from './conversation/new-task';
 import { createNewTaskProvider, createSlackSteerUploader } from './conversation/new-task-provider';
@@ -1807,11 +1811,9 @@ async function start() {
           return { ts: result.ts as string | undefined };
         };
         // Not awaited to its end: the turn runs on; a later held message queues behind it.
-        void slackHandler
-          .handleMessage(event as any, say)
-          .catch((error) =>
-            logger.error('Approved instruction failed to run', { requestId: request.requestId, error }),
-          );
+        void whileUnderWay(request.sessionKey, held.event.dashboardClientRef, () =>
+          slackHandler.handleMessage(event as any, say),
+        ).catch((error) => logger.error('Approved instruction failed to run', { requestId: request.requestId, error }));
       },
       broadcast: () => broadcastSessionUpdate(),
       links: (request) => ({

@@ -151,6 +151,10 @@ export function createPermissionRequest(input: CreatePermissionRequestInput): Cr
       req.requesterId === input.requesterId &&
       req.skillName === input.skillName &&
       req.operation === input.operation &&
+      // Meant for a task that has left this thread since, it runs nothing any more: the one here asks for itself.
+      req.meantFor?.task === input.meantFor?.task &&
+      // Nor for a next step of an answer that is not the last any more.
+      req.meantFor?.after === input.meantFor?.after &&
       (input.ownerId !== ENV_SKILL_GRANT_OWNER || (req.channel === input.channel && req.threadTs === input.threadTs)) &&
       // An environment user's request runs the requester's words as an admin: only the very same words in the same
       // thread are the same request, so an admin never approves one message and runs another.
