@@ -618,7 +618,7 @@ export class ProjectChats {
     });
 
     const given = chat.ordersFor(turn.id, runId, turn.postIds);
-    for (const order of given) tools.recall(order);
+    for (const order of chat.triedFor(turn.id, runId, turn.postIds)) tools.recall(order);
 
     let result: Awaited<ReturnType<ChatHost['think']>>;
     try {

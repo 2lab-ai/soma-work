@@ -18,7 +18,7 @@ import type { ConversationSession } from '../../types';
 import { byNumber, type ProjectBoard, waitingInLine } from '../board';
 import { type Project, type ProjectTask, projectVault } from '../vault';
 import type { ProjectOrderSend } from './order-route';
-import { type ChatFileData, type ChatHost, fitsWait, type OrderSent, type TaskWait } from './port';
+import { type ChatFileData, type ChatHost, fitsWait, type OrderSent, type Reminder, type TaskWait } from './port';
 import { reminderMessage } from './reminder';
 import type { ChatOrder } from './store';
 import { saidIn } from './words';
@@ -292,10 +292,13 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       await deps.tell(userId, () => {
         // Slack takes its time: they may have answered, or may not see it any more.
         const tasks = byNumber(deps.board(project));
-        const open = waits.filter(({ taskId, wait }) => {
-          const task = tasks.get(taskId);
-          const live = deps.live(taskId);
-          return !!task && !!live && waitsOf(live).some(({ id }) => id === wait) && deps.reads(project, userId, task);
+        const open = waits.flatMap((each): Reminder[] => {
+          const task = tasks.get(each.taskId);
+          const live = deps.live(each.taskId);
+          const wait = live && waitsOf(live).find(({ id }) => id === each.wait);
+          if (!task || !wait || !deps.reads(project, userId, task)) return [];
+          // Of a form that is answered in part only what is still open.
+          return [each.kind === 'question' ? { ...each, text: wait.text } : each];
         });
         return open.length && deps.hears(userId) ? reminderMessage(project.name, open, linkOf, page) : undefined;
       });

@@ -155,7 +155,7 @@ const lettersOf = (text: string): string[] => {
 export function partOf(
   said: string,
   words: string,
-): { text: string; whole: boolean; sentence: string } | 'cut' | undefined {
+): { text: string; whole: boolean; under: string } | 'cut' | undefined {
   // Compared in one spelling of its letters, given back in theirs.
   const letters = lettersOf(said);
   const all = letters.map((each) => each.normalize('NFC')).join('');
@@ -178,16 +178,15 @@ export function partOf(
     for (const { 0: text, index } of all.matchAll(new RegExp(pattern, 'g'))) {
       const before = all.slice(0, index);
       const after = all.slice(index + text.length);
-      const starts = !before.trim() || (/(\n|。|[.!?…]["'”’)\]]*\s)\s*$/.test(before) && !SHORT_FORM.test(before));
-      // The stop of a number or a file's name is no end: "0.5 seconds".
-      const ends =
-        !after.trim() ||
-        /^\s*\n/.test(after) ||
-        /。$/.test(text) ||
-        (/[.!?…]["'”’)\]]*$/.test(text) && /^\s/.test(after) && !SHORT_FORM.test(text));
-      if (starts && ends) {
-        const sentence = sentenceAround(all, index, index + text.length);
-        return { text: original(index, index + text.length), whole: text === all.trim(), sentence };
+      if (endsHere(before, text) && endsHere(text, after)) {
+        // The lines over it that say what the ones below are: “Private:”.
+        const under = (
+          before
+            .split(/\n\s*\n/)
+            .pop()
+            ?.match(/^.*[:：][ \t]*$/gm) ?? []
+        ).join('\n');
+        return { text: original(index, index + text.length), whole: text === all.trim(), under };
       }
       cut = true;
     }
@@ -195,16 +194,17 @@ export function partOf(
   return cut ? 'cut' : undefined;
 }
 
-/** The whole of the sentence a part is from. A stop before a small letter may be none: what is said before it counts. */
-function sentenceAround(all: string, from: number, to: number): string {
-  let start = 0;
-  for (const { 0: stop, index } of all.matchAll(/\n|。|[.!?…]["'”’)\]]*\s+(?!\s|\p{Ll})/gu)) {
-    const next = index + stop.length;
-    if (SHORT_FORM.test(all.slice(0, next))) continue;
-    if (next >= to) return all.slice(start, next);
-    if (next <= from) start = next;
-  }
-  return all.slice(start);
+/**
+ * Whether a sentence or a line is over between these two. Rather no than yes: what goes on in a small letter, or after a
+ * comma, may say when or for whom, and the stop of a quote inside a sentence, a number ("0.5") or a short form is none.
+ */
+function endsHere(before: string, after: string): boolean {
+  if (!before.trim() || !after.trim()) return true;
+  const gap = `${before.match(/\s*$/)?.[0]}${after.match(/^\s*/)?.[0]}`;
+  if (/\n\s*\n/.test(gap)) return true;
+  if (/^\s*\p{Ll}/u.test(after) || /[,:;、，：；]\s*$/.test(before)) return false;
+  if (gap.includes('\n') || /[。！？]["'”’」』)\]]*\s*$/.test(before)) return true;
+  return gap !== '' && /[.!?…]["'”’)\]]*\s*$/.test(before) && !SHORT_FORM.test(before);
 }
 
 /** The stop of a short form ends no sentence. Rather one sentence too long than half of one. */
@@ -212,10 +212,11 @@ const SHORT_FORM =
   /(^|[\s("'])([A-Za-z]|e\.g|i\.e|etc|vs|cf|al|nr|mr|mrs|ms|dr|st|approx|ca|resp|incl|excl|pp?|fig|inc|corp|ltd|llc|jr|sr)\.\s*$/i;
 
 /** Whether there is more than one sentence or line in it: then a part of it can be meant for somebody else. */
-export const severalSentences = (text: string): boolean => /(\n|。|[.!?…]["'”’)\]]*\s)\s*\S/.test(text.trim());
+export const severalSentences = (text: string): boolean => /(\n|[。！？]|[.!?…]["'”’)\]]*\s)\s*\S/.test(text.trim());
 
 /** Words by which people say themselves that something is not for everyone. */
-const SAID_PRIVATE = /비공개|비밀|기밀|대외비|\b(private(ly)?|confidential|secret(ly)?|off the record|DMs?)\b/i;
+const SAID_PRIVATE =
+  /비공개|비밀(?!번호)|기밀|대외비|\b(private(ly)?|confidential|secret(ly)?|off[\s-]+the[\s-]+record|DMs?)\b/i;
 export const saidPrivate = (text: string): boolean => SAID_PRIVATE.test(text.normalize('NFC'));
 
 /** The same words again are the same order, however they are spaced. */

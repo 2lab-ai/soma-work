@@ -637,9 +637,13 @@ export class ChatStore {
    * itself because of them.
    */
   ordersFor(turnId: string, runId: string, postIds: readonly string[]): ChatOrder[] {
+    return this.triedFor(turnId, runId, postIds).filter((order) => order.state !== 'refused');
+  }
+
+  /** … and what it gave in vain: that it had read something private then still holds. */
+  triedFor(turnId: string, runId: string, postIds: readonly string[]): ChatOrder[] {
     return this.read().orders.filter(
       (order) =>
-        order.state !== 'refused' &&
         order.runId !== runId &&
         (order.runId.startsWith(`${turnId}#`) ||
           (!order.own && (order.posts ?? [order.rootPostId]).some((id) => postIds.includes(id)))),
