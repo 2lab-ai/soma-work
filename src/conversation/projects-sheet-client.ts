@@ -956,7 +956,12 @@ function tsInit() {
     _ts.follow = list.scrollHeight - list.scrollTop - list.clientHeight < TS_NEAR;
     if (_ts.follow) pjShow('ts-down', false);
   }, { passive: true });
-  if (window.ResizeObserver) new ResizeObserver(function () { if (_ts.follow) tsEnd(); }).observe(pjEl('ts-posts'));
+  // More is said, or there is less room for it: a phone was folded, the field grew.
+  if (window.ResizeObserver) {
+    var end = new ResizeObserver(function () { if (_ts.follow) tsEnd(); });
+    end.observe(pjEl('ts-posts'));
+    end.observe(pjEl('ts-scroll'));
+  }
   var page = pjEl('pp');
   // A task someone is about to open is read already when they press.
   ['pointerover', 'focusin', 'pointerdown'].forEach(function (what) {

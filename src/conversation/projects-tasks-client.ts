@@ -48,6 +48,9 @@ function ppPaint() {
   pjPaint(pjEl('pp-name'), esc(p.name));
   pjPaint(pjEl('pp-goal'), esc(p.goal));
   pjShow('pp-goal', !!p.goal);
+  // A small screen has no line for it above. The context has it as well, for whoever may read that.
+  pjPaint(pjEl('pp-goal-in').lastElementChild, esc(p.goal));
+  pjShow('pp-goal-in', !!p.goal && !ppCan('inside'));
   pjPaint(pjEl('pp-cost'), '누적 비용 <b>' + pjMoney(v.costUsd) + '</b>');
   pjShow('pp-owner', !ppCan('own'));
   pjPaint(pjEl('pp-owner'), '만든 사람 <b>' + esc(ppOwnerName()) + '</b>');
@@ -156,11 +159,12 @@ function ppRow(t) {
   var href = ppTaskHref(t);
   var note = PP_NOTES[t.note];
   // Why it failed, or what never got its answer, comes before what it had done.
-  var say = (t.note === 'failed' && t.error) || (t.note === 'interrupted' && ppLost(t)) || t.result || (t.request !== name ? t.request : '');
+  var why = (t.note === 'failed' && t.error) || (t.note === 'interrupted' && ppLost(t)) || '';
+  var say = why || t.result || (t.request !== name ? t.request : '');
   return '<span class="pt-mark" aria-hidden="true">' + (PP_MARKS[t.note] || PP_MARKS[t.group] || '') + '</span><div class="pt-main">'
     + '<div class="pt-line">' + (href ? '<a class="pt-title" href="' + escAttr(href) + '" title="' + escAttr(name) + '" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('task:' + t.taskId) + '">' + esc(name) + '</a>' : '<span class="pt-title" title="' + escAttr(name) + '">' + esc(name) + '</span>')
     + (note ? ppChip(note.label, note.tone) : '') + (t.joinedLate ? ppChip('중간에 넣은 작업', 'idle') : '') + (t.damaged ? ppChip('기록을 읽지 못한 작업', 'fail') : '') + '</div>'
-    + (say ? '<p class="pt-say" title="' + escAttr(say) + '" data-act="ppSay">' + esc(say) + '</p>' : '')
+    + (say ? '<p class="pt-say' + (why ? ' is-why' : '') + '" title="' + escAttr(say) + '" data-act="ppSay">' + esc(say) + '</p>' : '')
     + '<div class="pt-foot">' + ppLinksHtml(t) + (t.ownerName ? '<span>' + esc(t.ownerName) + '</span>' : '') + '<span>' + pjMoney(t.costUsd) + '</span><span>' + pjAgo(t.lastActivityAt) + '</span>' + ppSlackHtml(pjHref(t.threadUrl), t.taskId)
     + (t.reopen ? '<button type="button" class="ui-btn is-sm pt-more" data-act="ppReopen" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('pick:' + t.taskId) + '">다시 열기</button>' : '')
     + '</div></div>';
@@ -374,7 +378,7 @@ function ppInit() {
   // may get narrower.
   if (window.ResizeObserver) {
     // Whoever has scrolled the row themselves is looking for another tab.
-    var grown = new ResizeObserver(function () { if (!_pp.rowMoved) ppShowTab(); });
+    var grown = new ResizeObserver(function () { if (_pp.rowMoved) ppTabsMore(); else ppShowTab(); });
     ['wheel', 'touchmove', 'pointerdown'].forEach(function (move) {
       pjEl('pp-tabs').addEventListener(move, function (e) {
         // A wheel that only goes up and down does not move the row.

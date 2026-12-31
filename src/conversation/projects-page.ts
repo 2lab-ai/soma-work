@@ -190,6 +190,10 @@ body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; 
 .pp-back svg { width: 13px; height: 13px; }
 .pp-head h1 { grid-area: name; font-size: 16px; font-weight: 650; line-height: 1.35; letter-spacing: -0.01em; }
 .pp-goal-box { grid-area: goal; display: grid; justify-items: start; }
+/* Only where the header has no line for it. */
+.pp-goal-in { display: none; font-size: 13.5px; color: var(--text-secondary); }
+.pp-goal-in h3 { font-size: 12.5px; font-weight: 600; }
+.pp-goal-in p { white-space: pre-line; overflow-wrap: anywhere; }
 #pp-goal { --lines: 1; max-width: 72ch; font-size: 13px; color: var(--text-secondary); white-space: pre-line; }
 .pp-head-end { grid-area: acts; display: flex; align-items: center; gap: 8px; }
 #pp-cost { grid-area: cost; font-size: 13px; line-height: 34px; color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -548,22 +552,23 @@ label.ts-choice > span { display: grid; gap: 2px; }
   :is(.pp-back, #pp-settings) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .pp-head h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pp-goal-box { display: none; }
+  .pp-goal-in:not([hidden]) { display: block; }
   .pp-tabs { padding: 4px 8px; }
 }
 /* No room for two: the chat is the first tab, and what stood beside it the others. */
 @media (max-width: 899px) {
   .pp { grid-template: "head" auto "tabs" auto "main" minmax(0, 1fr) / minmax(0, 1fr); }
   /* The way back leads to the list, where the bar of the whole site is. */
-  body:has(.pp-head:not([hidden])) .topbar { display: none; }
+  body:has(#pp:not([hidden]) > .pp-head:not([hidden])) .topbar { display: none; }
   .pp-head { padding-top: max(4px, env(safe-area-inset-top)); border-bottom: 0; }
   /* An open task is a screen of its own; its way back leads here. */
   .pp.is-reading[data-tab="tasks"] :is(.pp-head, .pp-tabs) { display: none; }
   #ts-head { display: grid; grid-template: "back name stop card out" auto "back meta stop card out" auto / auto minmax(0, 1fr); grid-auto-columns: auto; gap: 0 6px; padding: 5px 8px; padding-top: max(5px, env(safe-area-inset-top)); }
   #ts-back { grid-area: back; }
   #ts-head #ts-name { grid-area: name; font-size: 15px; }
-  #ts-meta { grid-area: meta; flex-wrap: nowrap; gap: 8px; padding-left: 0; overflow-x: clip; white-space: nowrap; }
-  #ts-meta > .ui-status { flex: none; }
-  #ts-meta > a { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* Its links are more than fit: the line scrolls. */
+  #ts-meta { grid-area: meta; flex-wrap: nowrap; gap: 12px; margin: -10px 0; padding: 10px 0; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
+  #ts-meta > * { flex: none; }
   #ts-stop { grid-area: stop; }
   #ts-card { grid-area: card; }
   #ts-out { grid-area: out; }
@@ -580,11 +585,11 @@ label.ts-choice > span { display: grid; gap: 2px; }
   .ts-scroll { padding: 12px; }
 }
 @media (max-width: 599px) {
-  /* Both are in the task's card, too (자세히), and the cost of all in 사용량. */
-  #ts-out, #pp-cost, #ts-meta > span:not(.ui-status) { display: none; }
+  /* The task's own card has both (자세히), and 사용량 the cost of all. One without a card keeps its way out. */
+  #ts-card:not([hidden]) + #ts-out, #pp-cost, #ts-meta > span:not(.ui-status) { display: none; }
 }
 /* A folded phone on its side: name and tabs share a row. */
-@media (max-width: 899px) and (max-height: 480px) {
+@media (min-width: 560px) and (max-width: 899px) and (max-height: 480px) {
   .pp { grid-template: "head tabs" auto "main main" minmax(0, 1fr) / minmax(0, 21em) minmax(0, 1fr); }
   .pp-head { border-bottom: 1px solid var(--border); padding-right: 4px; }
   #pp-cost, #pp-owner { display: none; }
@@ -592,12 +597,14 @@ label.ts-choice > span { display: grid; gap: 2px; }
 /* Read at arm's length, pressed with a finger. */
 @media (pointer: coarse) {
   .mm-tidy-row { min-height: 44px; align-items: center; }
+  /* Where the links wrap, the padding of one line does not lie over the next. */
+  .pt-foot { row-gap: 16px; }
   .pt-foot a { margin: -8px 0; padding: 11px 0; }
   .pt-title { font-size: 15px; }
   /* The whole row opens the task; what else it has lies over that. */
   .pt { position: relative; }
   a.pt-title::after { content: ''; position: absolute; inset: 0; }
-  .pt-foot :is(a, button) { position: relative; z-index: 1; }
+  .pt-say.is-why, .pt-foot :is(a, button) { position: relative; z-index: 1; }
   .pt-say { font-size: 14px; }
   .pt-foot { font-size: 13px; }
   .ch-chip { min-height: 40px; }
@@ -610,6 +617,7 @@ label.ts-choice > span { display: grid; gap: 2px; }
   .pp :is(.ch-say, .ch-text), #ts-posts :is(.ch-say, .ch-text) { font-size: 16px; }
   .ch-who, .ch-line, #ts-meta, .ts-added, .ts-host { font-size: 13px; }
   .ch-chip, .ch-idea p, #ts-ask pre { font-size: 14px; }
+  #ts-meta { row-gap: 20px; }
   #ts-meta a { margin: -10px 0; padding: 10px 0; }
   #ts-ask { font-size: 15px; }
   #ts-ask h3, #ts-ask legend { font-size: 15.5px; }
@@ -841,6 +849,7 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
       <div id="ts-body" hidden></div>
     </section>
     <section class="pp-tasks" id="pp-tasks" aria-label="작업">
+      <div class="pp-goal-in" id="pp-goal-in" hidden><h3>목표</h3><p></p></div>
       <section class="ui-card pa" id="pa" aria-labelledby="pa-h" hidden>
         <header><h2 id="pa-h">허락을 기다리는 지시</h2><span class="ui-count" id="pa-n" data-tone="wait"></span></header>
         <ul class="is-body" id="pa-rows"></ul>

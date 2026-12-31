@@ -557,7 +557,12 @@ function chInit() {
     if (_ch.follow) pjShow('ch-down', false);
   }, { passive: true });
   // Pictures and fonts come later than the words.
-  if (window.ResizeObserver) new ResizeObserver(function () { if (_ch.follow) chEnd(); }).observe(pjEl('ch-posts'));
+  // More is said, or there is less room for it: a phone was folded, the field grew.
+  if (window.ResizeObserver) {
+    var end = new ResizeObserver(function () { if (_ch.follow) chEnd(); });
+    end.observe(pjEl('ch-posts'));
+    end.observe(pjEl('ch-scroll'));
+  }
   var lib = pjEl('ch-posts').getAttribute('data-md');
   if (lib) import(lib).then(function (md) { _ch.md = md; chPaint(); tsPaint(); }).catch(function () {});
   chRead();
