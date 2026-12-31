@@ -1779,3 +1779,32 @@ describe('project config root (env-access #1242)', () => {
     expect(options.projectConfigRoot).toBe(ROOT);
   });
 });
+
+describe('a turn that does a cron job’s work (#1584)', () => {
+  it('asks the jobs file at every call what the job may do; any other turn has nothing to ask', async () => {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const file = path.join(DATA_DIR, 'cron-jobs.json');
+    const job = { id: 'j1', name: 'report', owner: SAFE_USER, channel: 'C123', threadTs: null };
+    const declare = (outputChannels: string[]) =>
+      fs.writeFileSync(file, JSON.stringify({ jobs: [{ ...job, outputChannels }] }));
+    const outputOf = async (cronJobId?: string) => {
+      const deps = makeDeps();
+      // The stamp of the card alone gives nothing: a card takes other people's words too.
+      const cronWork = { job: 'j1', now: true };
+      const session = { cronJob: { id: 'j1', name: 'report' }, cronWork } as ConversationSession;
+      const slackContext = { ...makeSlackContext(), ...(cronJobId ? { cronJobId } : {}) };
+      await buildStreamOptions({ queryEnv: {}, slackContext, session }, deps);
+      return vi.mocked(deps.mcpConfigBuilder.buildConfig).mock.calls[0][0]?.jobOutput;
+    };
+    declare(['C0A']);
+    try {
+      const jobOutput = await outputOf('j1');
+      expect(jobOutput?.()).toEqual({ id: 'j1', job: 'report', owner: SAFE_USER, channels: ['C0A'] });
+      declare([]);
+      expect(jobOutput?.()?.channels).toEqual([]);
+      expect(await outputOf()).toBeUndefined();
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
+  });
+});

@@ -286,7 +286,7 @@ describe('SessionInitializer — bot-thread migration copies goal (#1082)', () =
         thread_ts: '111.222',
         ts: '111.337',
         text: '대시보드 지시',
-        routeContext: { compactRedispatch: true, actorUnknown: true },
+        routeContext: { compactRedispatch: true, actorUnknown: true, cronJobId: 'j1' },
       } as any,
       '/test/dir',
     );
@@ -294,7 +294,14 @@ describe('SessionInitializer — bot-thread migration copies goal (#1082)', () =
     expect(result.halted).toBe(true);
     expect(live.compactPendingDispatches).toEqual([
       {
-        ctx: { channel: 'C123', threadTs: '111.222', user: 'U123', ts: '111.337', actorUnknown: true },
+        ctx: {
+          channel: 'C123',
+          threadTs: '111.222',
+          user: 'U123',
+          ts: '111.337',
+          actorUnknown: true,
+          cronJobId: 'j1',
+        },
         text: '대시보드 지시',
       },
     ]);

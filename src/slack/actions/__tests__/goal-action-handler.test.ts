@@ -477,4 +477,26 @@ describe('GoalActionHandler — the objective edit moves the epoch through bumpE
     expect(session.goal?.evalBackoffUntil).toBeUndefined();
     expect(session.goal?.evalRetryReason).toBeUndefined();
   });
+
+  it('#1584: the owner’s new words sign the goal, not the skill of whoever set it', async () => {
+    const edit = async (signedBy: string | undefined) => {
+      const session = makeSession({ goal: makeGoal({ openingPrompt: 'the skill’s text', signedBy }) });
+      const { handler } = makeHandler(session);
+      const view = {
+        private_metadata: encodeGoalActionValue({
+          sessionKey: SESSION_KEY,
+          goalId: 'goal-1',
+          channel: 'C1',
+          threadTs: 'T1',
+        }),
+        state: { values: { goal_update_block: { goal_update_input: { value: '새 목표' } } } },
+      };
+      await handler.handleUpdateSubmit(vi.fn().mockResolvedValue(undefined), { user: { id: 'U-owner' }, view });
+      return session.goal;
+    };
+    const taken = await edit(undefined);
+    expect(taken?.signedBy).toBe('U-owner');
+    expect(taken?.openingPrompt).toBeUndefined();
+    expect(await edit('U-owner')).toMatchObject({ signedBy: 'U-owner', openingPrompt: 'the skill’s text' });
+  });
 });

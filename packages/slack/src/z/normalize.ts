@@ -36,6 +36,8 @@ export interface NormalizeInput {
   threadTs?: string;
   teamId: string;
   respond: ZRespond;
+  /** #1584 — nobody the host knows said it. */
+  unsigned?: boolean;
 }
 
 /**
@@ -59,5 +61,6 @@ function makeZInvocation(input: NormalizeInput, remainder: string, rawText: stri
     threadTs: input.threadTs,
     teamId: input.teamId,
     respond: input.respond,
+    ...(input.unsigned ? { unsigned: true } : {}),
   };
 }

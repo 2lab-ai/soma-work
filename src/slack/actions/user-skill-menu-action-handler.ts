@@ -635,6 +635,7 @@ export class UserSkillMenuActionHandler {
       await this.ctx.messageHandler(
         {
           user: value.requesterId,
+          saidBy: value.requesterId,
           channel,
           thread_ts: threadTs,
           ts: messageTs ?? '',
@@ -698,6 +699,7 @@ export class UserSkillMenuActionHandler {
     await this.ctx.messageHandler(
       {
         user: value.requesterId,
+        saidBy: value.requesterId,
         channel,
         thread_ts: threadTs,
         ts: messageTs ?? '',

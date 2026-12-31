@@ -330,6 +330,12 @@ describe('auto-compact interception keeps a host turn a host turn', () => {
     expect(session.pendingEventContext).toMatchObject({ user: 'U1', actorUnknown: true });
   });
 
+  it('#1584: a turn that does a cron job’s work is parked as one', async () => {
+    const { session, processor } = setup();
+    await processor.routeCommand(ev({ synthetic: true, routeContext: { cronJobId: 'j1' } }), vi.fn() as any);
+    expect(session.pendingEventContext).toMatchObject({ user: 'U1', hostTurn: true, cronJobId: 'j1' });
+  });
+
   it('a replayed host turn intercepted again stays one', async () => {
     const { session, processor } = setup();
     await processor.routeCommand(ev({ routeContext: { compactRedispatch: true, hostTurn: true } }), vi.fn() as any);

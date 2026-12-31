@@ -89,6 +89,13 @@ function crRunHtml(run) {
   return '<li><span class="cr-run" data-status="' + escAttr(run.status) + '">' + (href ? '<a href="' + escAttr(href) + '">' + word + '</a>' : word) + '</span> ' + pjAgo(run.at)
     + (run.why ? '<span class="cr-why">' + esc(run.why) + '</span>' : '') + '</li>';
 }
+function crOutputs(j) {
+  if (!j.outputs) return '';
+  return '<span>게시 채널: ' + j.outputs.map(function (id) {
+    var known = _pjCtx && pjFind(_pjCtx.channels, 'id', id);
+    return esc(known ? '#' + known.name : id);
+  }).join(', ') + '</span>';
+}
 function crRow(j) {
   var id = escAttr(j.id);
   var channel = _pjCtx && pjFind(_pjCtx.channels, 'id', j.channel);
@@ -108,7 +115,7 @@ function crRow(j) {
     + (j.stop ? '<p class="cr-stop">' + esc(j.stop) + '</p>' : '')
     + (j.waits && !j.mine && j.prompt ? '<p class="pa-say">' + esc(j.prompt) + '</p><p class="ask-why">허락하면 ' + esc(j.ownerName) + '님의 계정과 비용으로 실행합니다. 내용이 바뀌면 다시 묻습니다.</p>' : '')
     + '<div class="pt-foot"><span>' + esc(crWords(j.expression)) + '</span>' + (j.nextRunAt ? '<span>다음 실행 ' + esc(crWhen(j.nextRunAt)) + '</span>' : '')
-    + '<span>' + (j.mode === 'fastlane' ? '매번 새 작업' : '같은 작업에서 이어서') + '</span>' + (channel ? '<span>#' + esc(channel.name) + '</span>' : '') + '<span>' + esc(j.ownerName) + '</span></div>'
+    + '<span>' + (j.mode === 'fastlane' ? '매번 새 작업' : '같은 작업에서 이어서') + '</span>' + (channel ? '<span>#' + esc(channel.name) + '</span>' : '') + crOutputs(j) + '<span>' + esc(j.ownerName) + '</span></div>'
     + (j.runs.length ? '<ul class="cr-runs" aria-label="지난 실행">' + j.runs.map(crRunHtml).join('') + '</ul>' : '')
     + (acts ? '<div class="pj-actions">' + acts + '</div>' : '');
 }

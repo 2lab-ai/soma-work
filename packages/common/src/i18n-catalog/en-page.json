@@ -2817,6 +2817,7 @@
   "</p><p class=\"ask-why\">허락하면 ": "</p><p class=\"ask-why\">If you allow it, it runs with ",
   "님의 계정과 비용으로 실행합니다. 내용이 바뀌면 다시 묻습니다.</p>": "'s account and cost. You are asked again when it changes.</p>",
   "<span>다음 실행 ": "<span>Next run ",
+  "<span>게시 채널: ": "<span>Posts to: ",
   "매번 새 작업": "New task each time",
   "<ul class=\"cr-runs\" aria-label=\"지난 실행\">": "<ul class=\"cr-runs\" aria-label=\"Past runs\">",
   "크론잡을 지금 실행합니다": "The cron job is running now",

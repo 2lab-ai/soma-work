@@ -176,7 +176,7 @@ describe('what a person can do with a task, on the dashboard’s own routes', ()
       requesterId: 'U0GUEST',
       preview: 'paint it red',
       askedAt: 1,
-      revision: 5,
+      count: 5,
     };
     dashboard.setDashboardInstructionApprovals({
       pendingFor: () => [asked],

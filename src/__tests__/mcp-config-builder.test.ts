@@ -11,6 +11,7 @@ vi.mock('../env-paths', async (importOriginal) => {
   };
 });
 
+import type { SlackMcpServer } from '@soma/mcp-server-slack-mcp';
 import { internalServerSettings } from '../internal-mcp-servers';
 import { isMidThreadMention, type McpConfig, McpConfigBuilder } from '../mcp-config-builder';
 
@@ -158,6 +159,19 @@ describe('McpConfigBuilder slack-mcp server', () => {
       vi.unstubAllEnvs();
       resetAdminUsersCache();
     }
+  });
+
+  it('gives slack-mcp the way to ask for a cron job\u2019s output channels, on that job\u2019s turn only (#1584)', async () => {
+    const builder = new McpConfigBuilder(createMockMcpManager());
+    const turn = { channel: 'C123', threadTs: '1700000000.000000', user: 'U123' };
+    const toolsOf = async (context: Parameters<typeof builder.buildConfig>[0]) => {
+      const { mcpServers } = await builder.buildConfig(context);
+      const { instance } = mcpServers?.['slack-mcp'] as unknown as { instance: SlackMcpServer };
+      return instance.defineTools().map((tool) => tool.name);
+    };
+    const jobOutput = () => ({ id: 'j1', job: 'report', owner: 'U123', channels: ['C0A'] });
+    expect(await toolsOf({ ...turn, jobOutput })).toContain('post_channel_message');
+    expect(await toolsOf(turn)).not.toContain('post_channel_message');
   });
 
   it('passes both work and source thread in SLACK_MCP_CONTEXT when bot migrates to new thread', async () => {

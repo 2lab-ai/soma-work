@@ -14,7 +14,7 @@
 import { createHash } from 'node:crypto';
 import { t, tr } from '@soma/common/i18n';
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
-import type { CronExecutionRecord, CronJob } from 'somalib/cron/cron-storage';
+import { type CronExecutionRecord, type CronJob, outputChannelsOf } from 'somalib/cron/cron-storage';
 import { Logger } from '../logger';
 import type { ProjectViewer, SeenProject } from '../projects/access';
 import { projectStopOf, waitsForOwner } from '../projects/crons';
@@ -41,7 +41,7 @@ const FIELDS = ['prompt', 'expression', 'channel', 'mode'] as const;
 function revOf(job: CronJob): string {
   const said = [job.prompt, job.expression, job.channel, job.mode ?? '', job.target ?? '', job.condition ?? ''];
   return createHash('sha256')
-    .update(JSON.stringify([...said, job.modelConfig ?? null]))
+    .update(JSON.stringify([...said, job.modelConfig ?? null, outputChannelsOf(job.outputChannels) ?? null]))
     .digest('hex')
     .slice(0, 16);
 }
@@ -103,6 +103,8 @@ export function cronsOf(
         ...(waits ? { waits: true as const } : {}),
         ...(stop ? { stop } : {}),
         ...(reads ? { prompt: job.prompt, rev: revOf(job) } : {}),
+        // #1584 — where its turn may read and post beside its thread: letting the job in lets it do that too.
+        ...(reads && outputChannelsOf(job.outputChannels) ? { outputs: outputChannelsOf(job.outputChannels) } : {}),
       };
     })
     .sort((a, b) => Number(!!b.waits) - Number(!!a.waits) || (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity));

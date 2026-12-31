@@ -111,6 +111,12 @@ export interface SessionGoal {
   createdAt: number;
   updatedAt: number;
   createdBy: string;
+  /**
+   * #1584 — whose words it has, as far as the host knows (`MessageEvent.saidBy` of the message that set or last worded
+   * it). `createdBy` is whom it runs as, which is the card's owner for a send nobody signed too: that one has no signer.
+   * A goal goes on in turns of its own, so it carries this itself.
+   */
+  signedBy?: string;
   completedAt?: number;
   /** Slack userId for user-driven completion, the literal `eval-model` for eval-driven. */
   completedBy?: string;
