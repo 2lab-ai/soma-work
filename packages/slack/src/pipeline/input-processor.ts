@@ -258,6 +258,7 @@ export class InputProcessor {
       ...(typeof event.dashboardClientRef === 'string' && event.dashboardClientRef
         ? { dashboardClientRef: event.dashboardClientRef }
         : {}),
+      ...(event.meantFor ? { meantFor: event.meantFor } : {}),
     });
 
     return {

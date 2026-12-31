@@ -236,6 +236,8 @@ export type UserTaskGatePort = Pick<UserTaskQueue, 'gate' | 'takeAdmission' | 'd
       | 'releaseNodeRequest'
       | 'putBackNodeRequest'
       | 'handedToMain'
+      // A project's new task that waits has its thread (`SlackHandler.waitsForItsTask`).
+      | 'projectWaitsFor'
     >
   >;
 
@@ -687,6 +689,25 @@ export class UserTaskQueue {
     return waitingForSession(this.ledger, sessionKey);
   }
 
+  /** Whether a message of a page (`dashboardClientRef`) waits in line for this session: several may. */
+  waitsAs(sessionKey: string, ref: string): boolean {
+    return this.ledger.entries.some((e) => e.sessionKey === sessionKey && e.message?.dashboardClientRef === ref);
+  }
+
+  /** What a person's own page sent that waits for this session, the oldest first. */
+  waitingFor(sessionKey: string, sender: string): UserTaskEntry[] {
+    return this.ledger.entries.filter(
+      (e) => e.sessionKey === sessionKey && e.state === 'waiting' && e.message?.user === sender,
+    );
+  }
+
+  /** Whether that message was taken out of the line by somebody, and is not in it again. */
+  tookOut(sessionKey: string, ref: string): boolean {
+    if (this.waitsAs(sessionKey, ref)) return false;
+    const last = this.ledger.records?.filter((r) => r.ref === ref && r.sessionKey === sessionKey).pop();
+    return last?.end === 'cancelled';
+  }
+
   entry(entryId: string): UserTaskEntry | undefined {
     return findEntry(this.ledger, entryId);
   }
@@ -771,6 +792,11 @@ export class UserTaskQueue {
     const route = (held.message.routeContext as Record<string, unknown> | undefined) ?? {};
     this.deps.resend?.({ ...held.message, routeContext: { ...route, userTaskSameWorkOk: true } });
     return { ok: true };
+  }
+
+  /** Whether a project's new task waits in line for this thread, whatever else does. */
+  projectWaitsFor(sessionKey: string): boolean {
+    return this.ledger.entries.some((e) => e.sessionKey === sessionKey && e.message?.projectId !== undefined);
   }
 
   snapshot(): UserTaskLedger {

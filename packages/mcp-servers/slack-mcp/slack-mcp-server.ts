@@ -27,7 +27,7 @@
  *   - SOMA_UPLOAD_EXTRA_ROOTS: JSON array of roots an admin may upload from beside /tmp (its uploads directory)
  */
 
-import { retryPolicies, WebClient, type WebClientOptions } from '@slack/web-api';
+import { ErrorCode, retryPolicies, WebClient, type WebClientOptions } from '@slack/web-api';
 import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
 import type {
   McpServerEnv,
@@ -491,7 +491,10 @@ export class SlackMcpServer extends BaseMcpServer {
     this.logger.failure(toolName, error);
 
     const slackErrorCode = (error as any)?.data?.error as string | undefined;
-    const isRateLimited = (error as any)?.status === 429 || slackErrorCode === 'ratelimited';
+    // A client that does not wait out a rate limit itself (`poster`) says how long it is.
+    const waitSeconds = (error as any)?.code === ErrorCode.RateLimitedError ? (error as any).retryAfter : undefined;
+    const isRateLimited =
+      waitSeconds !== undefined || (error as any)?.status === 429 || slackErrorCode === 'ratelimited';
     const isAuthError = slackErrorCode === 'invalid_auth' || slackErrorCode === 'not_authed';
     const message = error instanceof Error ? error.message : String(error);
 
@@ -503,6 +506,7 @@ export class SlackMcpServer extends BaseMcpServer {
             error: message,
             ...(slackErrorCode ? { slack_error: slackErrorCode } : {}),
             retryable: isRateLimited,
+            ...(waitSeconds !== undefined ? { retry_after_seconds: waitSeconds } : {}),
             ...(isAuthError ? { hint: 'Bot token may be invalid or expired' } : {}),
             ...(slackErrorCode === 'not_in_channel' ? { hint: 'Someone must invite the bot to that channel' } : {}),
           }),
@@ -575,7 +579,7 @@ export class SlackMcpServer extends BaseMcpServer {
     const threadTs = await outputs.ownThread(channel, args.thread_ts);
     const shareThere: UploadTarget['shareThere'] = async (share) => {
       await outputs.open(channel);
-      return outputs.once(share);
+      return outputs.once(share, threadTs);
     };
     return { channel, threadTs, shareThere };
   }

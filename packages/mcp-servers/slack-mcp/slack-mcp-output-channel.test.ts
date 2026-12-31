@@ -381,6 +381,13 @@ describe('post_channel_message', () => {
     const r = await call('post_channel_message', { channel: OPEN, text: 'x' });
     expect(r.isError).toBe(true);
     expect(r.text).not.toContain('may have been posted');
+    expect(JSON.parse(r.text)).toMatchObject({ retryable: true, retry_after_seconds: 30 });
+  });
+
+  it('a lost answer to a reply: the thread is where to look, a channel’s page does not show it', async () => {
+    post.mockRejectedValueOnce(new Error('socket hang up'));
+    const r = await call('post_channel_message', { channel: OPEN, text: 'x', thread_ts: '10.0' });
+    expect(r.text).toContain('thread_ts 10.0');
   });
 
   it('marks a post the model did not mark, too', async () => {
@@ -491,6 +498,7 @@ describe('a file for a declared channel', () => {
     const { isError, text } = await send('send_file', { channel: OPEN, thread_ts: '10.0' });
     expect(isError).toBe(true);
     expect(text).toContain('may have been posted');
+    expect(text).toContain('thread_ts 10.0');
     expect(complete).toHaveBeenCalledTimes(1);
   });
 

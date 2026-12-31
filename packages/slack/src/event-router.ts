@@ -365,6 +365,7 @@ export const HOST_ONLY_EVENT_FIELDS = [
   'botThreadRoot',
   'sourceThreadLink',
   'questionAnswer',
+  'meantFor',
   'projectId',
   'taskTitle',
   'cron',

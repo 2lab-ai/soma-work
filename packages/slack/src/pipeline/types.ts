@@ -126,6 +126,19 @@ export interface MessageEvent {
    */
   dashboardClientRef?: string;
   /**
+   * What the message was written to: a task (its thread may have another one by the time it goes in), the answer whose
+   * next step it is (`after`, a turn's id), the question it answers. It is asked again right before the message is taken,
+   * so also after a wait for somebody's word; not so any more, it does not go in. Set only by the host; dropped from
+   * Slack events (`HOST_ONLY_EVENT_FIELDS`).
+   */
+  meantFor?: {
+    task?: string;
+    after?: string;
+    question?: string;
+    /** With `after`: where the thread stood when it was asked. Another turn or a rollback since, and it has passed. */
+    turn?: string;
+  };
+  /**
    * #1474 — the message is its owner's answer to a question the model asked (a choice, a form, direct input),
    * handed in by the choice handlers. A follow-up row that holds it says so (`DashboardFollowupItem.answer`), so
    * the card can tell an answer on its way to the model apart from an answer the model read. Set only by the host;
@@ -404,6 +417,8 @@ export interface SessionInitResult {
   abortController: AbortController;
   /** Set to true when channel routing advisory was shown. Caller should halt. */
   halted?: boolean;
+  /** Halted because the task the message was written to (`meantFor.task`) is gone: nothing was made or changed. */
+  outdated?: true;
   /**
    * The dispatcher's work size estimate for this new session's first input (`small` = one task or
    * less, about 10 minutes). Present only when this call ran the dispatch and the model gave one.

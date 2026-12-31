@@ -71,6 +71,7 @@ import {
   sanitizeAgentRegistry,
   stoppedAgentsOf,
 } from './session/agent-registry';
+import { readAnsweredSends } from './session/answered-sends';
 import { resolveEffectiveAutoCompact } from './session/autocompact-policy';
 import { sanitizeCronJob, sanitizeCronWork } from './session/cron-job';
 import { keepDamagedFile, readSessionsFile, SessionsFileBackup, stillUnkept } from './session/sessions-file';
@@ -457,6 +458,7 @@ interface SerializedSession {
   contextAnchor?: string;
   pendingRewind?: PendingRewind;
   contextRewinds?: ContextRewindRecord[];
+  answeredSends?: unknown;
   rewindRedo?: Array<PendingRewind | null>;
   activeLegStartedAtMs?: number;
   activeLegGoalId?: string;
@@ -4237,6 +4239,7 @@ export class SessionRegistry {
           contextAnchor: session.contextAnchor,
           pendingRewind: session.pendingRewind,
           contextRewinds: session.contextRewinds,
+          answeredSends: session.answeredSends,
           rewindRedo: session.rewindRedo,
           activeLegStartedAtMs: session.activeLegStartedAtMs,
           activeLegGoalId: session.activeLegGoalId,
@@ -4937,6 +4940,7 @@ export class SessionRegistry {
           contextAnchor: decodeContextAnchor(serialized.contextAnchor) ? serialized.contextAnchor : undefined,
           pendingRewind: sanitizePendingRewind(serialized.pendingRewind),
           contextRewinds: sanitizeContextRewinds(serialized.contextRewinds),
+          answeredSends: readAnsweredSends(serialized.answeredSends),
           rewindRedo: sanitizeRewindRedo(serialized.rewindRedo),
           activeLegStartedAtMs: serialized.activeLegStartedAtMs,
           activeLegGoalId: serialized.activeLegGoalId,

@@ -114,6 +114,7 @@ import type { SummaryTimer } from '../summary-timer';
 import type { TurnAddress, TurnContext, TurnEndReason } from '../thread-panel';
 import type { TodoDisplayManager } from '../todo-display-manager';
 import type { ToolEventProcessor } from '../tool-event-processor';
+import { isMemoryCommand } from '../tool-formatter';
 import type { ToolTracker } from '../tool-tracker';
 import {
   coalesceErrorMessage,
@@ -6659,7 +6660,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   }
 
   private async handleModelCommandToolResults(
-    toolResults: Array<{ toolUseId: string; toolName?: string; result: any; isError?: boolean }>,
+    toolResults: Array<{ toolUseId: string; toolName?: string; result: any; isError?: boolean; ofMemory?: true }>,
     session: ConversationSession,
     context: StreamContext,
     /** A28 — turn generation captured at `execute()` entry (ASK render writes the header). */
@@ -6680,6 +6681,22 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       }
 
       const parsed = parseModelCommandRunResponse(toolResult.result);
+      // A memory's answer may quote what was to be kept, and the thread may have been told of it already.
+      const memory = this.deps.toolEventProcessor?.memoryCall?.(toolResult.toolUseId);
+      if (!parsed?.ok && (memory || toolResult.ofMemory || isMemoryCommand(parsed?.commandId))) {
+        const command = parsed?.commandId ?? 'MEMORY';
+        const code = parsed?.error?.code ?? 'UNREADABLE';
+        this.logger.warn('A memory command failed', { sessionKey: context.sessionKey, command, code });
+        if (parsed) modelCommandResults.push({ commandId: parsed.commandId, ok: false, error: parsed.error });
+        await this.reportModelCommandOutcome(
+          { kind: 'error', text: `❌ MCP ${command} 실패: ${code}` },
+          session,
+          context,
+          // One that broke off is a lost connection for all one knows: that is said at any verbosity.
+          { logOnly: memory?.told === true, alwaysPost: !parsed },
+        );
+        continue;
+      }
       if (!parsed) {
         this.logger.warn('Failed to parse model-command tool result', {
           sessionKey: context.sessionKey,

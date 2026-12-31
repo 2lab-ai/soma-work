@@ -1,5 +1,6 @@
 import { Logger } from '@soma/common/logger';
 import { CommandParser } from '../command-parser';
+import type { MessageEvent } from '../pipeline/types';
 import { isSlashForbidden, SLASH_FORBIDDEN_MESSAGE } from '../z/capability';
 import { stripZPrefix } from '../z/normalize';
 import { parseTopic, translateToCommand } from '../z/router';
@@ -28,6 +29,8 @@ export interface CommandContext {
   unsigned?: boolean;
   /** #785 — the dashboard send this command came from: a re-dispatch it causes records the ref. */
   dashboardClientRef?: string;
+  /** What the message was written to: a replay that waits for somebody's word is asked the same. */
+  meantFor?: MessageEvent['meantFor'];
   /**
    * When true, a forced `$skill` invocation must NOT post its banner or bake
    * its `<invoked_skills>` block into `continueWithPrompt` during routing.

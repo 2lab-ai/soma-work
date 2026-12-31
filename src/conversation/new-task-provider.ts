@@ -158,6 +158,8 @@ export interface NewTaskProviderDeps {
   hasSession(sessionKey: string): boolean;
   /** Hear that `sessionKey` may not start, and why (`SlackHandler.onStartRefused`). */
   onStartRefused(sessionKey: string, refused: (notice: string) => void): () => void;
+  /** Keep a project's new thread from other work until its task started (`SlackHandler.keepThreadForNewTask`). */
+  keepThread(sessionKey: string): () => void;
   /** The user's sessions (owned or last initiated), for the default-channel fallback. */
   listUserSessions(userId: string): Array<{ channelId: string; lastActivity: number }>;
 }
@@ -372,6 +374,7 @@ export function createNewTaskProvider(deps: NewTaskProviderDeps): DashboardNewTa
         getSessionKey: deps.getSessionKey,
         hasSession: deps.hasSession,
         onStartRefused: deps.onStartRefused,
+        keepThread: deps.keepThread,
         handleMessage: deps.handleMessage,
         makeSay: (channel, threadTs) => async (args: any) => {
           const res = await client.chat.postMessage({

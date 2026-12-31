@@ -2564,9 +2564,9 @@ describe('model-command integration', () => {
             toolName: 'mcp__model-command__run',
             result: JSON.stringify({
               type: 'model_command_result',
-              commandId: 'SAVE_MEMORY',
+              commandId: 'SAVE_CONTEXT_RESULT',
               ok: false,
-              error: { code: 'CONTEXT_ERROR', message: 'memory write failed' },
+              error: { code: 'CONTEXT_ERROR', message: 'context write failed' },
             }),
             isError: false,
           },
@@ -2581,9 +2581,9 @@ describe('model-command integration', () => {
       );
 
       const text = say.mock.calls[0]?.[0]?.text ?? '';
-      expect(text).toContain('SAVE_MEMORY');
+      expect(text).toContain('SAVE_CONTEXT_RESULT');
       expect(text).toContain('CONTEXT_ERROR');
-      expect(text).toContain('memory write failed');
+      expect(text).toContain('context write failed');
       // ASK_USER_QUESTION-specific hint must NOT appear for non-ASK
       // failures — keep the warning targeted.
       expect(text).not.toContain('사용자 선택 UI');

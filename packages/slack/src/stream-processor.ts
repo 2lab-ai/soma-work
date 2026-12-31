@@ -36,7 +36,7 @@ import { type CapturedLink, linksInText } from './session-link-capture';
 import type { SessionLinks } from './thread-header-builder';
 import { sendMarkdown } from './thread-output';
 import type { EndTurnInfo } from './thread-surface';
-import { isRefusedByMemory, PROJECT_MEMORY_OP, ToolFormatter } from './tool-formatter';
+import { isRefusedByMemory, memoryCallOf, ToolFormatter } from './tool-formatter';
 import { UserChoiceHandler } from './user-choice-handler';
 import { WORK_LOG_RAW_MAX_BYTES, type WorkLogInput } from './work-log';
 
@@ -276,15 +276,12 @@ function summarizeToolCall(name: string, input: unknown): string {
 }
 
 /**
- * A call of a project's memory by its operation (`PROJECT_MEMORY add`). The work log is read by admins and outlives the
- * project, and a project's memory is its owner's alone, so the log has neither its words nor its answer.
+ * A call of a memory by what it does (`… PROJECT_MEMORY add`). The work log is read by others, the owner of the thread
+ * and admins, and outlives a project; a memory is one person's alone. So the log has neither its words nor its answer.
  */
-function projectMemoryCall(name: string, input: unknown): string | undefined {
-  if (name !== 'mcp__model-command__run') return undefined;
-  const call = input as { commandId?: unknown; params?: { op?: unknown } | null } | null | undefined;
-  if (call?.commandId !== 'PROJECT_MEMORY') return undefined;
-  const op = call.params?.op;
-  return `${name} PROJECT_MEMORY${typeof op === 'string' && PROJECT_MEMORY_OP.test(op) ? ` ${op}` : ''}`;
+function memoryCall(name: string, input: unknown): string | undefined {
+  const call = memoryCallOf(name, input);
+  return call && `${name} ${call}`;
 }
 
 /**
@@ -456,6 +453,8 @@ export interface ToolResultEvent {
   isError?: boolean;
   /** Spec 12 — the subagent whose call this answers; absent = the main agent. */
   parentToolUseId?: string;
+  /** The call was a memory's (`memoryCallOf`): neither its answer nor its error goes where others read. */
+  ofMemory?: true;
 }
 
 /**
@@ -949,8 +948,10 @@ export class AgentStreamProcessor {
   private _sdkResultError: StreamResult['sdkResultError'] | undefined;
   /** tool_use_id → tool name, so a `tool_result` work-log entry can name its tool. */
   private toolNamesById = new Map<string, string>();
-  /** The calls whose answer the work log leaves out ({@link projectMemoryCall}, {@link CHANNEL_READ}). */
-  private unloggedAnswers = new Set<string>();
+  /** The calls whose answer the work log leaves out ({@link memoryCall}). */
+  private ownersCalls = new Set<string>();
+  /** #1584 — the reads of a channel ({@link CHANNEL_READ}): the log leaves their answer out too. */
+  private channelReads = new Set<string>();
   /**
    * Spec 12 — the subagents this turn started (spawn call id → whether it was
    * asked to run in the background), and every agent id seen, so a frame of
@@ -1928,8 +1929,9 @@ export class AgentStreamProcessor {
         ToolFormatter.buildToolUseLogSummary(toolUse.id, toolUse.name, toolUse.input),
       );
       this.toolNamesById.set(toolUse.id, toolUse.name);
-      const ownersCall = projectMemoryCall(toolUse.name, toolUse.input);
-      if (ownersCall || toolUse.name === CHANNEL_READ) this.unloggedAnswers.add(toolUse.id);
+      const ownersCall = memoryCall(toolUse.name, toolUse.input);
+      if (ownersCall) this.ownersCalls.add(toolUse.id);
+      if (toolUse.name === CHANNEL_READ) this.channelReads.add(toolUse.id);
       const raw = ownersCall ? undefined : toolInputRaw(toolUse.input);
       const agentId = parentOfCall.get(toolUse.id);
       this.emitWorkLog(context, {
@@ -2404,8 +2406,9 @@ export class AgentStreamProcessor {
     for (const toolResult of toolResults) {
       const tool = toolResult.toolName ?? this.toolNamesById.get(toolResult.toolUseId) ?? 'unknown';
       this.toolNamesById.delete(toolResult.toolUseId);
-      const unlogged = this.unloggedAnswers.has(toolResult.toolUseId);
-      const ok = toolResult.isError !== true && !(unlogged && isRefusedByMemory(toolResult));
+      const ownersCall = this.ownersCalls.has(toolResult.toolUseId);
+      if (ownersCall) toolResult.ofMemory = true;
+      const ok = toolResult.isError !== true && !(ownersCall && isRefusedByMemory(toolResult));
       const agentId = parentOfResult.get(toolResult.toolUseId);
       if (agentId) {
         // The executor skips a subagent's results on the Slack tool surfaces
@@ -2415,6 +2418,7 @@ export class AgentStreamProcessor {
         if (!toolResult.toolName && tool !== 'unknown') toolResult.toolName = tool;
       }
       const spawned = this.spawnedAgents.get(toolResult.toolUseId);
+      const unlogged = ownersCall || this.channelReads.has(toolResult.toolUseId);
       const rawFields = unlogged ? undefined : toolResultRaw(toolResult.result);
       // An agent's returned text that IS a safeguards block (turn-text rules:
       // starts with it, anchored, bounded) — never an ordinary tool's output,

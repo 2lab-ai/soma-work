@@ -77,7 +77,7 @@ const STATES: Record<TaskNote | TaskGroup, string> = {
 };
 
 /** Where the words of an order come from, and on whose account it runs. */
-type Root = Pick<OrderInput, 'rootPostId' | 'words' | 'userId' | 'letInBy' | 'files' | 'own'>;
+type Root = Pick<OrderInput, 'rootPostId' | 'words' | 'userId' | 'lang' | 'letInBy' | 'files' | 'own'>;
 
 export class TurnTools {
   /** The private tasks whose content the turn has read: who may not see one does not see what comes of the turn. */
@@ -262,7 +262,8 @@ export class TurnTools {
       this.limited = true;
       return `You have given ${OWN_ORDERS_MAX} instructions by yourself since a person last wrote. Stop, and tell the people what is open.`;
     }
-    return { rootPostId: order.rootPostId, words: order.words, userId: order.userId, files: order.files, own: true };
+    const { rootPostId, words, files, lang } = order;
+    return { rootPostId, words, userId: order.userId, files, own: true, ...(lang ? { lang } : {}) };
   }
 
   /** What was given for the same words by a run of this turn that did not come to its end. */

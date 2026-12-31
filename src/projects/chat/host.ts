@@ -63,6 +63,7 @@ export interface ChatHostDeps {
   reopen: ChatHost['reopen'];
   leaveFor: ChatHost['leaveFor'];
   nameOf(userId: string): string;
+  langOf: ChatHost['langOf'];
   account(userId: string): Promise<{ env: HostToolTurnInput['env'] }>;
   modelOf(project: Project, userId: string): Pick<HostToolTurnInput, 'model' | 'effort'>;
   think(input: Parameters<ChatHost['think']>[0]): Promise<HostToolTurnResult>;
@@ -166,7 +167,7 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       return turns.slice(-SAID_SHOWN).map((turn) => ({
         at: turn.timestamp,
         by: turn.origin?.by === 'system' ? 'the bot' : turn.userId ? deps.nameOf(turn.userId) : 'someone',
-        text: saidIn(turn.rawContent).slice(0, SAID_MAX),
+        text: saidIn(turn.rawContent, turn.clientRef).slice(0, SAID_MAX),
       }));
     },
     linkOf: (project, taskId) => `/dashboard/projects/${project.id}#task=${encodeURIComponent(taskId)}`,
@@ -246,6 +247,7 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     reopen: deps.reopen,
     leaveFor: deps.leaveFor,
     nameOf: deps.nameOf,
+    langOf: deps.langOf,
     account: async (project, userId) => ({ ...(await deps.account(userId)), ...deps.modelOf(project, userId) }),
     think: deps.think,
     changed: (projectId) => deps.heard(projectId, false),

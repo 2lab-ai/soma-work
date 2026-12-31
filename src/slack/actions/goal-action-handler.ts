@@ -271,6 +271,8 @@ export class GoalActionHandler {
       }
 
       goal.objective = objective;
+      // The owner signs their own words: a skill that came with someone else's does not ride along (#1584).
+      if (goal.signedBy !== userId) delete goal.openingPrompt;
       noteGoalSigner(goal, userId);
       goal.updatedAt = Date.now();
       // codex review #5: the prior turn's output (runtime stash + persisted

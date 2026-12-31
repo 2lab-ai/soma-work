@@ -797,6 +797,11 @@ export async function getConversation(id: string): Promise<ConversationRecord | 
   return getOrLoadConversation(id);
 }
 
+/** There is a file of this conversation: one that {@link getConversation} gave nothing for cannot be read. */
+export function isConversationUnreadable(id: string): boolean {
+  return getStorage().has(id);
+}
+
 /**
  * List all conversations (for web viewer list page)
  */
@@ -817,6 +822,19 @@ export async function getTurnRawContent(conversationId: string, turnId: string):
   return turn.role === 'assistant' ? stripEchoedDisplayLangTag(turn.rawContent) || null : turn.rawContent;
 }
 
+/** The turns a rollback took out of the context: recorded after `from`, the last moment it keeps, and up to `to`. */
+export function turnsOfSpan(
+  turns: readonly ConversationTurn[],
+  span: { from: number; to: number; keepsFinalReply?: boolean },
+): ConversationTurn[] {
+  // An older span starts before its answer; a newer one starts at it (a turn recorded exactly there) — nothing to keep.
+  let first: ConversationTurn | undefined;
+  for (const t of turns) if (t.timestamp > span.from && (!first || t.timestamp < first.timestamp)) first = t;
+  const older = span.keepsFinalReply && !turns.some((t) => t.timestamp === span.from);
+  const kept = older && first?.role === 'assistant' ? first : undefined;
+  return turns.filter((t) => t !== kept && t.timestamp > span.from && t.timestamp <= span.to);
+}
+
 /**
  * SSOT 2026-11-25 ("해당 프롬프트까지 히스토리에서 삭제") — a context rollback ran: stamp the turns it dropped
  * (`rewoundAt`), so the dashboard chat leaves them out for good — the session's own list of dropped spans keeps only
@@ -831,14 +849,7 @@ export async function markRewoundTurns(
 ): Promise<number> {
   const record = await getOrLoadConversation(conversationId);
   if (!record) return 0;
-  // An older span starts before its answer; a newer one starts at it (a turn recorded exactly there) — nothing to keep.
-  let first: ConversationTurn | undefined;
-  for (const t of record.turns) if (t.timestamp > span.from && (!first || t.timestamp < first.timestamp)) first = t;
-  const older = span.keepsFinalReply && !record.turns.some((t) => t.timestamp === span.from);
-  const kept = older && first?.role === 'assistant' ? first : undefined;
-  const stamped = record.turns.filter(
-    (t) => t !== kept && t.rewoundAt === undefined && t.timestamp > span.from && t.timestamp <= span.to,
-  );
+  const stamped = turnsOfSpan(record.turns, span).filter((t) => t.rewoundAt === undefined);
   if (stamped.length === 0) return 0;
   for (const t of stamped) t.rewoundAt = span.at;
   try {

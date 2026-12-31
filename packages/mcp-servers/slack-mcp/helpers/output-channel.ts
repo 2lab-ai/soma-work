@@ -98,10 +98,10 @@ async function inTime<T>(work: Promise<T>, otherwise: T): Promise<T> {
   }
 }
 
-const maybePosted = (why: string): Error =>
+const maybePosted = (why: string, threadTs?: string): Error =>
   new Error(
     `Slack did not say whether it took it (${why}): it may have been posted. ` +
-      'Read the channel with get_channel_messages before you post it again.',
+      `Read ${threadTs ? `the thread (thread_ts ${threadTs})` : 'the channel'} with get_channel_messages before you post it again.`,
   );
 
 export class OutputChannels {
@@ -193,15 +193,15 @@ export class OutputChannels {
 
   /**
    * Put something in the channel, once: `work` sends it a single time. Slack's no means nothing is there; its own
-   * failure, or an answer that did not come, says nothing of that.
+   * failure, or an answer that did not come, says nothing of that. `threadTs`: where to look for it then.
    */
-  async once<T>(work: () => Promise<T>): Promise<T> {
+  async once<T>(work: () => Promise<T>, threadTs?: string): Promise<T> {
     try {
       return await work();
     } catch (error) {
       const { code, data } = (error ?? {}) as { code?: string; data?: { error?: string } };
       if (code === ErrorCode.RateLimitedError || (data?.error && !SLACK_FAILED.has(data.error))) throw error;
-      throw maybePosted(error instanceof Error ? error.message : String(error));
+      throw maybePosted(error instanceof Error ? error.message : String(error), threadTs);
     }
   }
 
@@ -266,18 +266,20 @@ export class OutputChannels {
     const blocks = shownOnly(args.blocks);
     const threadTs = args.thread_ts ? await this.ownThread(await this.open(args.channel), args.thread_ts) : undefined;
     const channel = await this.open(args.channel);
-    const { ts, message } = await this.once(() =>
-      this.poster.chat.postMessage({
-        channel,
-        text,
-        ...(blocks ? { blocks } : {}),
-        metadata: this.marked(args.metadata),
-        ...(threadTs ? { thread_ts: threadTs } : {}),
-        unfurl_links: false,
-        unfurl_media: false,
-      } as Parameters<WebClient['chat']['postMessage']>[0]),
+    const { ts, message } = await this.once(
+      () =>
+        this.poster.chat.postMessage({
+          channel,
+          text,
+          ...(blocks ? { blocks } : {}),
+          metadata: this.marked(args.metadata),
+          ...(threadTs ? { thread_ts: threadTs } : {}),
+          unfurl_links: false,
+          unfurl_media: false,
+        } as Parameters<WebClient['chat']['postMessage']>[0]),
+      threadTs,
     );
-    if (!ts) throw maybePosted('its answer names no message');
+    if (!ts) throw maybePosted('its answer names no message', threadTs);
     // It is posted: only its link would be missing.
     const link = this.slack.chat.getPermalink({ channel, message_ts: ts }).then((r) => r.permalink || '');
     const permalink = await inTime(link, '');
