@@ -41,7 +41,7 @@ import {
   waitId,
 } from './store';
 import { TurnTools } from './tools';
-import { CHAT_PROMPT, messageText, NOTHING_NEW, postsText, reportText, withTaskLinks } from './words';
+import { CHAT_PROMPT, messageText, NOTHING_NEW, postsText, reportText, splitNext, withTaskLinks } from './words';
 
 const logger = new Logger('ProjectChat');
 
@@ -724,7 +724,7 @@ export class ProjectChats {
         signal,
         onText: (text) => {
           if (signal.aborted) return;
-          live.growing = { text, userId: turn.userId };
+          live.growing = { text: splitNext(text).text, userId: turn.userId };
           host.growing(project.id);
         },
       });
@@ -747,7 +747,8 @@ export class ProjectChats {
     reported: readonly string[],
     live: Live,
   ): void {
-    const said = result.text.trim();
+    const { text: words, next } = splitNext(result.text);
+    const said = words.trim();
     // Nothing said and nothing given or shown is no answer to a person: they can ask again.
     const empty = turn.kind === 'person' && result.end === 'done' && !said;
     const { events } = chat.read();
@@ -780,6 +781,7 @@ export class ProjectChats {
     const whole: TurnEnd['post'] = {
       id: newChatId('a'),
       text,
+      ...(next && !failed ? { next } : {}),
       ...(shown.length ? { tasks: shown } : {}),
       ...(tools.suggestions.length ? { suggestions: tools.suggestions } : {}),
       ...(decided.length ? { decided } : {}),

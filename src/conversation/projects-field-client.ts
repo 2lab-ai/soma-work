@@ -1,0 +1,183 @@
+/**
+ * A project's page, its two fields: the chat's (`ch`) and an open task's (`ts`). Both have what the field on a task's card
+ * has: 받아쓰기 and voice notes, the `/` `%` `$` menus, model and effort, and in grey what the person may want to say next,
+ * which Tab writes into the empty field.
+ *
+ * Client script: String.raw, no `${…}` and no backticks (ships byte for byte). It runs after DICTATION_JS and before
+ * the chat's and the sheet's own scripts, which give it their composers' data (`pfField`).
+ */
+
+export const PROJECT_FIELD_JS = String.raw`
+var NT_DICTATION_LANG = 'ko-KR';
+var _ntDictation = null;
+var _ntDictationAutoOff = false;
+var _pcSending = false;
+var _recording = [];
+document.addEventListener('ui-record', function (e) {
+  var i = _recording.indexOf(e.target);
+  if (e.detail && e.detail.state === 'start') {
+    if (i < 0) _recording.push(e.target);
+    // One microphone.
+    if (_ntDictation) ntDictateStop(true);
+  } else if (i >= 0) _recording.splice(i, 1);
+});
+
+// ── 받아쓰기 ──
+// Where it writes. The words are kept as typed ones are: a value the page sets sends no event.
+function pfDictationHost(id) {
+  return {
+    id: id,
+    el: function () { return pjEl(id + '-composer'); },
+    text: function () { if (id === 'ch') chKeepText(); else tsKeepText(_ts.at, pjEl('ts-composer').value); },
+    status: function (msg, final, bad) { pjPaint(pjEl(id + '-heard'), msg ? '<p class="ui-status-line" data-tone="' + (bad ? 'fail' : 'idle') + '">' + esc(msg) + '</p>' : ''); },
+    clear: function () { pjPaint(pjEl(id + '-heard'), ''); },
+    paint: function () { pfRepaint(id); },
+  };
+}
+function pfRepaint(id) {
+  if (id === 'ch') chPaintField();
+  else tsPaint();
+}
+
+// ── The menus ──
+// session: an open task's. chat: only the skills, which a task the chat gives work to runs.
+var _pfMenus = null;
+function pfMenus() {
+  pjRead('/api/dashboard/composer-menus').then(function (r) {
+    if (!r.ok || !r.data) return;
+    _pfMenus = { ts: r.data.session || [], ch: (r.data.newTask || []).filter(function (t) { return t['char'] === '$'; }) };
+    if (!_pp.view) return;
+    pfRepaint('ch');
+    if (_ts.id) pfRepaint('ts');
+  });
+}
+
+// ── What the field has beside its words ──
+// next: what they may want to say; it is the grey text of an empty field.
+function pfField(id, data, next) {
+  var out = {};
+  for (var k in data) out[k] = data[k];
+  if (data.disabled) return out;
+  out.voice = true;
+  if (ntDictationUsable(window)) out.tools = [ntDictationTool(ntDictating(id))];
+  if (_pfMenus && _pfMenus[id].length) out.triggers = _pfMenus[id];
+  _pfNext[id] = next || '';
+  if (next) out.placeholder = next;
+  return out;
+}
+// Only when it changed: setting it again would close a menu that is open. The menus are long, and change as a whole.
+function pfSet(box, data) {
+  var key = JSON.stringify(data, function (k, v) { return k === 'triggers' ? v.length : v; });
+  if (box._pfData === key) return;
+  box._pfData = key;
+  box.data = data;
+}
+var _pfNext = { ch: '', ts: '' };
+function pfPut(id) {
+  var box = pjEl(id + '-composer');
+  if (!_pfNext[id] || box.value) return false;
+  box.value = _pfNext[id];
+  pfDictationHost(id).text();
+  pfNextBtn(id);
+  box.focus();
+  return true;
+}
+// A key says what Tab does; where there is no keyboard it is a button.
+function pfNextBtn(id) {
+  var on = !!_pfNext[id] && !pjEl(id + '-composer').value;
+  pjPaint(pjEl(id + '-next'), on ? '<button type="button" class="ch-next" data-act="pfNext" data-field="' + id + '" title="' + escAttr(_pfNext[id]) + '"><kbd>Tab</kbd><span>제안 입력</span></button>' : '');
+}
+PJ_ACTS.pfNext = function (btn) { pfPut(btn.getAttribute('data-field')); };
+
+// ── Model and effort ──
+var _pfPick = {};
+function pfRows() {
+  var models = (_pjCtx && _pjCtx.models) || [];
+  return models.map(function (m) { return { id: m.nickname, label: m.label || m.nickname, short: m.nickname, price: null, effortLevels: pjLevels(_pjCtx, m.nickname) }; });
+}
+// value: { model, effort }, by nickname; shut: why it cannot be changed here.
+function pfPicker(id, value, heading, shut) {
+  var el = pjEl(id + '-picker');
+  if (!_pjCtx || !value) { el.hidden = true; return; }
+  var want = _pfPick[id] || {};
+  var data = { models: pfRows(), value: { model: want.model || value.model, effort: want.effort || value.effort }, heading: heading };
+  data.value.effortLevels = pjLevels(_pjCtx, data.value.model);
+  if (shut) data.disabled = shut;
+  var key = JSON.stringify(data);
+  el.hidden = false;
+  if (el._pfKey === key) return;
+  el._pfKey = key;
+  el.data = data;
+}
+function pfNick(model) {
+  var m = _pjCtx && (pjFind(_pjCtx.models, 'model', model) || pjFind(_pjCtx.models, 'nickname', model));
+  return m ? m.nickname : String(model || '').replace(/^claude-/, '').replace(/-\d{8}$/, '');
+}
+function pfPicked(id, save) {
+  return async function (e) {
+    if (!e.detail) return;
+    e.preventDefault();
+    var changed = e.detail.changed === 'model' ? 'model' : 'effort';
+    var value = String(e.detail[changed] || '');
+    if (!value) return;
+    // It shows at once; what the server says stands.
+    var mine = _pfPick[id] = {};
+    mine[changed] = value;
+    pfRepaint(id);
+    var r = await save(changed, value);
+    if (_pfPick[id] === mine) _pfPick[id] = null;
+    if (!r.ok) pjToast({ title: changed === 'model' ? '모델을 바꾸지 못했습니다' : '추론 강도를 바꾸지 못했습니다', description: r.error, tone: 'error', duration: 8000 });
+    pfRepaint(id);
+  };
+}
+
+// From the open task's card, which is a page of its own in this one: a marked picture for that task.
+function pfTakeMark(file, text) {
+  if (!_ts.id) return;
+  _ts.card = false;
+  tsPaint();
+  imInto(pjEl('ts-composer'), file, text);
+}
+
+function pfInitField(id, save) {
+  var box = pjEl(id + '-composer');
+  box.addEventListener('ui-tool', function (e) {
+    var t = e.detail;
+    if (!t || t.id !== 'dictate') return;
+    if (t.pressed) ntDictateStart(pfDictationHost(id));
+    else if (ntDictating(id)) ntDictateStop(false);
+  });
+  // Whoever types or sends is done with speaking.
+  box.addEventListener('ui-input', function () { ntDictateStopIn(id); pfNextBtn(id); });
+  box.addEventListener('ui-submit', function () { ntDictateStopIn(id); });
+  box.addEventListener('keydown', function (e) {
+    if (e.key !== 'Tab' || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+    // Only from the words: Tab on a button of the field goes on as ever.
+    var at = e.composedPath ? e.composedPath()[0] : e.target;
+    if (!at || at.tagName !== 'TEXTAREA' || !pfPut(id)) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  pjEl(id + '-picker').addEventListener('ui-change', pfPicked(id, save));
+}
+function pfInitFields() {
+  pfInitField('ch', async function (changed, value) {
+    var p = ppProject();
+    var patch = {};
+    patch[changed === 'model' ? 'chatModel' : 'chatEffort'] = value;
+    var r = await pjPatchProject(p.id, p.rev, patch, p);
+    if (r.ok && r.data && r.data.project) for (var k in r.data.project) p[k] = r.data.project[k];
+    return r;
+  });
+  pfInitField('ts', async function (changed, value) {
+    var t = tsRow();
+    var body = {};
+    body[changed] = value;
+    var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(t ? tsKey(t) : '') + '/' + changed, body);
+    if (r.ok) await tsRead();
+    return r;
+  });
+  pfMenus();
+  pjContext().then(function () { if (_pp.view) { pfRepaint('ch'); if (_ts.id) pfRepaint('ts'); } });
+}
+`;

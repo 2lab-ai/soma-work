@@ -222,6 +222,7 @@ PJ_ACTS.tsClose = tsClose;
 function tsMove(to) {
   if (_ts.at === to) return;
   var box = pjEl('ts-composer');
+  ntDictateStopIn('ts');
   _ts.moving = true;
   if (_ts.at) _ts.drafts[_ts.at] = { text: box.value || '', files: box.files || [], stored: !!_ts.me && [_ts.base, tsStored(_ts.at).text].indexOf(box.value || '') >= 0 };
   if (box.clear) box.clear();
@@ -807,6 +808,13 @@ function tsShut(t) {
   if (t.threadKey) return '차례를 기다리는 작업입니다. 시작하면 지시할 수 있습니다';
   return t.reopen ? '닫은 작업입니다. 다시 열면 이어서 지시할 수 있습니다' : '닫은 작업입니다';
 }
+// What its last answer offers first, in the words that are sent when it is pressed.
+function tsNext(talk) {
+  var last = talk.posts && talk.posts[talk.posts.length - 1];
+  var offers = (last && last.next) || [];
+  var first = pjFind(offers, 'recommended', true) || offers[0];
+  return first ? String(first.command) : '';
+}
 function tsPaintField(t, talk) {
   var box = pjEl('ts-composer');
   var asks = !!(talk && talk.ask && talk.ask.kind === 'question');
@@ -820,17 +828,14 @@ function tsPaintField(t, talk) {
     attach: true,
     image: true,
     camera: true,
-    voice: false,
     hint: true,
     minRows: 1,
     maxRows: 8,
     disabled: tsShut(t) || false,
   };
-  var key = JSON.stringify(data);
-  if (box._tsData !== key) {
-    box._tsData = key;
-    box.data = data;
-  }
+  pfSet(box, pfField('ts', data, talk && !talk.working && !talk.ask && !(_ts.sending[t.taskId] || []).length ? tsNext(talk) : ''));
+  pfNextBtn('ts');
+  pfPicker('ts', talk && talk.model && !tsShut(t) ? { model: pfNick(talk.model), effort: talk.effort || '' } : null, '이 작업의 모델 · 추론 강도', talk && talk.switches ? '' : '작업을 시작한 사람만 바꿀 수 있습니다');
   var admin = _pjAdmin && adminModeOn();
   pjPaint(pjEl('ts-about'), t.reopen && !tsKey(t) ? '<button type="button" class="ui-btn is-sm" data-act="ppReopen" data-task="' + escAttr(t.taskId) + '" data-fk="ts-reopen">다시 열기</button>'
     : t.asks && !tsShut(t) ? '<p>' + (admin ? '관리자 모드라서 묻지 않고 바로 지시합니다.' : '프로젝트를 만든 ' + esc(ppOwnerName()) + '님에게 먼저 묻습니다. 허락하면 내 계정과 비용으로 실행합니다.') + '</p>' : '');

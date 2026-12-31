@@ -342,6 +342,7 @@ function ppInit() {
   _pp.id = decodeURIComponent(location.pathname.split('/')[3] || '');
   pjInit();
   chInit();
+  pfInitFields();
   mmInit();
   peInit();
   crInit();

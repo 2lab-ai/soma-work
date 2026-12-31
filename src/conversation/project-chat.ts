@@ -15,6 +15,7 @@
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { saidInVoiceNote } from '../a2t/voice-note';
 import type { ProjectViewer, SeenProject } from '../projects/access';
 import { newTaskRefusal } from '../projects/access';
 import { byNumber, type ProjectTaskView } from '../projects/board';
@@ -190,9 +191,14 @@ export function chatView(viewer: ProjectViewer, seen: SeenProject, boardOf: Boar
   for (; left > 0 && endIn(all) <= PAGE; left -= 1) all = [...chat.olderFile(left).filter(visible), ...all];
   const end = Math.max(endIn(all), 0);
   const requests = before === undefined ? requestsSeen(chats, see) : [];
+  const newest = all[all.length - 1];
   return {
     posts: all.slice(Math.max(end - PAGE, 0), end).map((post) => postJson(see, state, post, !posts.includes(post))),
     more: end > PAGE || left > 0,
+    // Of the last word only, and for who may speak here.
+    ...(before === undefined && newest?.next && projectVault().mayInstruct(project, viewer.userId)
+      ? { next: newest.next }
+      : {}),
     ...(requests.length ? { requests } : {}),
     ...(turn
       ? { busy: { turn: turn.id, kind: turn.kind, at: turn.at, stops: mayStop(viewer, project, turn.userId) } }
@@ -247,7 +253,7 @@ export function registerProjectChatRoutes(
   server.post<OnProject>(
     '/api/projects/:id/chat',
     { ...write, bodyLimit: NEW_TASK_BODY_LIMIT },
-    onChat((chats, project, request, reply, viewer) => {
+    onChat(async (chats, project, request, reply, viewer) => {
       const { requestId, text, attachments } = request.body ?? {};
       const refuse = (status: number, error: string) => void reply.status(status).send({ error });
       if (!isRequestId(requestId) || typeof text !== 'string') return refuse(400, '잘못된 요청입니다');
@@ -264,10 +270,14 @@ export function registerProjectChatRoutes(
       if (!text.trim() && !files.value.length) return refuse(400, '보낼 내용을 적어 주세요');
       const refused = newTaskRefusal(viewer, project.id, {});
       if (refused) return refuse(refused.status, refused.message);
+      // What they said aloud is theirs as what they write: the project reads it, and it counts as their word.
+      const spoken = await Promise.all(
+        files.value.filter(({ mimetype }) => mimetype.startsWith('audio/')).map((file) => saidInVoiceNote(file)),
+      );
       const may = projectVault().mayInstruct(project, viewer.userId);
       const said = chats.say(project, {
         userId: viewer.userId,
-        text: text.trim(),
+        text: [text.trim(), ...spoken].filter(Boolean).join('\n\n'),
         requestId,
         files: files.value,
         ...(may ? {} : adminModeOpts(request) ? { letInBy: viewer.userId } : { held: true }),

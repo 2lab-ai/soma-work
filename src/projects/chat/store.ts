@@ -142,6 +142,8 @@ export interface ChatPost {
   results?: ChatResult[];
   /** What it did with tasks besides instructing them, and what it offers to do. */
   acts?: ChatAct[];
+  /** What the person may want to say next, as they would write it. */
+  next?: string;
   /** It stopped before its end: a person stopped it, a limit was reached, or the model failed. */
   cut?: 'stopped' | 'limit' | 'failed';
   /** The tasks whose content went into it. On a person's post: into its answer. Who may not see one does not see it. */

@@ -9,10 +9,16 @@
  * always read.
  */
 
+import { DICTATION_BROWSER_JS } from './dictation-browser-client';
+import { DICTATION_JS } from './dictation-client';
+import { DICTATION_PREF_JS } from './dictation-pref';
+import { DICTATION_SERVER_JS } from './dictation-server-client';
+import { IMAGE_MARKS_CSS, IMAGE_MARKS_JS } from './image-marks-client';
 import { NEW_TASK_LIMITS } from './new-task';
 import { PROJECT_CHAT_JS } from './projects-chat-client';
 import { PROJECTS_COMMON_JS, PROJECTS_LIST_JS } from './projects-client';
 import { PROJECT_CRONS_JS } from './projects-crons-client';
+import { PROJECT_FIELD_JS } from './projects-field-client';
 import { PROJECTS_LINK_JS } from './projects-link-client';
 import { PROJECT_MEMORY_JS } from './projects-memory-client';
 import { PROJECT_PEOPLE_JS } from './projects-people-client';
@@ -246,6 +252,22 @@ span.ch-chip { padding-right: 12px; cursor: default; }
 .ch-decided li { min-width: 0; overflow-wrap: anywhere; }
 .ch-decided strong { font-weight: 600; color: var(--text-secondary); }
 .ch-decided [data-tone="fail"] { color: var(--tint-fail-fg); }
+.pf-controls { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
+.pf-controls ui-model-picker { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.pf-controls ui-model-picker::part(trigger) { overflow: hidden; }
+.ch-next { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ib-muted); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
+.ch-next:hover { background: var(--surface-hover, var(--ib-card)); color: var(--text); }
+.ch-next kbd { padding: 1px 5px; border: 1px solid var(--ib-card-border); border-radius: 5px; font: inherit; font-size: 11px; }
+@media (hover: none) { .ch-next kbd { display: none; } .ch-next { min-height: 40px; } }
+@media (hover: hover) { .ch-next span { display: none; } }
+.ch-picture { display: block; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: zoom-in; }
+.ch-acts { display: grid; gap: 8px; width: 100%; list-style: none; }
+.ch-act { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; border-radius: 10px; background: var(--ib-card); overflow-wrap: anywhere; }
+.ch-act[data-state="open"] { border: 1px solid var(--border-focus); }
+.ch-act-tasks { list-style: none; font-size: 13px; }
+.ch-act-why { font-size: 12.5px; color: var(--ib-muted); }
+.ch-act-btns { display: flex; gap: 8px; margin-top: 4px; }
+.ch-act q { color: var(--text-secondary); quotes: '“' '”'; }
 .ch-results { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; list-style: none; }
 .ch-results li { min-width: 0; max-width: 100%; }
 .ch-made { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 40px; padding: 8px 12px; overflow: hidden; border: 1px solid var(--ib-card-border); border-radius: 10px; background: var(--ib-card); color: var(--text); text-decoration: none; }
@@ -719,7 +741,8 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
       <button type="button" class="ui-btn is-sm" id="ch-down" data-act="chDown" hidden>새 글 보기</button>
       <div id="ch-note" role="status"></div>
       <div id="ch-about"></div>
-      <div class="ui-tok"><ui-composer id="ch-composer" lang="ko"></ui-composer></div>
+      <div id="ch-heard" role="status"></div>
+      <div class="ui-tok"><ui-composer id="ch-composer" lang="ko"><div class="pf-controls" slot="end"><span id="ch-next"></span><ui-model-picker id="ch-picker" lang="ko" side="top" compact hidden></ui-model-picker></div></ui-composer></div>
     </div>
   </main>
   <div class="pp-tabs" id="pp-tabs" role="tablist" aria-label="프로젝트 보기">
@@ -753,7 +776,8 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
           <button type="button" class="ui-btn is-sm" id="ts-down" data-act="tsDown" hidden>새 글 보기</button>
           <div id="ts-note" role="status"></div>
           <div id="ts-about"></div>
-          <div class="ui-tok"><ui-composer id="ts-composer" lang="ko"></ui-composer></div>
+          <div id="ts-heard" role="status"></div>
+      <div class="ui-tok"><ui-composer id="ts-composer" lang="ko"><div class="pf-controls" slot="end"><span id="ts-next"></span><ui-model-picker id="ts-picker" lang="ko" side="top" compact hidden></ui-model-picker></div></ui-composer></div>
         </div>
       </div>
       <div id="ts-body" hidden></div>
@@ -925,7 +949,7 @@ export function renderProjectsPage(): string {
 export function renderProjectPage(): string {
   return shell({
     title: '프로젝트 · soma-work',
-    css: PROJECT_CSS,
+    css: PROJECT_CSS + IMAGE_MARKS_CSS,
     body: PROJECT_BODY,
     js:
       PROJECTS_COMMON_JS +
@@ -933,11 +957,17 @@ export function renderProjectPage(): string {
       PROJECT_PEOPLE_JS +
       PROJECT_CRONS_JS +
       PROJECT_USAGE_JS +
+      DICTATION_PREF_JS +
+      DICTATION_SERVER_JS +
+      DICTATION_BROWSER_JS +
+      DICTATION_JS +
+      IMAGE_MARKS_JS +
+      PROJECT_FIELD_JS +
       PROJECT_SHEET_JS +
       `var CH_LIMITS = ${JSON.stringify(NEW_TASK_LIMITS)};` +
       PROJECT_CHAT_JS +
       PROJECT_TASKS_JS,
-    elements: ['toaster', 'elapsed', 'menu', 'composer'],
+    elements: ['toaster', 'elapsed', 'menu', 'composer', 'model-picker'],
   });
 }
 

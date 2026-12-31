@@ -3016,3 +3016,23 @@ describe('what a person can do with a task, the project does for them (O24, O25)
     ]);
   });
 });
+
+describe('what the person may want to say next', () => {
+  it('is kept beside the words, and never shown in them, also while they are written', async () => {
+    let half: string | undefined;
+    script = ({ write }) => {
+      write('Done.\n<nex');
+      const first = chats.growing(project.id)?.text;
+      write('Done.\n<next>merge it');
+      half = `${first}|${chats.growing(project.id)?.text}`;
+      return 'Done.\n\n<next> merge   it and deploy </next>';
+    };
+    await say('how is it');
+    expect(half).toBe('Done.|Done.');
+    expect(last()).toMatchObject({ text: 'Done.', next: 'merge it and deploy' });
+    script = () => 'a < b';
+    await say('and');
+    expect(last().text).toBe('a < b');
+    expect(last()).not.toHaveProperty('next');
+  });
+});

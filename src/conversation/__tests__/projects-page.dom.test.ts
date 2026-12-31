@@ -1729,6 +1729,114 @@ describe('a task beside the chat', () => {
     expect(shown('#ch-asks')).toBe(false);
   });
 
+  it('what it did and what it offers: a yes and a no for who may, and nothing to press once it is over', async () => {
+    const act = (id: string, over: Json) => ({
+      id,
+      act: 'close',
+      name: '작업 종료',
+      tasks: [{ taskId: 't1', title: 'Paint <b>' }],
+      because: 'It is over.',
+      state: 'done',
+      ...over,
+    });
+    const chat = (state: Json) => ({
+      more: false,
+      posts: [
+        {
+          id: 'a1',
+          at: 1,
+          by: 'project',
+          text: '',
+          acts: [
+            act('x-1', { said: { words: '종료해', at: 1 } }),
+            act('x-2', {
+              act: 'take_in',
+              name: '프로젝트에 추가',
+              tasks: [{ title: 'One' }, { title: 'Two' }],
+              ...state,
+            }),
+          ],
+        },
+      ],
+    });
+    await open(viewOf([task('t1', 'running')]), memoryOf(), { chat: chat({ state: 'open', may: true }) });
+    await flush();
+    expect(texts('.ch-act strong')).toEqual(['작업 종료', '2개 작업을 프로젝트에 추가할까요?']);
+    expect(texts('.ch-act-why')).toEqual(['시킨 말: “종료해”', 'It is over.']);
+    expect(texts('.ch-act-tasks li')).toEqual(['Paint <b>', 'One', 'Two']);
+    expect(texts('.ch-act-btns button')).toEqual(['추가하기', '안 함']);
+    $('[data-fk="yes:x-2"]').click();
+    expect(last()).toMatchObject({ url: '/api/projects/prj_1/chat/acts/x-2', body: { yes: true } });
+    await last().answer(409, { error: 'busy' });
+    $('[data-fk="no:x-2"]').click();
+    expect(last().body).toEqual({ yes: false });
+    server.chat = chat({ state: 'declined' });
+    await last().answer(200, { ok: true });
+    await flush();
+    expect(all('.ch-act-btns')).toEqual([]);
+    expect(texts('.ch-act').join()).toContain('하지 않기로 했습니다');
+  });
+
+  it('what they may say next stands in grey, and Tab writes it into the empty field', async () => {
+    const chat = { more: false, posts: [{ id: 'a1', at: 1, by: 'project', text: 'Done.' }], next: '머지하고 배포해' };
+    await open(viewOf([]), memoryOf(), { chat });
+    await flush();
+    const box = $('#ch-composer') as El & { data: { placeholder?: string } };
+    expect(box.data.placeholder).toBe('머지하고 배포해');
+    const area = dom.document as unknown as { createElement(name: string): El };
+    const field = area.createElement('textarea');
+    (box as unknown as { appendChild(el: El): void }).appendChild(field);
+    const tab = (init: object = {}) =>
+      !field.dispatchEvent(
+        new dom.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, composed: true, ...init }),
+      );
+    // Back is back, and what is written is theirs.
+    expect(tab({ shiftKey: true })).toBe(false);
+    box.value = 'mine';
+    expect(tab()).toBe(false);
+    expect(box.value).toBe('mine');
+    box.value = '';
+    expect(tab()).toBe(true);
+    expect(box.value).toBe('머지하고 배포해');
+    expect(writes.filter(({ method }) => method === 'POST')).toEqual([]);
+    // While it answers there is none.
+    box.value = '';
+    await push({ type: 'chat', chat: { ...chat, busy: { turn: 't', kind: 'person', at: 1 } } });
+    expect(box.data.placeholder).not.toBe('머지하고 배포해');
+  });
+
+  it('the chat’s model and effort are changed at the field, by the project’s owner', async () => {
+    await open(viewOf([]), memoryOf(), { chat: { posts: [], more: false } });
+    await flush();
+    const picker = $('#ch-picker') as El & { data: { value: Json; models: Json[]; disabled?: string } };
+    expect(picker.hidden).toBe(false);
+    expect(picker.data.disabled).toBeUndefined();
+    const nickname = picker.data.models[0].id;
+    picker.dispatchEvent(
+      new dom.CustomEvent('ui-change', { cancelable: true, detail: { changed: 'model', model: nickname } }),
+    );
+    await flush();
+    expect(last()).toMatchObject({
+      method: 'PATCH',
+      url: '/api/projects/prj_1',
+      body: { patch: { chatModel: nickname } },
+    });
+    expect(picker.data.value.model).toBe(nickname);
+  });
+
+  it('a picture in the chat opens large, and nothing goes to the field before something is marked', async () => {
+    const file = { id: 'f-1', name: 'shot.png', mimetype: 'image/png', size: 1 };
+    const chat = {
+      more: false,
+      posts: [{ id: 'u1', at: 1, by: 'person', text: '', state: 'answered', files: [file] }],
+    };
+    await open(viewOf([]), memoryOf(), { chat });
+    await flush();
+    $('.ch-picture').click();
+    expect($('#im-img').getAttribute('src')).toBe('/api/projects/prj_1/chat/files/f-1');
+    expect($('#im-put').disabled).toBe(true);
+  });
+
   it('what the project answered by itself is one quiet line that opens, and results are under the post', async () => {
     const decided = (what: string, more: Json = {}) => ({
       taskId: 't1',

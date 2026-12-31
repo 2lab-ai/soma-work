@@ -105,6 +105,10 @@ export interface TaskStanding {
   /** The viewer may stop it. */
   stops?: true;
   ask?: TaskAsk;
+  /** What its next turn runs on, and whether the viewer may change it. */
+  model?: string;
+  effort?: string;
+  switches?: true;
   /** What waits in it for the turn that runs, the oldest first. */
   waiting?: {
     ref?: string;
@@ -293,6 +297,9 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
     ...(working ? { working: true as const, ...(turn === undefined ? {} : { turn }) } : {}),
     ...(stops ? { stops: true as const } : {}),
     ...(ask ? { ask } : {}),
+    ...(card.model ? { model: card.model } : {}),
+    ...(card.effort ? { effort: card.effort } : {}),
+    ...(record.ownerId === viewer.userId ? { switches: true as const } : {}),
     ...(waiting.length ? { waiting } : {}),
     ...(held.length ? { held } : {}),
   };
