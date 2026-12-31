@@ -8,7 +8,7 @@ import { EFFORT_LEVELS } from '../command-parser';
 import {
   type CompactStateSession,
   isCompactionInProgress,
-  replayedCronWork,
+  replayedOrigin,
   stashUserMessageDuringCompaction,
 } from '../compact-state';
 import type { ContextWindowManager } from '../context-window-manager';
@@ -546,7 +546,7 @@ export class SessionInitializer {
       // #1533: a turn nobody known said stays so when it replays.
       ...(event.routeContext?.actorUnknown === true ? { actorUnknown: true } : {}),
       // #1584: a turn that does a cron job's work does it when it replays.
-      ...replayedCronWork(event),
+      ...replayedOrigin(event),
       // #785: a dashboard send that arrives mid-compaction is still that send when it replays.
       ...(typeof event.dashboardClientRef === 'string' && event.dashboardClientRef
         ? { dashboardClientRef: event.dashboardClientRef }

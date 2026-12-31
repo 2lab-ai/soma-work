@@ -125,17 +125,19 @@ export function isCompactionInProgress(session: CompactStateSession, nowMs: numb
   return nowMs - startedAt <= COMPACTION_IN_PROGRESS_MAX_MS;
 }
 
+const sameOrigin = (a: { cronJobId?: string; saidBy?: string }, b: { cronJobId?: string; saidBy?: string }): boolean =>
+  a.cronJobId === b.cronJobId && a.saidBy === b.saidBy;
+
 /**
- * #1584 — what a parked turn keeps of a cron job's work: which job's, and whose own words it has (a goal set from them is
- * theirs). Nothing for a turn that does none.
+ * #1584 — what a parked turn keeps of who started it: whose own words it has (a command that asks for a signed-in person,
+ * a goal set from them) and which cron job's work it does.
  */
-export function replayedCronWork(event: { saidBy?: string; routeContext?: { cronJobId?: string } }): {
+export function replayedOrigin(event: { saidBy?: string; routeContext?: { cronJobId?: string } }): {
   cronJobId?: string;
   saidBy?: string;
 } {
   const cronJobId = event.routeContext?.cronJobId;
-  if (!cronJobId) return {};
-  return { cronJobId, ...(event.saidBy ? { saidBy: event.saidBy } : {}) };
+  return { ...(cronJobId ? { cronJobId } : {}), ...(event.saidBy ? { saidBy: event.saidBy } : {}) };
 }
 
 /**
@@ -164,8 +166,8 @@ export function stashUserMessageDuringCompaction(
   // replaces its pending copy by — merged, that turn would hold other words, or the ref be lost.
   // So does a turn nobody known said (#1533, `actorUnknown`): merged with the owner's own words, one of the two would
   // run as the other (a node card's sandbox goes by who spoke).
-  // And what does a cron job's work is not merged with what does none (#1584, `cronJobId`): the owner's own words and a
-  // send nobody signed both run as the owner.
+  // And words somebody signed are not merged with what nobody did, nor a cron job's work with what is none (#1584,
+  // `sameOrigin`): the owner's own words and a viewer token's send both run as the owner.
   if (ctx.verbatimPrompt || ctx.hostTurn || ctx.dashboardClientRef || ctx.actorUnknown) {
     queue.push({ ctx, text });
     return;
@@ -178,7 +180,7 @@ export function stashUserMessageDuringCompaction(
     !last.ctx.hostTurn &&
     !last.ctx.dashboardClientRef &&
     !last.ctx.actorUnknown &&
-    last.ctx.cronJobId === ctx.cronJobId
+    sameOrigin(last.ctx, ctx)
   ) {
     last.text += `\n${text}`;
     return;
@@ -190,7 +192,7 @@ export function stashUserMessageDuringCompaction(
     !session.pendingEventContext.hostTurn &&
     !session.pendingEventContext.dashboardClientRef &&
     !session.pendingEventContext.actorUnknown &&
-    session.pendingEventContext.cronJobId === ctx.cronJobId
+    sameOrigin(session.pendingEventContext, ctx)
   ) {
     session.pendingUserText += `\n${text}`;
     return;

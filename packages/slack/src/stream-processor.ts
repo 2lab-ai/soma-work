@@ -287,6 +287,12 @@ function projectMemoryCall(name: string, input: unknown): string | undefined {
   return `${name} PROJECT_MEMORY${typeof op === 'string' && PROJECT_MEMORY_OP.test(op) ? ` ${op}` : ''}`;
 }
 
+/**
+ * #1584 — what a cron job read in one of its output channels. The channel may be private and the work log's readers not
+ * in it, so the log says that it was read, not what was there.
+ */
+const CHANNEL_READ = 'mcp__slack-mcp__get_channel_messages';
+
 /** `String(value)`, or undefined when even that throws (e.g. a null-prototype object). */
 function safeString(value: unknown): string | undefined {
   try {
@@ -943,8 +949,8 @@ export class AgentStreamProcessor {
   private _sdkResultError: StreamResult['sdkResultError'] | undefined;
   /** tool_use_id → tool name, so a `tool_result` work-log entry can name its tool. */
   private toolNamesById = new Map<string, string>();
-  /** The calls whose answer the work log leaves out ({@link projectMemoryCall}). */
-  private ownersCalls = new Set<string>();
+  /** The calls whose answer the work log leaves out ({@link projectMemoryCall}, {@link CHANNEL_READ}). */
+  private unloggedAnswers = new Set<string>();
   /**
    * Spec 12 — the subagents this turn started (spawn call id → whether it was
    * asked to run in the background), and every agent id seen, so a frame of
@@ -1923,7 +1929,7 @@ export class AgentStreamProcessor {
       );
       this.toolNamesById.set(toolUse.id, toolUse.name);
       const ownersCall = projectMemoryCall(toolUse.name, toolUse.input);
-      if (ownersCall) this.ownersCalls.add(toolUse.id);
+      if (ownersCall || toolUse.name === CHANNEL_READ) this.unloggedAnswers.add(toolUse.id);
       const raw = ownersCall ? undefined : toolInputRaw(toolUse.input);
       const agentId = parentOfCall.get(toolUse.id);
       this.emitWorkLog(context, {
@@ -2398,8 +2404,8 @@ export class AgentStreamProcessor {
     for (const toolResult of toolResults) {
       const tool = toolResult.toolName ?? this.toolNamesById.get(toolResult.toolUseId) ?? 'unknown';
       this.toolNamesById.delete(toolResult.toolUseId);
-      const ownersCall = this.ownersCalls.has(toolResult.toolUseId);
-      const ok = toolResult.isError !== true && !(ownersCall && isRefusedByMemory(toolResult));
+      const unlogged = this.unloggedAnswers.has(toolResult.toolUseId);
+      const ok = toolResult.isError !== true && !(unlogged && isRefusedByMemory(toolResult));
       const agentId = parentOfResult.get(toolResult.toolUseId);
       if (agentId) {
         // The executor skips a subagent's results on the Slack tool surfaces
@@ -2409,7 +2415,7 @@ export class AgentStreamProcessor {
         if (!toolResult.toolName && tool !== 'unknown') toolResult.toolName = tool;
       }
       const spawned = this.spawnedAgents.get(toolResult.toolUseId);
-      const rawFields = ownersCall ? undefined : toolResultRaw(toolResult.result);
+      const rawFields = unlogged ? undefined : toolResultRaw(toolResult.result);
       // An agent's returned text that IS a safeguards block (turn-text rules:
       // starts with it, anchored, bounded) — never an ordinary tool's output,
       // which may quote the error from a file.

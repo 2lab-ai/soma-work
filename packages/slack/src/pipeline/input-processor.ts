@@ -1,7 +1,7 @@
 import { Logger } from '@soma/common/logger';
 import type { WorkflowType } from '../action-panel-builder';
 import { CommandParser } from '../command-parser';
-import { isAutoCompactPaused, replayedCronWork } from '../compact-state';
+import { isAutoCompactPaused, replayedOrigin } from '../compact-state';
 import type { MessageEvent, ProcessedFile, SayFn } from './types';
 
 export interface FileHandlerReader {
@@ -63,7 +63,7 @@ export interface AutoCompactSession {
     dashboardClientRef?: string;
     /** #1533: nobody known said it (`routeContext.actorUnknown`) — the replay says so too. */
     actorUnknown?: boolean;
-    /** #1584: the cron job whose work the turn does, and whose own words it has (`replayedCronWork`). */
+    /** #1584: the cron job whose work the turn does, and whose own words it has (`replayedOrigin`). */
     cronJobId?: string;
     saidBy?: string;
   } | null;
@@ -214,7 +214,7 @@ export class InputProcessor {
           ...(hostTurn ? { hostTurn: true } : {}),
           // #1533: a turn nobody known said stays so when it replays (a node card's sandbox goes by who spoke).
           ...(event.routeContext?.actorUnknown === true ? { actorUnknown: true } : {}),
-          ...replayedCronWork(event),
+          ...replayedOrigin(event),
           // #785: a dashboard send parked behind the compaction is still that send when it replays.
           ...(typeof event.dashboardClientRef === 'string' && event.dashboardClientRef
             ? { dashboardClientRef: event.dashboardClientRef }
@@ -254,7 +254,7 @@ export class InputProcessor {
       say,
       postEphemeral,
       deferSkillFire: options?.deferSkillFire,
-      ...(event.saidBy ? {} : { unsigned: true }),
+      ...(event.saidBy === user ? {} : { unsigned: true }),
       ...(typeof event.dashboardClientRef === 'string' && event.dashboardClientRef
         ? { dashboardClientRef: event.dashboardClientRef }
         : {}),

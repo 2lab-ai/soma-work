@@ -490,7 +490,7 @@ export class EventRouter {
       actorUnknown?: boolean;
       /** #1533 — a node card's replay admitted for exactly its words (`replay-admission.ts`), carried as it is. */
       admittedReplay?: string;
-      /** #1584 — the cron job whose work the parked turn does, and whose own words it has (`replayedCronWork`). */
+      /** #1584 — the cron job whose work the parked turn does, and whose own words it has (`replayedOrigin`). */
       cronJobId?: string;
       saidBy?: string;
     },

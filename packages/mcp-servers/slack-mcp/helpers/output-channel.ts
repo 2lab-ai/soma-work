@@ -33,6 +33,14 @@ export interface PostChannelArgs {
   thread_ts?: string;
 }
 
+export interface PostedInChannel {
+  posted: true;
+  channel: string;
+  ts: string;
+  permalink: string;
+  warning?: string;
+}
+
 export interface UpdateChannelArgs {
   channel?: unknown;
   ts?: unknown;
@@ -144,6 +152,7 @@ export class OutputChannels {
         undefined,
       ),
     ]);
+    if (person?.deleted) return false;
     const guest = !person || person.is_restricted === true || person.is_ultra_restricted === true;
     if (info?.is_private === false && !guest) return true;
     let cursor: string | undefined;
@@ -226,6 +235,8 @@ export class OutputChannels {
         ...(args.include_metadata && m.metadata ? { metadata: m.metadata } : {}),
         ...(args.include_blocks && m.blocks ? { blocks: m.blocks } : {}),
       })),
+      // There are more in the range, with or without a cursor (Slack gives none for some ranges).
+      ...(page.has_more ? { has_more: true } : {}),
       // The page before this one in a channel (older messages), the page after it in a thread.
       ...(page.response_metadata?.next_cursor ? { next_cursor: page.response_metadata.next_cursor } : {}),
     };
@@ -236,7 +247,8 @@ export class OutputChannels {
     const ids = [...new Set(messages.filter((m) => m.user && !m.bot_id).map((m) => m.user as string))];
     const unknown = ids.filter((id) => !this.names.has(id)).slice(0, NAMES_AT_ONCE);
     const asked = unknown.map(async (user) => {
-      const info = (await this.slack.users.info({ user })).user;
+      // Not on the client that posts wait for: a rate limit on names would hold them up.
+      const info = (await this.poster.users.info({ user })).user;
       const name = info?.real_name || info?.profile?.real_name || info?.name;
       if (name) this.names.set(user, name);
     });
@@ -248,13 +260,13 @@ export class OutputChannels {
   }
 
   /** One new message in a declared channel, or one reply under the bot's own message there. */
-  async post(args: PostChannelArgs): Promise<{ posted: true; channel: string; ts: string; permalink: string }> {
+  async post(args: PostChannelArgs): Promise<PostedInChannel> {
     const text = typeof args.text === 'string' ? args.text : '';
     if (!text.trim()) throw new Error(NO_TEXT);
     const blocks = shownOnly(args.blocks);
     const threadTs = args.thread_ts ? await this.ownThread(await this.open(args.channel), args.thread_ts) : undefined;
     const channel = await this.open(args.channel);
-    const { ts } = await this.once(() =>
+    const { ts, message } = await this.once(() =>
       this.poster.chat.postMessage({
         channel,
         text,
@@ -268,7 +280,16 @@ export class OutputChannels {
     if (!ts) throw maybePosted('its answer names no message');
     // It is posted: only its link would be missing.
     const link = this.slack.chat.getPermalink({ channel, message_ts: ts }).then((r) => r.permalink || '');
-    return { posted: true, channel, ts, permalink: await inTime(link, '') };
+    const permalink = await inTime(link, '');
+    // Slack posts a reply to a message that was just deleted at the channel's top level.
+    const alone = threadTs !== undefined && message !== undefined && message.thread_ts !== threadTs;
+    return {
+      posted: true,
+      channel,
+      ts,
+      permalink,
+      ...(alone ? { warning: `${threadTs} is gone: this stands in the channel by itself, not under it` } : {}),
+    };
   }
 
   /** The model's metadata, if any, with the mark of the job it posts for. */
@@ -281,8 +302,8 @@ export class OutputChannels {
   }
 
   /**
-   * Change a message this job posted there: the bot also posts other jobs' reports and the host's cards. Blocks and
-   * metadata it is not given stay as they were.
+   * Change a message this job posted there: the bot also posts other jobs' reports and the host's cards. It becomes what
+   * is given: without blocks, its text alone (Slack does not say the same thing of them everywhere).
    */
   async update(args: UpdateChannelArgs): Promise<{ updated: true; channel: string; ts: string }> {
     const text = typeof args.text === 'string' ? args.text : '';
@@ -299,7 +320,7 @@ export class OutputChannels {
       channel,
       ts,
       text,
-      ...(blocks ? { blocks } : {}),
+      blocks: blocks ?? [],
     } as Parameters<WebClient['chat']['update']>[0]);
     return { updated: true, channel, ts };
   }

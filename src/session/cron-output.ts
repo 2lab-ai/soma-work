@@ -1,7 +1,7 @@
 import type { JobOutput } from '@soma/mcp-server-slack-mcp';
 import type { MessageEvent } from '@soma/slack/pipeline/types';
 import * as path from 'path';
-import { type CronJob, CronStorage } from 'somalib/cron/cron-storage';
+import { type CronJob, CronStorage, outputChannelsOf } from 'somalib/cron/cron-storage';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
 import { projectStopOf } from '../projects/crons';
@@ -66,8 +66,9 @@ export function jobOutputOf(
   if (!speaker) return undefined;
   try {
     const job = jobs().find(({ id, owner }) => id === jobId && owner === speaker);
-    if (!job || projectStopOf(job) !== undefined) return undefined;
-    return { id: job.id, job: job.name, owner: job.owner, channels: job.outputChannels ?? [] };
+    // The channels are the owner's to use, not of whoever last worded the job (a viewer token, an admin).
+    if (!job || job.editedByOther || projectStopOf(job) !== undefined) return undefined;
+    return { id: job.id, job: job.name, owner: job.owner, channels: outputChannelsOf(job.outputChannels) ?? [] };
   } catch (error) {
     logger.warn('The cron jobs could not be read; this turn posts to its own thread only', { error });
     return undefined;

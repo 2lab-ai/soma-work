@@ -3879,8 +3879,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // the admin's (a node card's sandbox goes by who spoke), a turn nobody known said stays so.
         (error as any).failedTurnUser = user;
         if (actorUnknownOf(params)) (error as any).failedTurnActorUnknown = true;
-        // #1584 — and for the same cron job.
-        if (params.cronJobId) (error as any).failedTurnCron = { cronJobId: params.cronJobId, saidBy: params.saidBy };
+        // #1584 — and with whose own words it had, for the same cron job.
+        (error as any).failedTurnOrigin = {
+          ...(params.cronJobId ? { cronJobId: params.cronJobId } : {}),
+          ...(params.saidBy ? { saidBy: params.saidBy } : {}),
+        };
       }
       // The reason was set by `RequestCoordinator.abortSession(reason)` —
       // `controller.abort(reason)` surfaces it on `signal.reason`. Used by
@@ -5365,7 +5368,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           ts: replayTs,
           ...(failedTurnLiteral ? { verbatimPrompt: true } : {}),
           ...(failedTurnActorUnknown ? { actorUnknown: true } : {}),
-          ...((error as any)?.failedTurnCron ?? {}),
+          ...((error as any)?.failedTurnOrigin ?? {}),
           ...(failedTurnUser !== null && failedTurnUser !== session.ownerId
             ? {
                 admittedReplay: replayAdmission({

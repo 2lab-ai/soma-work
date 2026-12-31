@@ -145,6 +145,10 @@ describe('what the job may do', () => {
     expect(jobOutputOf('j1', undefined, () => jobs)).toBeUndefined();
   });
 
+  it('is nothing while someone else’s words are what the job says', () => {
+    expect(of([job({ editedByOther: true, outputChannels: ['C0A'] })])).toBeUndefined();
+  });
+
   it('is nothing once its project stops it', () => {
     stop.of = 'waits for the project’s owner';
     expect(of([job({ projectId: 'p1', outputChannels: ['C0A'] })])).toBeUndefined();

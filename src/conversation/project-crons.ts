@@ -104,7 +104,7 @@ export function cronsOf(
         ...(stop ? { stop } : {}),
         ...(reads ? { prompt: job.prompt, rev: revOf(job) } : {}),
         // #1584 — where its turn may read and post beside its thread: letting the job in lets it do that too.
-        ...(reads && job.outputChannels?.length ? { outputs: outputChannelsOf(job.outputChannels) } : {}),
+        ...(reads && outputChannelsOf(job.outputChannels) ? { outputs: outputChannelsOf(job.outputChannels) } : {}),
       };
     })
     .sort((a, b) => Number(!!b.waits) - Number(!!a.waits) || (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity));

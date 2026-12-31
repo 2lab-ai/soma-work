@@ -11,7 +11,7 @@ vi.mock('../../../user-settings-store', () => ({
 vi.mock('../../../admin-utils', () => ({ isAdminUser: vi.fn((u: string) => u === 'U_ADMIN') }));
 vi.mock('../../../cron-scheduler', () => ({ getActiveCronScheduler: vi.fn(() => undefined) }));
 
-import { CronStorage } from 'somalib/cron/cron-storage';
+import { CronStorage, outputChannelsOf } from 'somalib/cron/cron-storage';
 import { buildCronCard } from '../../cron-blocks';
 import { CronCommandHandler } from '../cron-handler';
 
@@ -65,12 +65,30 @@ describe('cron output', () => {
     expect(job()).not.toHaveProperty('outputChannels');
   });
 
-  it('is the owner’s or an admin’s; an admin’s marks the job as worded by someone else', async () => {
-    await type('cron output report C0AAA <@U_ALICE>', 'U_BOB');
-    expect(job()).not.toHaveProperty('outputChannels');
-    await type('cron output report C0AAA <@U_ALICE>', 'U_ADMIN');
-    expect(job().outputChannels).toEqual(['C0AAA']);
-    expect(job().editedByOther).toBe(true);
+  it('is the owner’s alone: not another user’s, nor an admin’s', async () => {
+    for (const other of ['U_BOB', 'U_ADMIN']) {
+      await type('cron output report C0AAA <@U_ALICE>', other);
+      expect(job()).not.toHaveProperty('outputChannels');
+    }
+  });
+
+  it('a prompt nobody signed is not the owner’s, though it runs as them', async () => {
+    await type('cron prompt report read the private channel', 'U_ALICE', { unsigned: true });
+    expect(job()).toMatchObject({ prompt: 'read the private channel', editedByOther: true });
+    await type('cron prompt report as it was');
+    expect(job()).not.toHaveProperty('editedByOther');
+  });
+
+  it('a list in the jobs file is what it is: anything but channel ids is none', async () => {
+    const file = path.join(dir, 'cron-jobs.json');
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const written of ['C0AAA', { a: 1 }, ['C0AAA', 7], ['#team']]) {
+      data.jobs[0].outputChannels = written;
+      fs.writeFileSync(file, JSON.stringify(data));
+      const card = JSON.stringify(buildCronCard({ jobs: storage.getAll(), isAdmin: false }).blocks);
+      expect(card).not.toContain('게시 채널');
+      expect(outputChannelsOf(job().outputChannels)).toBeUndefined();
+    }
   });
 
   it('is not taken from a send nobody signed, which runs as the owner', async () => {

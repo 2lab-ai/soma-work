@@ -376,7 +376,7 @@ export function backfillArtifactsFromWorkLog(
             continue;
           }
           const reply = uploadReply({ ...e, raw });
-          const call = takeMatching(pending, e.tool, undefined, reply.filename);
+          const call = takeMatching(pending, e.tool, e.toolUseId, reply.filename);
           if (!reply.ok || reply.elsewhere || call?.elsewhere) continue;
           // RN-7 — a node card's upload: its bytes from its node, never this host's file at that path. Its node reads
           // not up yet (review R1 of #1611, F4): the backfill stops here, unmarked, and runs again on a later read.

@@ -572,6 +572,25 @@ describe('work-log raw — the full tool input and result behind each one-line e
     expect(JSON.stringify(h.log)).not.toContain('roadmap');
   });
 
+  it('#1584: what a cron job read in a channel stays out of it: the log’s readers may not be in that channel', async () => {
+    const h = harness(LOG_MINIMAL);
+    const answer = {
+      type: 'tool_result' as const,
+      toolCallId: 'tu_1',
+      content: [{ type: 'text', text: 'said there' }],
+    };
+    const input = { channel: 'C0TEAM' };
+    await run(h, [
+      { type: 'tool_call', toolCallId: 'tu_1', name: 'mcp__slack-mcp__get_channel_messages', input },
+      answer as AgentStreamEvent,
+      answer as AgentStreamEvent,
+      { type: 'result', stopReason: 'end_turn' },
+    ]);
+    expect(h.log.find((e) => e.kind === 'tool')?.raw).toContain('C0TEAM');
+    expect(h.log.some((e) => e.kind === 'tool_result')).toBe(true);
+    expect(JSON.stringify(h.log)).not.toContain('said there');
+  });
+
   it('the default tool turn: tool raw is the input JSON, tool_result raw is the result text', async () => {
     const h = harness(LOG_MINIMAL);
 

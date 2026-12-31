@@ -207,7 +207,7 @@ job's own turn left the card waiting; a cut turn, when it did that work itself) 
 person. The id rides `routeContext.cronJobId` (a compaction's replay keeps it) → `SlackContext.cronJobId` →
 `SlackMcpHost.jobOutput`, a function: slack-mcp offers `get_channel_messages` · `post_channel_message` ·
 `update_channel_message` and the upload target, and asks it at **every call**. The host reads the jobs file then
-(`jobOutputOf`: that job, that owner, not stopped by its project), so `cron output <name> none` ends it for a running
+(`jobOutputOf`: that job, that owner, their own words, not stopped by its project), so `cron output <name> none` ends it for a running
 turn too. The card keeps the job in `session.cronWork`, with whether the last turn did its work; another's turn does not
 end it. Words are steered into a running turn only when both may do the job's work or neither may; the rest wait for
 their own turn, in the order they came.
@@ -218,7 +218,7 @@ only under the bot's own message, a change only to one this job posted (its post
 under the bot's name would be handled as the bot's own). It posts and shares once and never retries by itself: an answer
 that did not come, or Slack's own failure, is reported as *may have been posted*; a rate limit is a plain no. Names and
 permalinks are waited for 3 s at most. A file sent there is no artifact of the card (`elsewhere` in the reply): the
-card's readers need not be in that channel. What a project's owner lets in (`project-crons.ts` `revOf`) holds the
+card's readers need not be in that channel; for the same reason the work log keeps no answer of `get_channel_messages`. What a project's owner lets in (`project-crons.ts` `revOf`) holds the
 channels, and the project's page names them.
 
 A message, a file or a link the model put in the thread while its turn runs makes that turn's open stream *overtaken*

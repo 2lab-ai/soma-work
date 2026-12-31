@@ -15,7 +15,7 @@
  * The action handler enforces this; the blocks only carry addressing.
  */
 
-import { type CronJob, describeCronPrecheck, MAX_OUTPUT_CHANNELS } from 'somalib/cron/cron-storage';
+import { type CronJob, describeCronPrecheck, MAX_OUTPUT_CHANNELS, outputChannelsOf } from 'somalib/cron/cron-storage';
 import { AVAILABLE_MODELS } from '../user-settings-store';
 import { userMention } from './user-mention';
 
@@ -157,7 +157,8 @@ function jobSection(job: CronJob, showOwner: boolean): Record<string, any> {
   // usual card is unchanged — and auditable the moment a grant exists.
   const allow = job.runAllowlist?.length ? `\n실행 허용: ${job.runAllowlist.map((u) => `<@${u}>`).join(', ')}` : '';
   // #1584 — where else its turn may post; set by `cron output`, so shown only once it is.
-  const outputs = job.outputChannels?.length ? `\n게시 채널: ${outputChannelMentions(job.outputChannels)}` : '';
+  const channels = outputChannelsOf(job.outputChannels);
+  const outputs = channels ? `\n게시 채널: ${outputChannelMentions(channels)}` : '';
   // Set only in the jobs file on the host — read-only here, no button changes it.
   const precheckLine = describeCronPrecheck(job.precheck);
   const precheck = precheckLine ? `\n사전 검사 (호스트 설정): \`${precheckLine}\`` : '';

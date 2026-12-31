@@ -8,7 +8,7 @@ import {
   isCompactionInProgress,
   pauseAutoCompactAfterFailure,
   promotePendingToDispatchQueue,
-  replayedCronWork,
+  replayedOrigin,
   stashUserMessageDuringCompaction,
 } from '../compact-state';
 
@@ -249,13 +249,20 @@ describe('what does a cron job’s work stays apart from what does none', () => 
   const own = { channel: 'C1', threadTs: 'T1', user: 'U1', ts: '1.0', cronJobId: 'j1' };
   const nobodys = { channel: 'C1', threadTs: 'T1', user: 'U1', ts: '2.0' };
 
-  it('is what a parked turn keeps, with whose own words it has; any other turn keeps neither', () => {
-    expect(replayedCronWork({ saidBy: 'U1', routeContext: { cronJobId: 'j1' } })).toEqual({
-      cronJobId: 'j1',
-      saidBy: 'U1',
-    });
-    expect(replayedCronWork({ routeContext: { cronJobId: 'j1' } })).toEqual({ cronJobId: 'j1' });
-    expect(replayedCronWork({ saidBy: 'U1' })).toEqual({});
+  it('is what a parked turn keeps, with whose own words it has', () => {
+    const own = { cronJobId: 'j1', saidBy: 'U1' };
+    expect(replayedOrigin({ saidBy: 'U1', routeContext: { cronJobId: 'j1' } })).toEqual(own);
+    expect(replayedOrigin({ saidBy: 'U1' })).toEqual({ saidBy: 'U1' });
+    expect(replayedOrigin({})).toEqual({});
+  });
+
+  it('words somebody signed are not merged with what nobody did, on any card', () => {
+    const signed = { channel: 'C1', threadTs: 'T1', user: 'U1', ts: '1.0', saidBy: 'U1' };
+    const s: CompactStateSession = {};
+    stashUserMessageDuringCompaction(s, signed, '하나');
+    stashUserMessageDuringCompaction(s, { ...signed, ts: '1.5' }, '둘');
+    stashUserMessageDuringCompaction(s, nobodys, '셋');
+    expect(s.compactPendingDispatches?.map(({ text }) => text)).toEqual(['하나\n둘', '셋']);
   });
 
   it('in the queue, and against the intercepted message', () => {

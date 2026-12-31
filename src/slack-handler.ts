@@ -5201,7 +5201,7 @@ export class SlackHandler {
         threadTs,
         text: (event.text ?? '').trim(),
         say: wrappedSay,
-        ...(event.saidBy ? {} : { unsigned: true }),
+        ...(event.saidBy === event.user ? {} : { unsigned: true }),
         admitOpening: (opening) => {
           // Attachments belong to the goal THIS message set — never to a goal
           // `goal done` promoted.
@@ -9611,7 +9611,7 @@ export class SlackHandler {
         teamId: (event as any).team ?? '',
         threadTs: event.thread_ts ?? event.ts,
         respond,
-        unsigned: !event.saidBy,
+        unsigned: event.saidBy !== event.user,
       });
       const result = await zRouter.dispatch(inv);
 

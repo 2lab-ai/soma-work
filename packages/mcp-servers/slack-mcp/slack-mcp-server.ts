@@ -386,6 +386,7 @@ export class SlackMcpServer extends BaseMcpServer {
           "names of the people. Use it to see what was said there, and whether today's report is already up before you",
           'post it (include_metadata). next_cursor reads on. In a channel it gives the page BEFORE this one (older',
           'messages, again oldest first: put them in front), in a thread the page after it.',
+          'has_more without next_cursor: ask again with latest (a channel) or oldest (a thread) at the last ts you have.',
           where,
         ].join('\n'),
         inputSchema: {
@@ -435,7 +436,7 @@ export class SlackMcpServer extends BaseMcpServer {
       {
         name: 'update_channel_message',
         description:
-          'Change a message this cron job posted in a channel this cron job reports to (a report that says how far the work is). Give text and blocks as they should be now; without blocks it keeps the blocks it had.',
+          'Change a message this cron job posted in a channel this cron job reports to (a report that says how far the work is). Give text and blocks as they should be now: without blocks it shows its text alone.',
         inputSchema: {
           type: 'object' as const,
           properties: {
@@ -566,6 +567,8 @@ export class SlackMcpServer extends BaseMcpServer {
   private async resolveUpload(args: { thread?: string; channel?: string; thread_ts?: string }): Promise<UploadTarget> {
     if (args.channel === undefined && args.thread_ts === undefined) return this.resolveThread(args.thread);
     if (args.thread !== undefined) throw new Error('Give either thread, or channel with thread_ts');
+    // This thread by its address is this thread: its line, its versions, the card's artifacts.
+    if (args.channel === this.context.channel && args.thread_ts === this.context.threadTs) return this.resolveThread();
     const outputs = this.outputChannels('An upload with channel or thread_ts');
     const channel = await outputs.open(args.channel);
     if (!args.thread_ts) throw new Error('thread_ts is required with channel: post_channel_message first, then its ts');

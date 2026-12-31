@@ -12,6 +12,7 @@ import {
   describeCronPrecheck,
   isValidCronExpression,
   isValidCronName,
+  outputChannelsOf,
 } from '@soma/process-shared/cron/cron-storage.js';
 import type { McpServerEnv, ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
@@ -600,9 +601,8 @@ export function handleList(context: CronContext, storage: CronStorage): { text: 
     // grant nobody audits.
     const allowStr = j.runAllowlist?.length ? ` | run-allow:${j.runAllowlist.map((u) => `<@${u}>`).join(',')}` : '';
     // #1584 — set by its owner in Slack (`cron output`); no cron tool can change it.
-    const outputStr = j.outputChannels?.length
-      ? ` | posts-to:${j.outputChannels.join(',')} (owner-set, read-only)`
-      : '';
+    const outputs = outputChannelsOf(j.outputChannels);
+    const outputStr = outputs ? ` | posts-to:${outputs.join(',')} (owner-set, read-only)` : '';
     // Set only in the jobs file on the host; no cron tool can change it. Shown so a job that seldom fires explains itself.
     const precheck = describeCronPrecheck(j.precheck);
     const precheckStr = precheck ? ` | precheck:${precheck} (host-set, read-only)` : '';

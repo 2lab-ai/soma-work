@@ -63,15 +63,24 @@ describe('a file a cron job sent to its output channel', () => {
     expect(store.list('conv')).toEqual([]);
   });
 
+  const readerOf = (entries: Array<(typeof TURN)[number] & { toolUseId?: string }>): WorkLogReader => ({
+    readWorkLog: async (_id, { afterSeq = 0 }) => ({
+      entries: entries.map(({ raw, ...entry }, i) => ({ ...entry, seq: i + 1, rawBytes: raw.length })).slice(afterSeq),
+      hasMore: false,
+    }),
+    readWorkLogRaw: async (_id, seq) => ({ raw: entries[seq - 1].raw }),
+  });
+
   it('is not found again in the work log', async () => {
-    const reader: WorkLogReader = {
-      readWorkLog: async (_id, { afterSeq = 0 }) => ({
-        entries: TURN.map(({ raw, ...entry }, i) => ({ ...entry, seq: i + 1, rawBytes: raw.length })).slice(afterSeq),
-        hasMore: false,
-      }),
-      readWorkLogRaw: async (_id, seq) => ({ raw: TURN[seq - 1].raw }),
-    };
-    await backfillArtifactsFromWorkLog('conv', store, reader);
+    await backfillArtifactsFromWorkLog('conv', store, readerOf(TURN));
+    onlyHere();
+  });
+
+  it('nor taken for the one that stayed here when the two finish the other way round', async () => {
+    const [there, thereDone, , , here, hereDone] = TURN;
+    const by = (toolUseId: string, entry: (typeof TURN)[number]) => ({ ...entry, toolUseId });
+    const crossed = [by('t1', there), by('t2', here), by('t2', hereDone), by('t1', thereDone)];
+    await backfillArtifactsFromWorkLog('conv', store, readerOf(crossed));
     onlyHere();
   });
 });

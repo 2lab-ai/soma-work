@@ -130,9 +130,16 @@ const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null)
 /** How many channels `cron output` takes for one job, and how many its card names. */
 export const MAX_OUTPUT_CHANNELS = 10;
 
-/** Output channels as they are kept and compared: a set, in one order; none is unset. */
-export const outputChannelsOf = (channels: readonly string[] | null | undefined): string[] | undefined =>
-  channels?.length ? [...new Set(channels)].sort() : undefined;
+/**
+ * Output channels as they are kept, compared and read: a set of channel ids, in one order; none is unset. The jobs file
+ * is edited by hand too: what is no list of ids declares nothing.
+ */
+export function outputChannelsOf(channels: unknown): string[] | undefined {
+  if (!Array.isArray(channels) || !channels.every((c) => typeof c === 'string' && /^[CG][A-Z0-9_]+$/.test(c))) {
+    return undefined;
+  }
+  return channels.length > 0 ? [...new Set<string>(channels)].sort() : undefined;
+}
 
 /** What a fire says (its text starts with the name) and what decides the session it says it in. */
 const WORDS_AND_DESTINATION = ['name', 'prompt', 'channel', 'threadTs', 'target', 'mode', 'outputChannels'] as const;
