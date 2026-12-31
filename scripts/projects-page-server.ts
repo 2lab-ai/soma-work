@@ -409,6 +409,7 @@ async function main() {
   const { getArtifactStore } = await import('../src/conversation/artifacts');
   const { setOutsideSessions, takeIn, takeOut, tasksOutside } = await import('../src/projects/outside');
   setOutsideSessions(() => registry.getAllSessions());
+  dashboard.setDashboardTitleWriter((key, title) => registry.updateSessionTitleByKey(key, title));
   const { runHostToolTurn } = await import('../src/agent-runtime/host-tool-turn');
   const { calculateTokenCost } = await import('../src/metrics/model-registry');
   const { assertLlmuxAnswers } = await import('../src/auth/llmux-reachable');

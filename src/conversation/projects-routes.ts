@@ -39,6 +39,7 @@
  */
 
 import { isDeepStrictEqual } from 'node:util';
+import { currentDisplayLang, type DisplayLang, runWithDisplayLang } from '@soma/common/i18n';
 import type { ItemKind, MemoryItem, MemoryView, Refusal } from '@soma/process-shared/projects/memory.js';
 import {
   CORE_MEMORY_LIMIT,
@@ -639,6 +640,8 @@ export function registerProjectsRoutes(
 
   interface Watcher {
     viewer: ProjectViewer;
+    /** What its page was opened in. */
+    lang: DisplayLang;
     projectId?: string;
     last: unknown;
     /** What it was last told of the chat, and of the reply that is being written. */
@@ -654,7 +657,8 @@ export function registerProjectsRoutes(
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   /** Say `type` with what it is now, when that is not what the page was told last. */
-  function tell(watcher: Watcher, key: 'chat' | 'reply', now: unknown): void {
+  function tell(watcher: Watcher, key: 'chat' | 'reply', read: () => unknown): void {
+    const now = runWithDisplayLang(watcher.lang, read);
     if (isDeepStrictEqual(now, watcher[key])) return;
     watcher[key] = now;
     watcher.send({ type: key, [key]: now ?? null });
@@ -668,8 +672,8 @@ export function registerProjectsRoutes(
       try {
         const seen = seenProject(watcher.viewer, projectId);
         if (!seen) continue;
-        if (whole) tell(watcher, 'chat', chatView(watcher.viewer, seen, boardOf));
-        tell(watcher, 'reply', replyView(watcher.viewer, seen));
+        if (whole) tell(watcher, 'chat', () => chatView(watcher.viewer, seen, boardOf));
+        tell(watcher, 'reply', () => replyView(watcher.viewer, seen));
       } catch (error) {
         logger.error('A project page was not told of its chat', { projectId, error });
       }
@@ -748,8 +752,8 @@ export function registerProjectsRoutes(
     if (projectId !== undefined) {
       const seen = seenProject(viewer, projectId);
       if (!seen) return;
-      tell(watcher, 'chat', chatView(viewer, seen, boardOf));
-      tell(watcher, 'reply', replyView(viewer, seen));
+      tell(watcher, 'chat', () => chatView(viewer, seen, boardOf));
+      tell(watcher, 'reply', () => replyView(viewer, seen));
     }
   }
 
@@ -792,6 +796,7 @@ export function registerProjectsRoutes(
       const projectId = request?.query?.id;
       const watcher: Watcher = {
         viewer,
+        lang: currentDisplayLang(),
         ...(projectId === undefined ? {} : { projectId: String(projectId) }),
         last: undefined,
         send: (message) => {

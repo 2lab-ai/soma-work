@@ -95,6 +95,22 @@ function pfRows() {
   var models = (_pjCtx && _pjCtx.models) || [];
   return models.map(function (m) { return { id: m.nickname, label: m.label || m.nickname, short: m.nickname, price: null, effortLevels: pjLevels(_pjCtx, m.nickname) }; });
 }
+// The picker's words have no room beside the tools of a narrow field, and on a phone the picker itself has none: there it
+// stands under the field.
+function pfFit(id) {
+  var box = pjEl(id + '-composer');
+  var picker = pjEl(id + '-picker');
+  var row = picker.parentNode;
+  var wide = box.clientWidth;
+  // Not shown now. An open menu holds on to where it is.
+  if (!wide || picker.hasAttribute('open')) return;
+  var under = wide < 480;
+  if (under !== (row.parentNode !== box)) {
+    if (under) { row.removeAttribute('slot'); box.after(row); }
+    else { row.setAttribute('slot', 'end'); box.appendChild(row); }
+  }
+  picker.toggleAttribute('compact', !under && wide < 700);
+}
 // value: { model, effort }, by nickname; shut: why it cannot be changed here.
 function pfPicker(id, value, heading, shut) {
   var el = pjEl(id + '-picker');
@@ -105,8 +121,7 @@ function pfPicker(id, value, heading, shut) {
   if (shut) data.disabled = shut;
   var key = JSON.stringify(data);
   el.hidden = false;
-  // Its words have no room beside the tools of a narrow field.
-  el.toggleAttribute('compact', pjEl(id + '-composer').clientWidth < 620);
+  pfFit(id);
   if (el._pfKey === key) return;
   el._pfKey = key;
   el.data = data;
@@ -143,6 +158,7 @@ function pfTakeMark(file, text) {
 
 function pfInitField(id, save) {
   var box = pjEl(id + '-composer');
+  if (typeof ResizeObserver === 'function') new ResizeObserver(function () { pfFit(id); }).observe(box);
   box.addEventListener('ui-tool', function (e) {
     var t = e.detail;
     if (!t || t.id !== 'dictate') return;

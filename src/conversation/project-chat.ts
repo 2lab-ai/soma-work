@@ -14,6 +14,7 @@
  * as `{ type: 'reply', reply }`.
  */
 
+import { t } from '@soma/common/i18n';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { saidInVoiceNote } from '../a2t/voice-note';
 import type { ProjectViewer, SeenProject } from '../projects/access';
@@ -121,19 +122,24 @@ function wordsSeen(
   return { said: { at: said.at, ...(open ? { words: said.words } : {}) } };
 }
 
+const inTheirLanguage = ({ name, offer }: ReturnType<typeof actWords>) => ({
+  name: t(name),
+  ...(offer ? { offer: t(offer) } : {}),
+});
+
 /** What it did with tasks and offers to do. One that is out of the project now is no link; its name stays. */
 const actsSeen = (see: Seeing, { posts }: Readonly<ChatState>, acts: ChatPost['acts'], old: boolean) =>
   acts?.map(({ id, act, tasks, value, because, said, state, by, error }) => ({
     id,
     act,
-    ...actWords(act),
+    ...inTheirLanguage(actWords(act)),
     tasks: tasks.map(({ taskId, title }) => (refSeen(see, { taskId }) ? { taskId, title } : { title })),
     ...(value ? { value } : {}),
     because,
     ...wordsSeen(see, posts, said),
     state,
     ...(by ? { by: ownerNameOf(by) } : {}),
-    ...(error ? { error } : {}),
+    ...(error ? { error: t(error) } : {}),
     // An offer is there for whoever may instruct the project, once.
     ...(state === 'open' && !old && projectVault().mayInstruct(see.project, see.viewer.userId)
       ? { may: true as const }

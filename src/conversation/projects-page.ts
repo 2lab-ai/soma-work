@@ -252,7 +252,10 @@ span.ch-chip { padding-right: 12px; cursor: default; }
 .ch-decided li { min-width: 0; overflow-wrap: anywhere; }
 .ch-decided strong { font-weight: 600; color: var(--text-secondary); }
 .ch-decided [data-tone="fail"] { color: var(--tint-fail-fg); }
-.pf-controls { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
+/* The field’s own hint gives way first: the picker says which model, and is pressed. Under a phone’s field: pfFit. */
+.pf-controls { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
+.ui-tok > .pf-controls { padding-top: 6px; }
+.ui-tok > .pf-controls:not(:has(ui-model-picker:not([hidden]), .ch-next)) { display: none; }
 .pf-controls ui-model-picker { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .pf-controls ui-model-picker::part(trigger) { overflow: hidden; }
 .ch-next { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ib-muted); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
