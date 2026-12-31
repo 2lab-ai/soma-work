@@ -189,6 +189,8 @@ export type NodeExecutorEvent =
    * the SIGKILL after the grace).
    */
   | { readonly type: 'cleanup-starting'; readonly pid: number }
+  /** A look that was under way when the CLI exited saw more of its descendants (`noted`). Before the first signal too. */
+  | { readonly type: 'noted-late'; readonly pid: number }
   | { readonly type: 'exited'; readonly pid: number; readonly code: number | null; readonly signal: string | null }
   | { readonly type: 'channel-lost'; readonly pid: number; readonly reason: string }
   /** `ps` failed while cleaning up: escaped descendants may survive (the CLI and its group were still signalled). */
@@ -542,7 +544,9 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     const sid = pid;
     const deadline = Date.now() + cleanupDeadlineMs;
     // A descendant list taken while the CLI ran may still be on its way: what it finds is part of the set.
+    const known = noted.size;
     await noting;
+    if (noted.size > known) emit({ type: 'noted-late', pid: sid });
     try {
       const end = await endTurnProcesses(
         { sid, marker, since: cliStartedAt, noted },

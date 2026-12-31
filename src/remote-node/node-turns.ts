@@ -623,7 +623,8 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           channel.onClose((info) => {
             if (!info.neverOpened) return;
             // Nothing of the turn went out: the turn itself asks again (`ClaudeHandler.streamOrdinaryTurn`). A stop closes
-            // the channel here first, and says neither.
+            // the channel here first, and says neither. A plain channel (an agent before 0.6.0) has sent the spawn once it
+            // is here: a turn on it may have run, and is not asked again.
             if (info.lost || waitedInVain) noteNodeTurnNotStarted(sessionKey, info.lost ? 'lost' : 'earlier-run');
             // Stopped before the node came: its token is given back now, not when it runs out.
             unwanted.abort('closed before the node came');

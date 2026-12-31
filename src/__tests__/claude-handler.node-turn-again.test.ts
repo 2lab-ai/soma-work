@@ -263,6 +263,17 @@ describe('a turn that did not start on its node', () => {
     expect(retried(turn.error)).toBe(false);
   });
 
+  it('… its pauses included', async () => {
+    tries('lost');
+    const turn = runTurn(card());
+    await pass(100);
+    online = false;
+    await pass(60 * 60_000 - 5_000);
+    expect(turn.over).toBe(false);
+    await pass(6_000);
+    expect(turn.over).toBe(true);
+  });
+
   it('before the card’s first turn there it does not wait for a node that is away: the main host takes the request', async () => {
     const handed: string[] = [];
     setNodeRunLine({ handOff: (_session, key) => handed.push(key) > 0, started: () => undefined });

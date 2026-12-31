@@ -177,7 +177,9 @@ describe('a turn that may ask its node again', () => {
     ['refused on purpose (a cap, a removed node)', refused({}), undefined],
     ['the node is offline: the card may go to the main host', refused({ offline: true }), undefined],
     ['closed on purpose before it began', ended({ neverOpened: true }), undefined],
-    ['lost when it had begun: it may have run', ended({ lost: true }), undefined],
+    // An agent before 0.6.0 has the plain channel: its spawn leaves with the connection, so nobody can say that it did not
+    // run, whether the node has said anything or not. Asked again it could run twice.
+    ['lost on a plain channel, or when it had begun: it may have run', ended({ lost: true }), undefined],
   ])('%s', async (_what, hub, why) => {
     answer = hub;
     const turn = spawnTurn();

@@ -176,6 +176,9 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
 
     this.onAbort(options.signal, () => this.kill('SIGTERM'));
     this.onAbort(options.abort, () => {
+      // A plain channel (an agent before 0.6.0, with no turn link) says `neverOpened` only until its connection is there:
+      // the spawn leaves with it, so from then on the turn may have run, whether the node has said anything or not. It
+      // is stopped behind its spawn, and never asked again.
       if (this.channel.neverOpened === true) this.kill('SIGTERM');
     });
   }

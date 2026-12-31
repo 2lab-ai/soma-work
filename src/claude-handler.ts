@@ -1741,8 +1741,8 @@ export class ClaudeHandler implements TurnSteeringPort {
   }
 
   /**
-   * The pause before a turn asks its node again: `pauseMs`, then until the node is there, `awayLeftMs` at most — what is
-   * left of that comes back. A stop ends it. A card that never ran on its node does not wait for it: the dispatch gate
+   * The pause before a turn asks its node again: `pauseMs`, then until the node is there. All of it counts in
+   * `awayLeftMs`; what is left of that comes back. A stop ends it. A card that never ran on its node does not wait for it: the dispatch gate
    * takes it to the main host.
    */
   private async waitForNode(
@@ -1769,7 +1769,7 @@ export class ClaudeHandler implements TurnSteeringPort {
         };
       });
     await pause(pauseMs);
-    let left = awayLeftMs;
+    let left = awayLeftMs - pauseMs;
     while (left > 0 && !stopped() && cardNodeState(session) === 'away') {
       await pause(NODE_TURN_LOOK_MS);
       left -= NODE_TURN_LOOK_MS;

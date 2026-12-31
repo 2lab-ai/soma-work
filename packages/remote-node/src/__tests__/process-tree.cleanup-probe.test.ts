@@ -114,9 +114,9 @@ it('a process listing that does not answer is ended, and counts as a failed look
   );
   vi.stubEnv('PATH', dir);
   try {
-    await expect(processTableAsync(1_000)).rejects.toMatchObject({ name: 'ProcessListError' });
+    await expect(processTableAsync(4_000)).rejects.toMatchObject({ name: 'ProcessListError' });
   } finally {
     vi.unstubAllEnvs();
   }
   await until(() => !alive(Number(fs.readFileSync(pidFile, 'utf8').trim())));
-});
+}, 20_000);

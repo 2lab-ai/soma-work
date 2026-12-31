@@ -243,6 +243,47 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       expect(ledger.leftFor('b')).toBeUndefined();
     });
 
+    // Bot review of #1768 at 81d8b134: the disk was full when the names were to be written, and the agent was restarted.
+    it('one whose helpers could not be written down is over only for who knows them; a later write names them after all', async () => {
+      const dir = runDir();
+      const ledger = createCliProcessLedger(dir);
+      const gone = { ...spawned(1, 'a'), pid: 2 ** 22 + 4242, marker: 'marker-unnamed' };
+      const sweep = (noted?: (runId: string) => ReadonlyMap<number, string> | undefined) => {
+        const errors: string[] = [];
+        return sweepOrphanClis(dir, {
+          graceMs: 100,
+          hooks: { findMarked: async () => [] },
+          onError: (message) => errors.push(message),
+          ...(noted ? { noted } : {}),
+        }).then((result) => ({ kept: result.kept, cleared: result.cleared.length, errors }));
+      };
+      ledger.record(gone);
+      ledger.unnamed(run(1));
+      ledger.unnamed(run(1)); // asked again by the next sweep: nothing more to do
+      const file = path.join(dir, `turn-${run(1)}.unnamed.json`);
+      expect(fs.readdirSync(dir)).toEqual([path.basename(file)]);
+      expect(ledger.list()).toHaveLength(1);
+      expect(ledger.leftFor('a')).toBe('cli');
+      expect(ledger.leftFor('b')).toBeUndefined();
+
+      expect(await sweep()).toEqual({ kept: [run(1)], cleared: 0, errors: [expect.stringContaining(file)] });
+      expect(await sweep(() => undefined)).toMatchObject({ kept: [run(1)] });
+      expect(ledger.leftFor('a')).toBe('cli');
+      expect(await sweep(() => new Map([[2 ** 22 + 4243, 'T9']]))).toEqual({ kept: [], cleared: 1, errors: [] });
+      expect(fs.readdirSync(dir)).toEqual([]);
+
+      ledger.record(gone);
+      ledger.unnamed(run(1));
+      ledger.record({ ...gone, noted: [[2 ** 22 + 4243, 'T9']] });
+      expect(fs.readdirSync(dir)).toEqual([`turn-${run(1)}.json`]);
+      expect(await sweep()).toMatchObject({ kept: [], cleared: 1 });
+
+      ledger.record(gone);
+      ledger.unnamed(run(1));
+      ledger.remove(run(1));
+      expect(fs.readdirSync(dir)).toEqual([]);
+    });
+
     it.each([
       ['cannot be parsed', '{"state":"spaw', /JSON/],
       ['is no record', '{}', /not a turn record/],

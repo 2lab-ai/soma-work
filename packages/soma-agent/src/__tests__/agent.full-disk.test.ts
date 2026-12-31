@@ -1,0 +1,98 @@
+/**
+ * Bot review of #1768 at 81d8b134 — the disk is full when the names of what a CLI had started are to go into the turn's
+ * record, and the agent may be restarted before the turn's end is confirmed. The record then says that it lacks them:
+ * this agent knows them still and ends them, a later one does not take the turn as over.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { isProcessAlive } from '@soma/remote-node/process-tree';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+
+const disk = vi.hoisted(() => ({ full: false }));
+vi.mock('../fs-util', async (original) => {
+  const real = await original<typeof import('../fs-util')>();
+  return {
+    ...real,
+    writeFileAtomic: (file: string, data: string, mode: number) => {
+      if (disk.full && /turn-[0-9a-f]{32}/.test(file)) {
+        throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+      }
+      real.writeFileAtomic(file, data, mode);
+    },
+  };
+});
+
+import {
+  type AgentHarness,
+  CLI,
+  createAgentHarness,
+  FAST,
+  startRegistryWithCli,
+  waitFor,
+} from '../__fixtures__/agent-harness';
+import type { FakeRegistry } from '../__fixtures__/fake-registry';
+import { sweepOrphanClis } from '../cli-processes';
+
+let work: string;
+let registry: FakeRegistry;
+let h: AgentHarness;
+let left: string;
+let helper: number | undefined;
+
+beforeAll(async () => {
+  work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-full-disk-')));
+  registry = await startRegistryWithCli(work);
+});
+afterAll(async () => {
+  await registry.close();
+  fs.rmSync(work, { recursive: true, force: true });
+});
+beforeEach(async () => {
+  disk.full = false;
+  h = await createAgentHarness(work, registry);
+  left = fs.mkdtempSync(path.join(work, 'left-'));
+});
+afterEach(async () => {
+  disk.full = false;
+  await h.close();
+  if (helper !== undefined && isProcessAlive(helper)) process.kill(helper, 'SIGKILL');
+});
+
+it('the record says that it lacks the names, a later agent keeps it, and this one ends what they name', async () => {
+  const findMarked = async () => []; // the helper has no marker, and the real scan reads every process here
+  h.start({ timing: { ...FAST, killGraceMs: 2_500 }, processes: { findMarked } });
+  await h.main.waitFor('hello');
+  const { channel, turn } = await h.turn({ sessionKey: 'sess-full', turnId: 'full-1' });
+  channel.send({
+    type: 'spawn',
+    cwd: path.join(h.credentials.workRoot, 'full'),
+    args: ['helper', 'stubborn'],
+    env: {},
+    cliVersion: CLI,
+    turnId: channel.turnId,
+  });
+  await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
+  const { child } = JSON.parse(turn.stdout()) as { child: number };
+  helper = child;
+  disk.full = true;
+  channel.send({ type: 'kill', signal: 'SIGTERM' });
+  const records = () => fs.readdirSync(h.paths.run).filter((name) => name.startsWith('turn-'));
+  await waitFor(() => records().some((name) => name.endsWith('.unnamed.json')), 5_000, 'the record marked');
+  expect(records()).toHaveLength(1);
+  expect(isProcessAlive(child)).toBe(true);
+
+  // An agent that starts now, on what this one would leave: it cannot see the helper, and does not say it is over.
+  for (const name of records()) fs.copyFileSync(path.join(h.paths.run, name), path.join(left, name));
+  expect(await sweepOrphanClis(left, { graceMs: 200, hooks: { findMarked } })).toMatchObject({
+    kept: [expect.any(String)],
+    cleared: [],
+  });
+  expect(isProcessAlive(child)).toBe(true);
+
+  disk.full = false;
+  await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+  expect(turn.exit()).toMatchObject({ cleared: true });
+  expect(isProcessAlive(child)).toBe(false);
+  expect(records()).toEqual([]);
+}, 60_000);

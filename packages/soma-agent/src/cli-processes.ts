@@ -101,7 +101,8 @@ export function isSameProcess(pid: number, startedAt: string): boolean {
 }
 
 const RUN_ID = /^[0-9a-f]{32}$/;
-const RECORD = /^turn-([0-9a-f]{32})\.json$/;
+/** A turn's record; `.unnamed`: see {@link CliProcessLedger.unnamed}. */
+const RECORD = /^turn-([0-9a-f]{32})(\.unnamed)?\.json$/;
 
 function isNoted(value: unknown): value is Array<[number, string]> {
   return (
@@ -168,6 +169,12 @@ export interface CliProcessLedger {
   prepare(record: Omit<PreparingRecord, 'state'>): void;
   /** Write the turn's `spawned` record over it (atomically, 0600). Throws when it cannot — the CLI must then not run. */
   record(record: Omit<CliProcessRecord, 'state'>): void;
+  /**
+   * What the CLI of that run had started could not be written into its record (a full disk): the record gets a name that
+   * says so — a rename needs no space, and where one is refused the record cannot be removed either. Who still knows
+   * those processes ends them and removes it; for anyone else the turn is never confirmed over ({@link sweepOrphanClis}).
+   */
+  unnamed(runId: string): void;
   /** Remove the record of that one run. */
   remove(runId: string): void;
   list(): TurnRecord[];
@@ -184,6 +191,7 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
     if (!RUN_ID.test(runId)) throw new Error(`not a run id: ${JSON.stringify(runId)}`);
     return path.join(runDir, `turn-${runId}.json`);
   };
+  const unnamedFile = (runId: string) => file(runId).replace(/json$/, 'unnamed.json');
   // One line, `pid` before any other number and never last: the launch gate reads `"pid":<its own pid>,` in it. (The
   // pids of `noted` have no name there, and come after the CLI ran.)
   const write = (record: TurnRecord) => {
@@ -246,9 +254,14 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
         turnStartedAt: record.turnStartedAt,
         ...(record.noted ? { noted: record.noted } : {}),
       });
+      fs.rmSync(unnamedFile(record.runId), { force: true });
+    },
+    unnamed(runId) {
+      if (fs.existsSync(file(runId))) fs.renameSync(file(runId), unnamedFile(runId));
     },
     remove(runId) {
       fs.rmSync(file(runId), { force: true });
+      fs.rmSync(unnamedFile(runId), { force: true });
     },
     list() {
       if (!fs.existsSync(runDir)) return [];
@@ -426,6 +439,13 @@ export async function sweepOrphanClis(
     // A turn still preparing never ran a CLI (the launch gate execs one only on its run's spawned record): nothing to end.
     const outcome = record.state === 'preparing' ? 'cleared' : await sweepCliSession(record, options);
     if (outcome === 'blind') {
+      result.kept.push(runId);
+      continue;
+    }
+    if (match[2] && !options.noted?.(runId)) {
+      options.onError?.(
+        `${full}: what this CLI had started could not be written down, so nobody can tell that it is over: kept. Remove the file once nothing of it runs`,
+      );
       result.kept.push(runId);
       continue;
     }

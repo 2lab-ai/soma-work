@@ -699,16 +699,28 @@ export function startAgent(options: AgentOptions): RunningAgent {
   /** The CLI runs of this agent whose record is there: the record, and what the executor has seen the CLI start (live). */
   const cliRuns = new Map<
     string,
-    { readonly record: Parameters<typeof ledger.record>[0]; readonly noted: ReadonlyMap<number, string> }
+    {
+      readonly record: Parameters<typeof ledger.record>[0];
+      readonly noted: ReadonlyMap<number, string>;
+      /** What of `noted` stands in the record. */
+      written?: string;
+    }
   >();
-  /** The record outlives its turn: a later agent knows only what stands there. */
+  /** The record may outlive its turn, and this process: a later agent knows only what stands there. */
   const keepNoted = (runId: string) => {
     const run = cliRuns.get(runId);
-    if (!run || run.noted.size === 0) return;
+    const names = JSON.stringify([...(run?.noted ?? [])]);
+    if (!run || run.noted.size === 0 || run.written === names) return;
     try {
       ledger.record({ ...run.record, noted: [...run.noted] });
+      run.written = names;
     } catch (error) {
       log(`turn ${run.record.turnId}: cannot add what its CLI had started to its record: ${(error as Error).message}`);
+      try {
+        ledger.unnamed(runId);
+      } catch (renaming) {
+        log(`turn ${run.record.turnId}: … nor mark the record: ${(renaming as Error).message}`);
+      }
     }
   };
 
@@ -957,7 +969,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
           if (cleared && kept) forget(turn);
           else {
             log(`channel ${frame.channelId}: CLI pid ${turn.pid}'s turn is not confirmed ended; its record is kept`);
-            keepNoted(runId);
             scheduleRetrySweep();
           }
         }
@@ -1056,6 +1067,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
           turn.cliExited = true;
           processes.release();
           // From here on what is left is known by these names only: an agent killed meanwhile leaves them to the next one.
+          keepNoted(runId);
+          return;
+        case 'noted-late':
           keepNoted(runId);
           return;
         case 'exited':

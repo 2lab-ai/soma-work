@@ -16,7 +16,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { inspect } from 'node:util';
-import { encodeFrame, type FrameChannel } from '@soma/remote-node';
+import { type ChannelClose, encodeFrame, type FrameChannel } from '@soma/remote-node';
 import {
   agentAtLeast,
   type ControlFrame,
@@ -35,6 +35,7 @@ import {
   getClaudeChildProcessRegistry,
   type TrackedClaudeProcess,
 } from '../../agent-runtime/claude-child-process-registry';
+import { RemoteClaudeProcess } from '../../agent-runtime/remote/remote-claude-process';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import { REMOTE_NODE_AUDIT_FILE } from '../audit';
 import {
@@ -503,6 +504,39 @@ describe('channel tokens (C2 · C3)', () => {
     await expect(promise).rejects.toMatchObject({ lost: true });
     expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
     expect(otherEnded).toBe(false);
+  });
+
+  // Bot review of #1768 at 81d8b134. From 0.6.0 on a turn link holds the spawn until the node has said something.
+  it('used by an agent before 0.6.0: the spawn is on the wire at once, so a cut there is no turn that never started', async () => {
+    for (const stopped of [false, true]) {
+      const node = addNode();
+      const peer = await login(node, { agentVersion: '0.5.0' });
+      await peer.next('pong');
+      const { promise, frame } = await asked(peer, node, { ...TURN, turnId: `plain-${stopped}` });
+      const channel = deferredChannel(promise);
+      const spawn = { cwd: '/w', args: [], env: {}, cliVersion: '9.9.1', turnId: frame.turnId };
+      const abort = new AbortController();
+      const turn = new RemoteClaudeProcess({ channel, spawn, abort: abort.signal });
+      turn.on('error', () => undefined);
+      const closed = new Promise<ChannelClose>((resolve) => channel.onClose(resolve));
+      const told: string[] = [];
+      const data = new WebSocket(wsUrl(`/agent/channel/${frame.channelId}`), {
+        headers: { authorization: `Bearer ${frame.token}` },
+      });
+      data.on('message', (text) => told.push((JSON.parse(String(text)) as { type: string }).type));
+      await vi.waitFor(() => expect(told).toEqual(['spawn'])); // and the node has said nothing
+      expect(channel.neverOpened).not.toBe(true);
+      if (stopped) {
+        abort.abort(); // the SDK lets the CLI end first …
+        expect(turn.killed).toBe(false);
+        turn.kill('SIGTERM');
+        await vi.waitFor(() => expect(told).toEqual(['spawn', 'kill'])); // … and its signal goes behind the spawn
+      }
+      data.terminate();
+      const end = await closed;
+      expect(end).toMatchObject({ lost: true });
+      expect(end).not.toHaveProperty('neverOpened');
+    }
   });
 
   it('spent on a connection that ends before it is one: not opened, and lost', async () => {
