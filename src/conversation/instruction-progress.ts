@@ -235,6 +235,10 @@ export function noteInstructionRunEnded(
   else if (cur.stage === 'delivered') put({ ...cur, stage: 'done', at: now });
 }
 
+/** Where this one is, also when newer ones have taken its place on the card and its run goes on. */
+export const instructionStageOf = (sessionKey: string, ref: string): InstructionStage | undefined =>
+  recordOf(keyOf(sessionKey, ref))?.stage;
+
 /** The session's latest dashboard instructions with their stages, newest first (what its card carries). */
 export function instructionStagesOf(sessionKey: string): InstructionProgress[] {
   const out: InstructionProgress[] = [];

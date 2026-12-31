@@ -2050,6 +2050,8 @@ describe('a task beside the chat', () => {
     $('[data-act="tsResend"]').click();
     await flush();
     await last().answer(403, { error: 'Invalid CSRF token' });
+    // It tries once more by itself, with a new token.
+    expect(writes).toHaveLength(3);
     await last().answer(403, { error: 'Invalid CSRF token' });
     expect($('#ts-composer').value).toBe('');
     const before = writes.length;
@@ -2058,6 +2060,26 @@ describe('a task beside the chat', () => {
     expect(writes).toHaveLength(before + 1);
     const { requestId, clientRef, message } = writes[0].body;
     expect(last().body).toMatchObject({ requestId, clientRef, message });
+  });
+
+  it('what the browser has no room for stays in this window, however often the task is left', async () => {
+    await open(viewOf([task('t1', 'running'), task('t2', 'running')]), memoryOf(), {
+      talks: { t1: { posts: [] }, t2: { posts: [] } },
+    });
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    const composer = $('#ts-composer');
+    composer.value = 'short';
+    composer.dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: 'short' } }));
+    const roomAgain = fullStorage();
+    composer.value = 'short and more';
+    composer.dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: 'short and more' } }));
+    for (const id of ['t2', 't1', 't2', 't1']) {
+      click(`.pt-title[data-task="${id}"]`);
+      await flush();
+    }
+    roomAgain();
+    expect($('#ts-composer').value).toBe('short and more');
   });
 
   it('a field that was left open does not win over what another window has added since', async () => {
@@ -2183,6 +2205,9 @@ describe('a task beside the chat', () => {
     );
     await refused.answer(409, { error: 'full' });
     expect(JSON.parse(localStorage.getItem(key) as string)).toMatchObject({ text: 'Go on\n\nfrom there', sending: [] });
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    expect($('#ts-composer').value).toBe('Go on\n\nfrom there');
   });
 
   it('one that had arrived further back than what is shown here is over', async () => {

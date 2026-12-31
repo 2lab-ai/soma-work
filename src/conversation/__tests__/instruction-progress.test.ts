@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   followInstruction,
   instructionProgressOf,
+  instructionStageOf,
   instructionStagesOf,
   instructionUnderWay,
   noteInstructionReachedModel,
@@ -155,6 +156,7 @@ describe('instruction-progress', () => {
     noteInstructionStage('k', REF, 'starting', 100, 1);
     for (let n = 0; n < 6; n += 1) noteInstructionStage('k', `pj-00a${n}`, 'followup', 110 + n);
     expect(instructionStagesOf('k').some(({ ref }) => ref === REF)).toBe(false);
+    expect(instructionStageOf('k', REF)).toBe('starting');
     noteInstructionRunEnded('k', REF, 1, 200);
     expect(waits.stage()).toBe('not-delivered');
     waits.end();

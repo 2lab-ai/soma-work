@@ -296,6 +296,17 @@ describe('SlackHandler — a project’s task', () => {
       expect(session.actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
     });
 
+    it('that a person stopped before the model had it is asked for again', async () => {
+      session.actionPanel = open();
+      const held = heldTurn();
+      const sent = handler.handleMessage(answer('1', '900.026'), say);
+      await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(1));
+      inner.classifyTurnOutcome = () => ({ result: 'interrupted', reason: 'user-stop' });
+      held.finish();
+      await sent;
+      expect(session.actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
+    });
+
     it('is not asked for in a task that took the place of its own meanwhile', async () => {
       session.actionPanel = open();
       const later = { ...session, taskId: 'task_b', actionPanel: {} as Record<string, unknown> };
