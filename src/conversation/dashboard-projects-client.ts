@@ -72,8 +72,12 @@ function psPlace() {
   var cap = document.getElementById('cap-row');
   if (!box || !cap || !PS_STACKED) return;
   var first = !!(box.compareDocumentPosition(cap) & 4);
-  if (PS_STACKED.matches && !first) cap.before(box);
-  else if (!PS_STACKED.matches && first) cap.after(box);
+  if (PS_STACKED.matches === first) return;
+  // The browser forgets the focus of what is moved.
+  var at = box.contains(document.activeElement) ? document.activeElement : null;
+  if (PS_STACKED.matches) cap.before(box);
+  else cap.after(box);
+  if (at) at.focus({ preventScroll: true });
 }
 if (PS_STACKED && PS_STACKED.addEventListener) PS_STACKED.addEventListener('change', psPlace);
 function psPaint(view) {

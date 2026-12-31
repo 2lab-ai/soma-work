@@ -38,6 +38,18 @@ const at = JSON.parse(ready);
 const wrong = [];
 let signedIn;
 
+/** What fails on one screen is told, and the others are looked at all the same. */
+const inBrowser = async (name, look) => {
+  const browser = await chromium.launch({ args: (process.env.CHROMIUM_ARGS ?? '').split(' ').filter(Boolean) });
+  try {
+    await look(browser);
+  } catch (error) {
+    wrong.push(`${name}: ${String(error).split('\n')[0]}`);
+  } finally {
+    await browser.close();
+  }
+};
+
 /** What the page looks like now, to someone who sees it. */
 const measure = (page) =>
   page.evaluate(() => {
@@ -67,60 +79,61 @@ const measure = (page) =>
   });
 
 for (const [name, [width, height, chat, task]] of Object.entries(SCREENS)) {
-  const browser = await chromium.launch({ args: (process.env.CHROMIUM_ARGS ?? '').split(' ').filter(Boolean) });
-  const context = await browser.newContext({
-    ...{ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, locale: 'ko-KR' },
-    ...(signedIn ? { storageState: signedIn } : {}),
+  await inBrowser(name, async (browser) => {
+    const context = await browser.newContext({
+      ...{ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, locale: 'ko-KR' },
+      ...(signedIn ? { storageState: signedIn } : {}),
+    });
+    const page = await context.newPage();
+    page.on('pageerror', (error) => wrong.push(`${name}: ${error}`));
+    if (!signedIn) {
+      await page.goto(at.signIn);
+      signedIn = await context.storageState();
+    }
+    const look = async (what) => {
+      await page.waitForTimeout(1_000);
+      if (folder) await page.screenshot({ path: path.join(folder, `${name}-${what}.png`) });
+      const seen = await measure(page);
+      const under = (all, least) => all.filter((each) => Number.parseFloat(each) < least);
+      if (seen.wider > 0) wrong.push(`${name}, ${what}: ${seen.wider}px wider than the screen`);
+      for (const each of under(seen.small, TEXT_MIN)) wrong.push(`${name}, ${what}: text of ${each}`);
+      for (const each of under(seen.thin, FINGER_MIN)) wrong.push(`${name}, ${what}: a button of ${each}`);
+      return seen;
+    };
+    await page.goto(new URL('/dashboard', at.project).href);
+    await page.waitForSelector('#project-strip-cards li');
+    await page.waitForSelector('.cap-tile:not(.is-empty):not([hidden])');
+    const card = await page.locator('#project-strip-cards li').first().boundingBox();
+    const tiles = await page.locator('#cap-row').boundingBox();
+    if (width < 840 && (card.y > tiles.y || card.y + card.height > height)) {
+      wrong.push(`${name}: the first project card is below the capacity, or off the screen`);
+    }
+    await page.goto(at.project);
+    await page.waitForSelector('#ch-posts > li');
+    const talk = await look('chat');
+    const tab = page.locator('#pp-tab-tasks');
+    if (await tab.isVisible()) await tab.tap();
+    await look('tasks');
+    // Not the title: the row around it opens the task as well.
+    const row = page.locator('.pt:has(a.pt-title)').first();
+    const title = await row.locator('a.pt-title').innerText();
+    const place = await row.boundingBox();
+    await page.touchscreen.tap(place.x + place.width - 6, place.y + 6);
+    await page.waitForSelector('#ts-posts > li', { timeout: 10_000 });
+    if ((await page.locator('#ts-name').innerText()) !== title) wrong.push(`${name}: the row opened another task`);
+    const open = await look('task');
+    console.log(
+      `${name} ${width}×${height}: chat ${Math.round(talk.chat * 100)}%, task ${Math.round(open.task * 100)}%`,
+    );
+    if (talk.chat < chat) wrong.push(`${name}: the chat has ${talk.chat.toFixed(2)} of the height, not ${chat}`);
+    if (open.task < task) wrong.push(`${name}: an open task has ${open.task.toFixed(2)} of the height, not ${task}`);
+    await page.locator('#ts-back').tap();
+    if (!(await page.locator('#pp-groups').isVisible())) wrong.push(`${name}: the way back does not lead to the tasks`);
   });
-  const page = await context.newPage();
-  page.on('pageerror', (error) => wrong.push(`${name}: ${error}`));
-  if (!signedIn) {
-    await page.goto(at.signIn);
-    signedIn = await context.storageState();
-  }
-  const look = async (what) => {
-    await page.waitForTimeout(1_000);
-    if (folder) await page.screenshot({ path: path.join(folder, `${name}-${what}.png`) });
-    const seen = await measure(page);
-    const under = (all, least) => all.filter((each) => Number.parseFloat(each) < least);
-    if (seen.wider > 0) wrong.push(`${name}, ${what}: ${seen.wider}px wider than the screen`);
-    for (const each of under(seen.small, TEXT_MIN)) wrong.push(`${name}, ${what}: text of ${each}`);
-    for (const each of under(seen.thin, FINGER_MIN)) wrong.push(`${name}, ${what}: a button of ${each}`);
-    return seen;
-  };
-  await page.goto(new URL('/dashboard', at.project).href);
-  await page.waitForSelector('#project-strip-cards li');
-  await page.waitForSelector('.cap-tile:not(.is-empty):not([hidden])');
-  const card = await page.locator('#project-strip-cards li').first().boundingBox();
-  const tiles = await page.locator('#cap-row').boundingBox();
-  if (width < 840 && (card.y > tiles.y || card.y + card.height > height)) {
-    wrong.push(`${name}: the first project card is below the capacity, or off the screen`);
-  }
-  await page.goto(at.project);
-  await page.waitForSelector('#ch-posts > li');
-  const talk = await look('chat');
-  const tab = page.locator('#pp-tab-tasks');
-  if (await tab.isVisible()) await tab.tap();
-  await look('tasks');
-  // Not the title: the row around it opens the task as well.
-  const row = page.locator('.pt:has(a.pt-title)').first();
-  const title = await row.locator('a.pt-title').innerText();
-  const place = await row.boundingBox();
-  await page.touchscreen.tap(place.x + place.width - 6, place.y + 6);
-  await page.waitForSelector('#ts-posts > li');
-  if ((await page.locator('#ts-name').innerText()) !== title) wrong.push(`${name}: the row opened another task`);
-  const open = await look('task');
-  console.log(`${name} ${width}×${height}: chat ${Math.round(talk.chat * 100)}%, task ${Math.round(open.task * 100)}%`);
-  if (talk.chat < chat) wrong.push(`${name}: the chat has ${talk.chat.toFixed(2)} of the height, not ${chat}`);
-  if (open.task < task) wrong.push(`${name}: an open task has ${open.task.toFixed(2)} of the height, not ${task}`);
-  await page.locator('#ts-back').tap();
-  if (!(await page.locator('#pp-groups').isVisible())) wrong.push(`${name}: the way back does not lead to the tasks`);
-  await browser.close();
 }
 
 /** One page, folded and unfolded and turned with a draft and with a task open. */
-{
-  const browser = await chromium.launch({ args: (process.env.CHROMIUM_ARGS ?? '').split(' ').filter(Boolean) });
+await inBrowser('one page, folded and unfolded', async (browser) => {
   const context = await browser.newContext({
     ...{ viewport: { width: 382, height: 580 }, isMobile: true, hasTouch: true, locale: 'ko-KR' },
     storageState: signedIn,
@@ -151,7 +164,7 @@ for (const [name, [width, height, chat, task]] of Object.entries(SCREENS)) {
   await each('the chat', 'ch-scroll');
   await page.locator('#pp-tab-tasks').tap();
   await page.locator('a.pt-title').first().tap();
-  await page.waitForSelector('#ts-posts > li');
+  await page.waitForSelector('#ts-posts > li', { timeout: 10_000 });
   await each('an open task', 'ts-scroll');
   // Narrow and low at once: the tabs keep a row of their own.
   await page.locator('#ts-back').tap();
@@ -159,7 +172,6 @@ for (const [name, [width, height, chat, task]] of Object.entries(SCREENS)) {
   await page.waitForTimeout(300);
   const tabs = await page.locator('#pp-tabs').boundingBox();
   if (tabs.width < 300) wrong.push(`320×480: the tabs have ${Math.round(tabs.width)}px`);
-  await browser.close();
-}
+});
 console.log(wrong.length ? `\n${wrong.join('\n')}` : '\nall of it can be read and pressed');
 process.exit(wrong.length ? 1 : 0);

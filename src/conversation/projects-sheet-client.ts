@@ -951,17 +951,7 @@ function tsInit() {
     var own = e.target.closest && e.target.closest('[data-asks] [data-own]');
     if (own) own.closest('label').querySelector('input[type="radio"]').checked = true;
   });
-  var list = pjEl('ts-scroll');
-  list.addEventListener('scroll', function () {
-    _ts.follow = list.scrollHeight - list.scrollTop - list.clientHeight < TS_NEAR;
-    if (_ts.follow) pjShow('ts-down', false);
-  }, { passive: true });
-  // More is said, or there is less room for it: a phone was folded, the field grew.
-  if (window.ResizeObserver) {
-    var end = new ResizeObserver(function () { if (_ts.follow) tsEnd(); });
-    end.observe(pjEl('ts-posts'));
-    end.observe(pjEl('ts-scroll'));
-  }
+  pjFollow(_ts, pjEl('ts-scroll'), pjEl('ts-posts'), TS_NEAR, tsEnd, 'ts-down');
   var page = pjEl('pp');
   // A task someone is about to open is read already when they press.
   ['pointerover', 'focusin', 'pointerdown'].forEach(function (what) {
