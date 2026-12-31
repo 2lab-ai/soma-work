@@ -1374,7 +1374,12 @@ describe('private tasks (O17, S12)', () => {
       ['they say so in another spelling of the letters', { words: '예산은 비공개로 5입니다.' }, 'private'],
       ['they are two sentences, one of them in quotes', { words: 'Call it "Ready." Add the footer.' }, 'all_of_it'],
       ['they say that they are private', { words: 'For the private review only, the budget is 5.' }, 'private'],
-      ['they leave out that their sentence says so', { words: 'the deal will cost $9m.' }, 'private'],
+      ['they leave out that their sentence says so', { words: 'the deal will cost $9m.' }, 'whole sentences'],
+      ['the heading over them says so', { words: '- We sell in May.' }, 'private'],
+      ['they say so with hyphens', { words: 'Off-the-record: we sell.' }, 'private'],
+      ['they leave out a condition after a quote', { words: 'Send "Approved."' }, 'whole sentences'],
+      ['they leave out a condition on the next line', { words: 'Ship it,' }, 'whole sentences'],
+      ['they are two sentences without a space', { words: '先に確認！説明を更新！' }, 'all_of_it'],
       ['they begin after the name of a firm', { words: 'Buying it costs $9m.' }, 'whole sentences'],
       ['they are all of several sentences, and nobody said so', { words: WORDS }, 'all_of_it'],
       ['they are a clause without the rest of it', { words: 'if it is not grey.' }, 'whole sentences'],
@@ -1382,7 +1387,12 @@ describe('private tasks (O17, S12)', () => {
       const other = {
         비공개: '예산은 비공개로 5입니다. 색은 파랑.'.normalize('NFD'),
         Ready: 'Call it "Ready." Add the footer.',
-        deal: 'For the private review only, tell the people at Acme A.G. the deal will cost $9m. Paint it blue.',
+        deal: 'For the private review only, tell the people at Acme A.G. the deal will cost $9m. Paint it for the deal.',
+        May: 'Private:\n- Nobody knows yet.\n- We sell in May.\n\nPaint it blue.',
+        'Off-the': 'Off-the-record: we sell. Paint it blue.',
+        Approved: 'Send "Approved." only after legal signs off.',
+        Ship: 'Ship it,\nOnce legal has signed.',
+        確認: '先に確認！説明を更新！',
         Buying: 'For the private review only: tell Acme Inc. Buying it costs $9m.',
       };
       const own = Object.entries(other).find(([word]) => JSON.stringify(words).includes(word))?.[1];
@@ -1390,6 +1400,13 @@ describe('private tasks (O17, S12)', () => {
       const said = own ?? (mixed ? MIXED : WORDS);
       expect((await calls('instruct_task', { task: 'open', context: '', ...words }, {}, said)).why).toContain(why);
       expect(arrived).toEqual([]);
+    });
+
+    it('a sentence of a message of which another one asks for the private task', async () => {
+      const both = '비공개로 하는 작업이 어디까지 왔는지 알려줘. 그리고 푸터 작업에는 회색으로 바꾸라고 전해줘.';
+      const words = '그리고 푸터 작업에는 회색으로 바꾸라고 전해줘.';
+      expect((await calls('instruct_task', { task: 'open', context: '', words }, {}, both)).ok).toBe(true);
+      expect(arrived.map(({ order }) => order.words)).toEqual([words]);
     });
 
     it('not all of a message of which the private task got its part', async () => {
@@ -1515,6 +1532,28 @@ describe('private tasks (O17, S12)', () => {
       await settle(LOOK_AGAIN_MS);
       expect(own).toEqual([expect.objectContaining({ why: expect.stringContaining('private task') })]);
       expect(arrived.map(({ order }) => order.taskId)).toEqual(['secret']);
+    });
+
+    it('what was read of a private task holds for the next try, also when nothing had arrived anywhere', async () => {
+      put('other');
+      onSend = () => ({ state: 'refused', message: 'not now' });
+      script = async ({ call }) => {
+        await call('read_task', { task: 'secret' });
+        await call('instruct_task', { task: 'open', context: '', words: 'Paint it blue.' });
+        throw new Error('the model is away');
+      };
+      const id = chats.say(project, { userId: OWNER, text: 'It costs five. Paint it blue.' })?.post.id as string;
+      await settle(LOOK_AGAIN_MS);
+      onSend = () => undefined;
+      let next: { why?: string } = {};
+      script = async ({ call }) => {
+        next = await call('instruct_task', { task: 'other', context: 'It costs five.' });
+        return 'ok';
+      };
+      chats.sayAgain(project.id, id);
+      await settle(LOOK_AGAIN_MS);
+      expect(next.why).toContain('private task');
+      expect(arrived).toEqual([]);
     });
 
     it('of two answers in the same words the one that came after the question goes', async () => {
@@ -2010,7 +2049,8 @@ describe('a private task and who reads what comes of it (O17)', () => {
     script = async ({ call }) => {
       await call('start_task', { title: 'Hush too', context: '' });
       onSend = () => undefined;
-      whole = await call('instruct_task', { task: 'open', context: '' });
+      const all = { words: 'Hush. Go on with open.', all_of_it: true };
+      whole = await call('instruct_task', { task: 'open', context: '', ...all });
       await call('instruct_task', { task: 'open', context: '', words: 'Go on with open.' });
       return 'ok';
     };

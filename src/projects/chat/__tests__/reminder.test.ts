@@ -84,6 +84,7 @@ describe('it goes', () => {
   let project: Project;
   let told: { userId: string; message: object }[];
   let hidden: string[];
+  let asked: object;
   /** The waits that are open, of any task. */
   let open: string[];
   let opened: () => Promise<void>;
@@ -91,7 +92,8 @@ describe('it goes', () => {
     createChatHost({
       hears,
       board: () => ({ tasks: [{ taskId: 'a' }, { taskId: 'b' }] }) as never,
-      live: () => ({ session: {}, card: { pendingPermissions: open.map((approvalId) => ({ approvalId })) } }) as never,
+      live: () =>
+        ({ session: asked, card: { pendingPermissions: open.map((approvalId) => ({ approvalId })) } }) as never,
       reads: (_project, _user, { taskId }) => !hidden.includes(taskId),
       tell: async (userId, message) => {
         await opened();
@@ -107,6 +109,7 @@ describe('it goes', () => {
     told = [];
     hidden = [];
     open = ['q1', 'q2'];
+    asked = {};
     opened = async () => {};
   });
   afterEach(() => test.close());
@@ -130,6 +133,15 @@ describe('it goes', () => {
     opened = async () => void (hidden = ['a', 'b']);
     await host(() => true).remind(project, OWNER, waits);
     expect(told).toHaveLength(1);
+  });
+
+  it('of a question what it asks when the message goes', async () => {
+    open = [];
+    const pendingQuestion = { type: 'user_choice', question: 'Which shade of it?', choices: [] };
+    asked = { activityState: 'waiting', actionPanel: { pendingQuestion, questionTurnId: 'q1' } };
+    await host(() => true).remind(project, OWNER, [asks()]);
+    expect(JSON.stringify(told)).toContain('Which shade of it?');
+    expect(JSON.stringify(told)).not.toContain('Which colour?');
   });
 
   it('nor what they have answered by then, though the task goes on and asks the next thing', async () => {

@@ -186,6 +186,10 @@ export class TurnTools {
   /** What an earlier run of this turn gave, or of the same words: the turn is told of it, and its post shows it. */
   recall(order: ChatOrder): void {
     for (const name of [...(order.about ?? []), ...(order.read ?? [])]) this.about.add(name);
+    if (order.state === 'refused') {
+      if (order.hidden) this.unmade.add(order.threadKey ?? order.id);
+      return;
+    }
     const task = this.scope.host.board(this.scope.project).tasks.find((each) => isOrderOf(order, each));
     if (task) this.meet(task);
     else if (order.hidden) this.unnamed.add(order.threadKey ?? order.id);
@@ -870,16 +874,13 @@ export class TurnTools {
         : { why: 'These are not the person’s words. Copy them exactly from one message of theirs.' };
     }
     const own = { text: part.text, postId: post.id, whole: part.whole };
-    if (saidPrivate(part.sentence)) {
-      return {
-        why: 'These words, or the sentence they are from, say that something is private. Tell the person to write it in that task.',
-      };
-    }
+    if (saidPrivate(`${part.under}\n${part.text}`)) return { why: SAYS_PRIVATE };
     if (!part.whole) return own;
     // A private task was given of the same message, in this turn or an earlier one: a part of it is for that one.
     const tasks = this.scope.host.board(this.scope.project).tasks;
     const told = chat.read().orders.some((order) => {
-      if (order.state === 'refused' || !(order.posts ?? [order.rootPostId]).includes(post.id)) return false;
+      if ((order.state === 'refused' && !order.hidden) || !(order.posts ?? [order.rootPostId]).includes(post.id))
+        return false;
       const task = tasks.find((each) => isOrderOf(order, each));
       return order.hidden === true || (!!task && isPrivate(task));
     });
@@ -1820,6 +1821,8 @@ const ONLY_THEIR_WORDS =
   'You have read a private task, and others read this one: nothing you write goes there. Say in `words` which part of the person’s message is for it, copied exactly, in whole sentences, with nothing in it of the private work. If no part is, send nothing and tell the person to write it in that task.';
 const ALL_OF_IT =
   'This is the whole message, and it has several sentences. Send only those that are for this task. If all of them are, and nothing in it is for the private work, call again with `all_of_it: true`.';
+const SAYS_PRIVATE =
+  'These words say themselves that something is private. Send only what is for this task; if nothing else is, tell the person to write it in that task.';
 const NO_TASK = 'This project has no such task that the person can see. `list_tasks` names those there are.';
 const NOT_STARTED = 'It has not started yet: it waits in its person’s line.';
 const ASKS =
