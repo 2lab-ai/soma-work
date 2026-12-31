@@ -78,13 +78,12 @@ export function modelOf(project: Project, userId: string): ReturnType<ChatHostDe
 
 /**
  * Who gets a DM for what waits (`ChatHostDeps.hears`): everyone but who switched DMs off (`notify off`), and an
- * environment, which is nobody. Who switched them on has the DM of the turn that ended with the question already.
+ * environment, which is nobody. As with an instruction that waits for approval, work stands still until they answer, so
+ * it does not take a `notify on`. That one's DM at the end of a turn is no reason to leave this out: a question the bot
+ * itself asks has none, and one that failed is not known of.
  */
-export function hears(userId: string, kind: 'question' | 'permission'): boolean {
-  if (isEnvironmentUser(userId)) return false;
-  const dm = userSettingsStore.getUserSettings(userId)?.notification?.slackDm;
-  return dm !== false && !(dm && kind === 'question');
-}
+export const hears = (userId: string): boolean =>
+  !isEnvironmentUser(userId) && userSettingsStore.getUserSettings(userId)?.notification?.slackDm !== false;
 
 /** What only the bot's entry has. */
 export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend' | 'tell'>;

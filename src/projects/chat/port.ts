@@ -23,6 +23,8 @@ export interface TaskWait {
   text: string;
   /** When it was asked, where that is known. */
   at?: number;
+  /** Whose words the turn that asks works on, where that is known. */
+  by?: string;
 }
 
 /** A task that waits for a person, as they are told of it. A permission's own words are read where it is given. */

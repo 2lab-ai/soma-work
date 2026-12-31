@@ -76,13 +76,12 @@ describe('what the chat thinks with (O19)', () => {
 });
 
 describe('who gets a DM for what waits', () => {
-  it('everyone who did not switch DMs off; a question not twice', () => {
-    const both = () => [hears(OWNER, 'question'), hears(OWNER, 'permission')];
-    expect(both()).toEqual([true, true]);
+  it('everyone who did not switch DMs off', () => {
+    expect(hears(OWNER)).toBe(true);
     userSettingsStore.patchNotification(OWNER, { slackDm: true });
-    expect(both()).toEqual([false, true]);
+    expect(hears(OWNER)).toBe(true);
     userSettingsStore.patchNotification(OWNER, { slackDm: false });
-    expect(both()).toEqual([false, false]);
+    expect(hears(OWNER)).toBe(false);
     userSettingsStore.patchNotification(OWNER, { slackDm: undefined });
   });
 });

@@ -84,7 +84,7 @@ export class TurnTools {
   readonly about = new Set<string>();
   /**
    * New tasks in a private conversation that nobody can look up: not made after all, or not on the board yet. The post is
-   * not for everyone either, but nothing was read of them that an order could carry elsewhere.
+   * not for everyone either, and into a task elsewhere go only the person's words that are for it.
    */
   readonly unnamed = new Set<string>();
   /** The tasks it met: only these become links. */
@@ -291,7 +291,10 @@ export class TurnTools {
     const root = this.root(input.afterTask);
     if (typeof root === 'string') return refuse(root);
     // The turn has read what not everyone there may know: nothing the model writes goes, only what the person wrote here.
-    const alone = !!task && !!said && desk.readByOthers(project, this.about, task);
+    // Beside a new private task without a number too, unless this one is in the project's private channel as well.
+    const elsewhere = !!task && !(isPrivate(task) && isAtHome(project, task));
+    const alone =
+      !!task && !!said && ((elsewhere && this.toldUnnamed()) || desk.readByOthers(project, this.about, task));
     if (alone) {
       const part = this.ownWords(said.words, input.words);
       if ('why' in part) return refuse(part.why);
@@ -310,6 +313,7 @@ export class TurnTools {
       ...root,
       runId,
       about: alone ? [] : this.about,
+      ...(alone ? { part: true } : {}),
       title: input.title.trim().slice(0, TITLE_MAX),
       ...(input.context && !alone ? { context: this.nameless(input.context) } : {}),
       ...(task ? { task } : {}),
@@ -338,6 +342,11 @@ export class TurnTools {
     });
   }
 
+  /** The person's message went, or may have gone, into a new private task that has no number yet. */
+  private toldUnnamed(): boolean {
+    return this.unnamed.size > 0 && this.refs.some(({ how, taskId }) => how === 'new' && !taskId);
+  }
+
   /** The words of the person that may go where others read them, or what is missing. */
   private ownWords(said: string, words: string | undefined): { text: string } | { why: string } {
     if (!words?.trim()) return { why: ONLY_THEIR_WORDS };
@@ -345,10 +354,12 @@ export class TurnTools {
     if (!part) return { why: 'These are not the person’s words. Copy them exactly from their message.' };
     if (part === 'cut') return { why: 'Copy whole sentences or lines of their message, not a piece of one.' };
     const tasks = byNumber(this.scope.host.board(this.scope.project));
-    const told = this.refs.some(({ taskId }) => {
-      const other = taskId ? tasks.get(taskId) : undefined;
-      return !!other && isPrivate(other);
-    });
+    const told =
+      this.toldUnnamed() ||
+      this.refs.some(({ taskId }) => {
+        const other = taskId ? tasks.get(taskId) : undefined;
+        return !!other && isPrivate(other);
+      });
     // The same message went to a private task too: a part of it is for that one.
     if (part.whole && told) {
       return { why: 'This message is for a private task too. Send only the part that is for this one.' };

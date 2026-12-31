@@ -286,8 +286,8 @@ export class ProjectChats {
   }
 
   /** What a task waits for a person with is news as well, seen on its card. */
-  private noteWaits(project: Project, chat: ChatStore): void {
-    for (const { taskId, group, sessionKey } of this.host.board(project).tasks) {
+  private noteWaits(project: Project, chat: ChatStore, board = this.host.board(project)): void {
+    for (const { taskId, group, sessionKey } of board.tasks) {
       const wait = group === 'answer' && sessionKey ? this.host.waitsFor(taskId) : undefined;
       if (!wait) continue;
       chat.addEvent({ id: waitId(taskId, wait), taskId, kind: wait.kind, at: this.now(), detail: wait.text });
@@ -426,17 +426,19 @@ export class ProjectChats {
     try {
       const project = this.active(projectId);
       if (!project || !settled || this.down || !chat.exists() || !chat.read().openedAt) return;
-      this.noteWaits(project, chat);
-      const tasks = byNumber(this.host.board(project));
+      const board = this.host.board(project);
+      this.noteWaits(project, chat, board);
+      const tasks = byNumber(board);
       const people = new Map<string, Reminder[]>();
       const due: string[] = [];
       for (const event of chat.read().events) {
-        if (event.remindedAt !== undefined || this.now() - event.at < REMIND_AFTER_MS) continue;
-        const wait = isWait(event) ? this.host.waitsFor(event.taskId) : undefined;
+        const wait = isWait(event) && event.remindedAt === undefined ? this.host.waitsFor(event.taskId) : undefined;
         const task = tasks.get(event.taskId);
         if (!wait || !task || event.id !== waitId(event.taskId, wait)) continue;
+        // It may have asked before the chat was there to see it.
+        if (this.now() - (wait.at ?? event.at) < REMIND_AFTER_MS) continue;
         due.push(event.id);
-        const userId = task.ownerId || project.ownerId;
+        const userId = wait.by || task.ownerId || project.ownerId;
         const title = task.title || task.request;
         const said = wait.kind === 'question' ? { text: wait.text } : {};
         people.set(userId, [...(people.get(userId) ?? []), { taskId: task.taskId, title, kind: wait.kind, ...said }]);

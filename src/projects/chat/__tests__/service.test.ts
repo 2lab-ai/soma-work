@@ -1219,7 +1219,8 @@ describe('private tasks (O17, S12)', () => {
   });
 
   describe('into a task more people read go the person’s own words, and nothing else', () => {
-    const WORDS = 'Paint the login page blue. And ask in the secret plan for a date.';
+    const WORDS =
+      'Paint the login page blue. And ask in the secret plan for a date. Do not touch the logo, if it is not grey.';
     /** What a turn that has read the private task gets for this call. */
     const calls = async (tool: string, args: object, over: Parameters<typeof say>[1] = {}, words = WORDS) => {
       let answer: { ok?: boolean; why?: string; note?: string } = {};
@@ -1249,6 +1250,7 @@ describe('private tasks (O17, S12)', () => {
       ['nothing is said of which part', {}, 'words'],
       ['they are not the person’s', { words: 'The secret plan is ready.' }, 'exactly'],
       ['they are cut out of a sentence', { words: 'login page blue. And ask' }, 'whole sentences'],
+      ['they are a clause without the rest of it', { words: 'if it is not grey.' }, 'whole sentences'],
     ])('not when %s', async (_name, words, why) => {
       expect((await calls('instruct_task', { task: 'open', context: '', ...words })).why).toContain(why);
       expect(arrived).toEqual([]);
@@ -1264,6 +1266,38 @@ describe('private tasks (O17, S12)', () => {
       await say(WORDS);
       expect(answer.why).toContain('private task');
       expect(arrived.map(({ order }) => order.taskId)).toEqual(['secret']);
+    });
+
+    it('two parts of one message are two orders', async () => {
+      script = async ({ call }) => {
+        await call('read_task', { task: 'secret' });
+        await call('instruct_task', { task: 'open', context: '', words: 'Change the header.' });
+        await call('instruct_task', { task: 'open', context: '', words: 'Change the footer.', other_work: true });
+        await call('instruct_task', { task: 'open', context: '', words: 'Change the footer.', other_work: true });
+        return 'ok';
+      };
+      await say('Change the header. Change the footer.');
+      expect(arrived.map(({ order }) => order.words)).toEqual(['Change the header.', 'Change the footer.']);
+    });
+
+    it('also when the private one is new and has no number yet', async () => {
+      const saved = vault.update(project.id, project.rev, { channelId: CLOSED });
+      if (!saved.ok) throw new Error(saved.message);
+      project = saved.project;
+      placeOf = () => CLOSED;
+      onSend = () => ({ state: 'unknown', threadKey: 'k7' });
+      let whole: { why?: string } = {};
+      script = async ({ call }) => {
+        await call('start_task', { title: 'Plan', context: 'quietly' });
+        onSend = () => undefined;
+        whole = await call('instruct_task', { task: 'open', context: 'what the plan is' });
+        await call('instruct_task', { task: 'open', context: 'what the plan is', words: 'Paint the login page blue.' });
+        return 'ok';
+      };
+      await say(WORDS);
+      expect(whole.why).toContain('words');
+      expect(arrived.map(({ order }) => order.words)).toEqual(['Paint the login page blue.']);
+      expect(arrived[0].order.text).not.toContain('plan');
     });
 
     it('an answer to its question too', async () => {
@@ -1361,6 +1395,12 @@ describe('what waits for a person is told them in Slack, and nothing else is', (
     waits.set('a', question('q9', 'And the font?'));
     await later();
     expect(reminded).toHaveLength(3);
+  });
+
+  it('who gave the instruction it works on, not whose task it is; and at once when it has waited long enough', async () => {
+    asks('a', { ...question(), by: GUEST, at: Date.now() - REMIND_AFTER_MS });
+    await settle(LOOK_AGAIN_MS);
+    expect(reminded.map(({ userId }) => userId)).toEqual([GUEST]);
   });
 
   it('not one that was answered by then, nor what ended', async () => {

@@ -155,8 +155,8 @@ export function partOf(said: string, words: string): { text: string; whole: bool
     const [text] = found;
     const before = all.slice(0, found.index);
     const after = all.slice(found.index + text.length);
-    const starts = !before.trim() || /(\n|[.!?。…,;]\s)\s*$/.test(before);
-    const ends = !after.trim() || /[.!?。…,;]$/.test(text) || /^\s*\n/.test(after);
+    const starts = !before.trim() || /(\n|[.!?。…]\s)\s*$/.test(before);
+    const ends = !after.trim() || /[.!?。…]$/.test(text) || /^\s*\n/.test(after);
     if (starts && ends) return { text, whole: text === all };
     cut = true;
   }

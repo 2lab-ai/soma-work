@@ -30,6 +30,8 @@ export interface OrderInput {
   runId: string;
   rootPostId: string;
   words: string;
+  /** `words` are the part of the person's message that is for this task: another part is another order. */
+  part?: true;
   userId: string;
   /** The language of the page a suggestion was pressed on, or of the order it follows from. */
   lang?: DisplayLang;
@@ -125,10 +127,11 @@ export class OrderDesk {
   }
 
   private async once(project: Project, input: OrderInput, known = input.context): Promise<OrderGiven> {
-    const { task, context, answers, about: read, ...given } = input;
+    const { task, context, answers, about: read, part, ...given } = input;
     const target = task ? task.taskId : `new:${sameWords(input.title)}`;
+    const ofPart = part && !answers ? [sameWords(input.words)] : [];
     const key = createHash('sha256')
-      .update(JSON.stringify([input.rootPostId, target, answers ?? sameWords(known ?? '')]))
+      .update(JSON.stringify([input.rootPostId, target, answers ?? sameWords(known ?? ''), ...ofPart]))
       .digest('hex');
     if (!task && this.startedIn(input.runId) >= NEW_TASKS_PER_TURN) {
       const message = `${NEW_TASKS_PER_TURN} new tasks are the most for one turn. Say what is left.`;

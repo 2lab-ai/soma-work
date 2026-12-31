@@ -96,14 +96,13 @@ describe('it goes', () => {
   });
   afterEach(() => test.close());
 
-  it('with what the person hears of, and not at all when that is nothing', async () => {
+  it('with the tasks’ addresses, and not to who hears of nothing', async () => {
     const waits = [asks(), asks({ taskId: 'b', title: 'Clean it', kind: 'permission', text: undefined })];
-    await host((_user, kind) => kind === 'permission').remind(project, OWNER, waits);
-    expect(told).toHaveLength(1);
-    const said = JSON.stringify(told[0]);
-    expect(said).toContain(`https://soma.example/dashboard/projects/${project.id}#task=b`);
-    expect(said).not.toContain('Which colour?');
     await host(() => false).remind(project, OWNER, waits);
+    expect(told).toEqual([]);
+    await host(() => true).remind(project, OWNER, waits);
     expect(told).toHaveLength(1);
+    expect(told[0].userId).toBe(OWNER);
+    expect(JSON.stringify(told[0])).toContain(`https://soma.example/dashboard/projects/${project.id}#task=b`);
   });
 });
