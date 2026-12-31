@@ -43,6 +43,7 @@ registerSkillStore({
 // #771 — the English display catalogs (dashboard pages, Slack text): loading registers them.
 import '@soma/common/i18n-en';
 import { App, LogLevel, SocketModeReceiver } from '@slack/bolt';
+import { runWithDisplayLang } from '@soma/common/i18n';
 import { createCwdReader } from '@soma/common/process-sampler/cwd-reader';
 import { runReadOnly } from '@soma/common/process-sampler/read-only';
 import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
@@ -1472,6 +1473,7 @@ async function start() {
     setDashboardNewTaskProvider(newTasks);
 
     // The projects' chats: they start tasks as the new-task composer does, and speak into threads as the panel does.
+    const reminderClient = laneThreadPostClient(config.slack.botToken);
     const projectChats = startProjectChats({
       newTasks,
       send: ({ sessionKey, text, userId, files, order, stillFits, onAccepted }) =>
@@ -1481,6 +1483,13 @@ async function start() {
           stillFits,
         }),
       queuedSend: (sessionKey, clientRef) => slackHandler.queuedSend(sessionKey, clientRef),
+      tell: (userId, message) =>
+        runWithDisplayLang(userSettingsStore.getUserDisplayLanguage(userId), async () => {
+          const channel = await slackHandler.getSlackApi().openDmChannel(userId);
+          // Not sent again by the client when its answer is lost: it may be there.
+          const { text, blocks } = message() ?? {};
+          return text && reminderClient.chat.postMessage({ channel, text, blocks: blocks as never });
+        }),
     });
 
     // Connect dashboard: real-time task updates

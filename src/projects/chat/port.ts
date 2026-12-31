@@ -5,7 +5,7 @@
 
 import type { DisplayLang } from '@soma/common/i18n';
 import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
-import type { ProjectBoard } from '../board';
+import type { ProjectBoard, ProjectTaskView } from '../board';
 import type { Project } from '../vault';
 import type { ChatFile, ChatOrder, ChatPost } from './store';
 
@@ -21,8 +21,24 @@ export interface TaskWait {
   /** The one that is open now: another one has another id. */
   id: string;
   text: string;
+  /** Of a form that is answered in part, also what is over: what it asked about is asked of all of it. */
+  all?: string;
   /** When it was asked, where that is known. */
   at?: number;
+  /** Who is asked: whose words the turn works on, where that is known. */
+  by?: string;
+  /** Its person has a Slack DM of it already, from whoever asked. */
+  told?: true;
+}
+
+/** A task that waits for a person, as they are told of it. A permission's own words are read where it is given. */
+export interface Reminder {
+  taskId: string;
+  /** The number of what it waits with. */
+  wait: string;
+  title: string;
+  kind: TaskWait['kind'];
+  text?: string;
 }
 
 /** Whether an order is what the task waits for: the answer to this very question, or work when it asks nothing. */
@@ -39,6 +55,8 @@ export interface ChatHost {
   /** It runs, waits in a line, or goes on by itself: its goal's next step, a retry, a restart. */
   goesOn(taskId: string): boolean;
   waitsFor(taskId: string): TaskWait | undefined;
+  /** All it waits with; the first is the one that is answered first. */
+  waitsOf(taskId: string): TaskWait[];
   /** The task's last whole answer. Throws when it cannot be read. */
   lastAnswer(taskId: string): Promise<{ text: string; clipped: boolean } | undefined>;
   /** What was last said to it, by whom, the newest last. Throws when it cannot be read. */
@@ -72,6 +90,10 @@ export interface ChatHost {
   /** The account a turn runs on. Throws `LlmuxUnavailableError`, whose words are for the person. */
   account(project: Project, userId: string): Promise<Pick<HostToolTurnInput, 'env' | 'model' | 'effort'>>;
   think(input: Omit<HostToolTurnInput, 'cwd' | 'prices'>): Promise<HostToolTurnResult>;
+  /** Whether this person sees the project and the task now. */
+  reads(project: Project, userId: string, task: ProjectTaskView): boolean;
+  /** Tell a person in Slack, in one message, what waits for them. Asked once for each wait, whatever comes of it. */
+  remind(project: Project, userId: string, waits: readonly Reminder[]): Promise<void>;
   /** Something a page shows of the chat changed. */
   changed(projectId: string): void;
   /** The reply that is being written grew. */

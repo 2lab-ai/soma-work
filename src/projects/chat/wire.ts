@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseDisplayLang } from '@soma/common/i18n';
 import { clampEffortToSupported, EFFORT_LEVELS } from 'soma-lib';
+import { isAdminUser } from '../../admin-utils';
 import { runHostToolTurn } from '../../agent-runtime/host-tool-turn';
 import { assertLlmuxAnswers } from '../../auth/llmux-reachable';
 import { buildQueryEnv } from '../../auth/query-env-builder';
@@ -16,10 +17,13 @@ import {
   rememberDashboardLaunch,
 } from '../../conversation/dashboard';
 import { offeredNewTaskModels } from '../../conversation/new-task-provider';
+import { readableTask } from '../../conversation/project-task';
 import { boardsOnce } from '../../conversation/project-views';
 import { getConversation } from '../../conversation/recorder';
+import { getProjectUrl } from '../../conversation/web-server';
 import { readWorkLog } from '../../conversation/work-log';
 import { DATA_DIR } from '../../env-paths';
+import { isEnvironmentUser } from '../../env-users';
 import { getInstructionApprovals } from '../../instruction-approval';
 import { Logger } from '../../logger';
 import { hostPricing } from '../../metrics/host-pricing-catalog';
@@ -27,6 +31,7 @@ import { allowedEffortsFor } from '../../session/effort-menu';
 import type { chainEndOf } from '../../task-turn/thread-handover';
 import type { ConversationSession } from '../../types';
 import { userSettingsStore } from '../../user-settings-store';
+import { seenProject } from '../access';
 import { sessionKeyOfTask } from '../lifecycle';
 import { reopenProjectTask } from '../reopen';
 import { projectMembershipOf } from '../turn';
@@ -74,8 +79,17 @@ export function modelOf(project: Project, userId: string): ReturnType<ChatHostDe
   return { model, effort: levels.some((level) => level === wanted) ? wanted : clampEffortToSupported(levels, wanted) };
 }
 
+/**
+ * Who gets a DM for what waits (`ChatHostDeps.hears`): everyone but who switched DMs off (`notify off`), and an
+ * environment, which is nobody. As with an instruction that waits for approval, work stands still until they answer, so
+ * it does not take a `notify on`. That one's DM at the end of a turn is no reason to leave this out: a question the bot
+ * itself asks has none, and one that failed is not known of.
+ */
+export const hears = (userId: string): boolean =>
+  !isEnvironmentUser(userId) && userSettingsStore.getUserSettings(userId)?.notification?.slackDm !== false;
+
 /** What only the bot's entry has. */
-export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend'>;
+export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend' | 'tell'>;
 
 export function startProjectChats(wiring: ChatWiring): ProjectChats {
   const cwd = path.join(DATA_DIR, 'project-chat-cwd');
@@ -106,6 +120,13 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
       return runHostToolTurn({ ...input, cwd, prices: hostPricing });
     },
     heard: projectChatChanged,
+    reads: (project, userId, task) => {
+      const viewer = { userId, isAdmin: isAdminUser(userId) };
+      // As the page the DM leads to asks it (`readableTask`).
+      return !!seenProject(viewer, project.id) && !!readableTask(viewer, project, task.taskId);
+    },
+    hears,
+    pageOf: getProjectUrl,
   });
   const chats = new ProjectChats(host);
   setProjectChats(chats);

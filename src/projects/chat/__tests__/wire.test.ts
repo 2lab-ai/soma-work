@@ -10,7 +10,7 @@ import type { Project } from '../../vault';
 import { setProjectChats } from '../active';
 import type { ProjectChats } from '../service';
 import type { ChatPost } from '../store';
-import { leaveFor, modelOf, tellProjectChat } from '../wire';
+import { hears, leaveFor, modelOf, tellProjectChat } from '../wire';
 
 const OWNER = 'U0OWNER1';
 const GUEST = 'U0GUEST1';
@@ -72,6 +72,17 @@ describe('what the chat thinks with (O19)', () => {
     expect(set({ chatModel: other.nickname, chatEffort: 'low' })).toEqual({ model: other.model, effort: 'low' });
     // One that is not offered any more, or an effort it does not know: the chat still answers.
     expect(set({ chatModel: 'gone', chatEffort: 'gone' })).toEqual({ model: mine, effort: 'medium' });
+  });
+});
+
+describe('who gets a DM for what waits', () => {
+  it('everyone who did not switch DMs off', () => {
+    expect(hears(OWNER)).toBe(true);
+    userSettingsStore.patchNotification(OWNER, { slackDm: true });
+    expect(hears(OWNER)).toBe(true);
+    userSettingsStore.patchNotification(OWNER, { slackDm: false });
+    expect(hears(OWNER)).toBe(false);
+    userSettingsStore.patchNotification(OWNER, { slackDm: undefined });
   });
 });
 
