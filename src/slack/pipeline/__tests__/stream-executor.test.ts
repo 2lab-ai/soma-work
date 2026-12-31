@@ -7393,9 +7393,10 @@ describe('prompt-too-long delivered as content triggers auto fallback compact (f
   });
 
   it('#1584: a turn that does a cron job’s work says so to the options, and its replay does it too', async () => {
-    const { session, slackContext } = await overflow('U_OWNER', { cronJobId: 'j1' }, false);
+    const words = { cronJobId: 'j1', saidBy: 'U_OWNER' };
+    const { session, slackContext } = await overflow('U_OWNER', words, false);
     expect(slackContext).toMatchObject({ user: 'U_OWNER', cronJobId: 'j1' });
-    expect(session.fallbackCompactPendingEventContext).toMatchObject({ user: 'U_OWNER', cronJobId: 'j1' });
+    expect(session.fallbackCompactPendingEventContext).toMatchObject({ user: 'U_OWNER', ...words });
     expect((await overflow('U_OWNER', {}, false)).slackContext).not.toHaveProperty('cronJobId');
   });
 

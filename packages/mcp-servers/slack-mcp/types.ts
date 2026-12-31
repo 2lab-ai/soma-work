@@ -14,6 +14,7 @@ export interface SlackMcpContext {
 
 /** #1584 — a cron job whose work a turn does, and the channels its owner declared on it (may be none yet). */
 export interface JobOutput {
+  id: string;
   job: string;
   owner: string;
   channels: string[];

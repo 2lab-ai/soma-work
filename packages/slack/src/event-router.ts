@@ -490,8 +490,9 @@ export class EventRouter {
       actorUnknown?: boolean;
       /** #1533 — a node card's replay admitted for exactly its words (`replay-admission.ts`), carried as it is. */
       admittedReplay?: string;
-      /** #1584 — the cron job whose work the parked turn does. */
+      /** #1584 — the cron job whose work the parked turn does, and whose own words it has (`replayedCronWork`). */
       cronJobId?: string;
+      saidBy?: string;
     },
     text: string,
     opts?: { compactRedispatch?: boolean },
@@ -518,6 +519,7 @@ export class EventRouter {
       ts: ctx.ts,
       text,
       ...(Object.keys(routeContext).length > 0 ? { routeContext } : {}),
+      ...(ctx.saidBy ? { saidBy: ctx.saidBy } : {}),
       // #785: the dashboard send it was — its turn records the ref the panel replaces its copy by.
       ...(ctx.dashboardClientRef ? { dashboardClientRef: ctx.dashboardClientRef } : {}),
     } as unknown as MessageEvent;

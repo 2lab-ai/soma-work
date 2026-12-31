@@ -1799,7 +1799,7 @@ describe('a turn that does a cron job’s work (#1584)', () => {
     declare(['C0A']);
     try {
       const jobOutput = await outputOf('j1');
-      expect(jobOutput?.()).toEqual({ job: 'report', owner: SAFE_USER, channels: ['C0A'] });
+      expect(jobOutput?.()).toEqual({ id: 'j1', job: 'report', owner: SAFE_USER, channels: ['C0A'] });
       declare([]);
       expect(jobOutput?.()?.channels).toEqual([]);
       expect(await outputOf()).toBeUndefined();

@@ -202,8 +202,8 @@ hears at once that it landed.
 A cron job's report in another channel is not part of a thread's conversation, so it does not go this way (#1584):
 `cronJobOfTurn` (`src/session/cron-output.ts`) says, as a turn is dispatched, which job's work it does — the job's own
 fire; the signed-in owner's own words in the card (`MessageEvent.saidBy`, set at the doors); what goes on from these (a
-turn of the card's goal, unless nobody signed that goal: `SessionGoal.unsigned`; a `cardWake` of the host; a cut turn
-only when it did that work itself) — and nothing else: not a mail, a pr-watch message, a viewer token's send or another
+turn of the card's goal, when the owner's words made it: `SessionGoal.signedBy`; a `cardWake` of the host, when the
+job's own turn left the card waiting; a cut turn, when it did that work itself) — and nothing else: not a mail, a pr-watch message, a viewer token's send or another
 person. The id rides `routeContext.cronJobId` (a compaction's replay keeps it) → `SlackContext.cronJobId` →
 `SlackMcpHost.jobOutput`, a function: slack-mcp offers `get_channel_messages` · `post_channel_message` ·
 `update_channel_message` and the upload target, and asks it at **every call**. The host reads the jobs file then
@@ -214,7 +214,7 @@ their own turn, in the order they came.
 
 `helpers/output-channel.ts` checks each call: a declared channel; one the owner can open now (a private channel, or any
 channel for a guest of the workspace: only as a member — asked again right before a file appears); replies and files
-only under the bot's own message, a change only to one that asks nothing; blocks that only show something (a button
+only under the bot's own message, a change only to one this job posted (its posts carry `cron_job` in their metadata); blocks that only show something (a button
 under the bot's name would be handled as the bot's own). It posts and shares once and never retries by itself: an answer
 that did not come, or Slack's own failure, is reported as *may have been posted*; a rate limit is a plain no. Names and
 permalinks are waited for 3 s at most. A file sent there is no artifact of the card (`elsewhere` in the reply): the

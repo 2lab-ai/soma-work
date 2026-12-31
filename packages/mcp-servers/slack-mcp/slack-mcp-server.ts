@@ -153,6 +153,7 @@ export class SlackMcpServer extends BaseMcpServer {
   private readonly threadOutput: ThreadOutputPort | undefined;
   /** #1584 — what the cron job whose work this turn does may do now; undefined on any other turn. */
   private readonly jobOutput: SlackMcpHost['jobOutput'];
+  private readonly names = new Map<string, string>();
 
   constructor(env: McpServerEnv, host: SlackMcpHost = {}) {
     super('slack-mcp', env, '4.0.0');
@@ -383,7 +384,8 @@ export class SlackMcpServer extends BaseMcpServer {
         description: [
           'Read messages of a channel this cron job reports to (or of one thread in it), oldest first, with the real',
           "names of the people. Use it to see what was said there, and whether today's report is already up before you",
-          'post it (include_metadata). next_cursor reads on: older messages of a channel, later ones of a thread.',
+          'post it (include_metadata). next_cursor reads on. In a channel it gives the page BEFORE this one (older',
+          'messages, again oldest first: put them in front), in a thread the page after it.',
           where,
         ].join('\n'),
         inputSchema: {
@@ -433,7 +435,7 @@ export class SlackMcpServer extends BaseMcpServer {
       {
         name: 'update_channel_message',
         description:
-          'Change a message this bot posted in a channel this cron job reports to (a report that says how far the work is). Give text and blocks as they should be now; without blocks it keeps the blocks it had.',
+          'Change a message this cron job posted in a channel this cron job reports to (a report that says how far the work is). Give text and blocks as they should be now; without blocks it keeps the blocks it had.',
         inputSchema: {
           type: 'object' as const,
           properties: {
@@ -543,7 +545,7 @@ export class SlackMcpServer extends BaseMcpServer {
   /** The job's channels; a turn that does no job's work has none, whatever it calls. */
   private outputChannels(tool: string): OutputChannels {
     if (!this.jobOutput) throw new Error(`${tool}: only a cron job's turn posts outside its own thread`);
-    return new OutputChannels(this.slack, this.poster, this.jobOutput);
+    return new OutputChannels(this.slack, this.poster, this.jobOutput, this.names);
   }
 
   private async handlePostChannelMessage(args: PostChannelArgs): Promise<ToolResult> {

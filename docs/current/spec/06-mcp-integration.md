@@ -105,8 +105,8 @@ McpConfigBuilder.buildConfig            서버마다 자기 설정(누구의 턴
 - **다른 채널에 게시하는 크론잡은 slack-mcp로 한다**(#1584). 봇 토큰은 이 서버 밖으로 나가지 않는다 — 에이전트 env에 다시 넣거나
   `config.json#claude.env`로 넘기지 않는다. 그 잡의 일을 하는 턴에만, 오너가 `cron output`으로
   정한 채널에만 `post_channel_message` · `get_channel_messages`가 열린다. 무엇이 그 턴인지는 턴을 시작한 것이 정한다(`src/session/cron-output.ts`
-  `cronJobOfTurn`): 잡의 발동, 그 카드에서 로그인한 오너가 직접 한 말(`saidBy`), 이것을 잇는 턴(그 카드의 goal — 아무도 서명하지 않은
-  goal(`unsigned`)은 빼고 · 호스트가 이 카드의 일이 이어진다고 알린 `cardWake` · 그 일을 하다 끊긴 턴의 재개). 메일 · pr-watch · 뷰어 토큰 · 다른 사람의 말은 아니다. 턴을 만드는 새 길은 이 셋 중
+  `cronJobOfTurn`): 잡의 발동, 그 카드에서 로그인한 오너가 직접 한 말(`saidBy`), 이것을 잇는 턴(오너의 말로 만든 그 카드의
+  goal(`signedBy`) · 잡의 턴이 맡긴 것이 끝났다고 호스트가 알린 `cardWake` · 그 일을 하다 끊긴 턴의 재개). 메일 · pr-watch · 뷰어 토큰 · 다른 사람의 말은 아니다. 턴을 만드는 새 길은 이 셋 중
   하나임을 스스로 표시하지 않으면 채널을 얻지 못한다. 권한은 호출마다 잡 파일과 Slack에 다시 묻는다(`SlackMcpHost.jobOutput`). 정한 채널이 없으면
   도구가 오너가 칠 명령을 답한다.
 

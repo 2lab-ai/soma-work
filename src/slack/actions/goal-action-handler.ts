@@ -271,7 +271,7 @@ export class GoalActionHandler {
       }
 
       goal.objective = objective;
-      noteGoalSigner(goal, true);
+      noteGoalSigner(goal, userId);
       goal.updatedAt = Date.now();
       // codex review #5: the prior turn's output (runtime stash + persisted
       // mirror + eval-cache) was evidence for the OLD objective — clear it so

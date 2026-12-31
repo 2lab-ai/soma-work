@@ -13,7 +13,8 @@ type Card = NonNullable<Parameters<typeof cronJobOfTurn>[1]>;
 const OWNER = 'U0OWNER';
 const J1 = { job: 'j1', now: true };
 const NOT_NOW = { ...J1, now: false };
-const goal = (over: object = {}) => ({ goalId: 'g1', objective: 'o', ...over }) as unknown as Card['goal'];
+const goal = (over: object = {}) =>
+  ({ goalId: 'g1', objective: 'o', signedBy: OWNER, ...over }) as unknown as Card['goal'];
 const card = (over: object = {}): Card => ({
   ownerId: OWNER,
   cronJob: { id: 'made-it', name: 'report' },
@@ -40,7 +41,6 @@ describe('whose work a turn does', () => {
   it.each([
     ['the goal’s next turn', GOES_ON, true],
     ['the opening of the goal', OPENS, true],
-    ['the host’s word that its lane or its hand-off is through', host({ hostTurn: true, cardWake: 'work' }), true],
     // What was cut goes on with what it was asked: after a mail's turn, that is the mail.
     ['the turn a restart cut', host({ autoResume: true }), false],
     ['the turn a compaction cut', host({ hostTurn: true, cardWake: 'turn' }), false],
@@ -51,9 +51,18 @@ describe('whose work a turn does', () => {
     expect(cronJobOfTurn({ ...event, user: 'U0OTHER' }, card({ cronWork: J1 }))).toBeUndefined();
   });
 
-  it('not in the turns of a goal nobody signed, nor in the opening of a goal that is not the card’s', () => {
+  it('goes on when its lane or its hand-off is through, if the job’s own turn is what left the card waiting', () => {
+    const wake = host({ hostTurn: true, cardWake: 'work' });
+    expect(cronJobOfTurn(wake, card({ cronWork: J1 }))).toBe('j1');
+    expect(cronJobOfTurn(wake, card({ cronWork: { ...NOT_NOW, left: true } }))).toBe('j1');
+    expect(cronJobOfTurn(wake, card({ cronWork: NOT_NOW }))).toBeUndefined();
+  });
+
+  it('not in the turns of a goal somebody else worded, or nobody known, nor in the opening of another goal', () => {
     for (const event of [GOES_ON, OPENS]) {
-      expect(cronJobOfTurn(event, card({ cronWork: J1, goal: goal({ unsigned: true }) }))).toBeUndefined();
+      for (const signedBy of [undefined, 'U0OTHER']) {
+        expect(cronJobOfTurn(event, card({ cronWork: J1, goal: goal({ signedBy }) }))).toBeUndefined();
+      }
       expect(cronJobOfTurn(event, card({ cronWork: J1, goal: undefined }))).toBeUndefined();
     }
     expect(cronJobOfTurn(OPENS, card({ cronWork: J1, goal: goal({ goalId: 'g2' }) }))).toBeUndefined();
@@ -84,9 +93,9 @@ describe('whose work a turn does', () => {
 });
 
 describe('what a card remembers of it', () => {
-  const left = (event: Turn, cronWork: Card['cronWork'] = J1) => {
+  const left = (event: Turn, cronWork: Card['cronWork'] = J1, waiting = false) => {
     const c = card({ cronWork });
-    noteCronWork(event, c);
+    noteCronWork(event, c, waiting);
     return c.cronWork;
   };
 
@@ -99,10 +108,21 @@ describe('what a card remembers of it', () => {
     }
   });
 
+  it('that the job’s own turn left it waiting, over a host’s turn in between but not over a person’s', () => {
+    const news = host({ hostTurn: true });
+    const waits = { ...NOT_NOW, left: true as const };
+    expect(left(news, J1, true)).toEqual(waits);
+    expect(left(news, waits, true)).toEqual(waits);
+    // The wait is over, or it was never the job's.
+    expect(left(news, waits, false)).toEqual(NOT_NOW);
+    expect(left(news, NOT_NOW, true)).toEqual(NOT_NOW);
+    expect(left(turn(), J1, true)).toEqual(NOT_NOW);
+  });
+
   it('nothing on a card where no job’s work goes on', () => {
     const c = card({ cronJob: undefined });
     for (const event of [host({ hostTurn: true }), turn({ saidBy: OWNER }), GOES_ON]) {
-      noteCronWork(event, c);
+      noteCronWork(event, c, true);
       expect(c.cronWork).toBeUndefined();
     }
   });
@@ -118,8 +138,8 @@ describe('what the job may do', () => {
 
   it('is what is declared on that one job now, for its owner', () => {
     const jobs = [job({ outputChannels: ['C0A'] }), job({ id: 'j2', name: 'other', outputChannels: ['C0B'] })];
-    expect(of(jobs)).toEqual({ job: 'report', owner: OWNER, channels: ['C0A'] });
-    expect(of([job()])).toEqual({ job: 'report', owner: OWNER, channels: [] });
+    expect(of(jobs)).toEqual({ id: 'j1', job: 'report', owner: OWNER, channels: ['C0A'] });
+    expect(of([job()])).toEqual({ id: 'j1', job: 'report', owner: OWNER, channels: [] });
     expect(of(jobs, 'gone')).toBeUndefined();
     expect(of(jobs, 'j1', 'U0OTHER')).toBeUndefined();
     expect(jobOutputOf('j1', undefined, () => jobs)).toBeUndefined();

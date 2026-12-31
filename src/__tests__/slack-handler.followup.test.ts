@@ -9792,21 +9792,32 @@ describe('SlackHandler — follow-up queue host', () => {
       );
     });
 
-    it('#1584: a goal added or worded anew by nobody signed says so; a signed-in person’s does not', async () => {
+    it('#1584: a goal added or worded anew says whose words it has now', async () => {
       registrySession.goal = goalOf();
       const add = (who?: string) =>
         handler.handleHostGoalAction(SESSION_KEY, { action: 'add', objective: '다음 목표' }, who);
       await add();
       await add('U_OWNER');
-      const [nobodys, signed] = registrySession.goalQueue;
-      expect(nobodys.unsigned).toBe(true);
-      expect(signed).not.toHaveProperty('unsigned');
-      const reword = (goalId: string, who?: string) =>
-        handler.handleHostGoalAction(SESSION_KEY, { action: 'edit', goalId, objective: `고친 ${goalId}` }, who);
-      await reword(signed.goalId);
-      expect(signed.unsigned).toBe(true);
-      await reword(nobodys.goalId, 'U_OWNER');
-      expect(nobodys).not.toHaveProperty('unsigned');
+      const [nobodys, owners] = registrySession.goalQueue;
+      expect(nobodys).not.toHaveProperty('signedBy');
+      expect(owners.signedBy).toBe('U_OWNER');
+      const reword = (objective: string, who?: string) =>
+        handler.handleHostGoalAction(SESSION_KEY, { action: 'edit', goalId: owners.goalId, objective }, who);
+      await reword('어드민의 목표', 'U_ADMIN');
+      expect(owners.signedBy).toBe('U_ADMIN');
+      await reword('누군가의 목표');
+      expect(owners).not.toHaveProperty('signedBy');
+    });
+
+    it('#1584: so does one typed while a turn runs', async () => {
+      const { settle } = await startBusyTurn();
+      await handler.handleMessage(message({ ts: '333.444', text: 'goal 릴리즈', saidBy: 'U_OWNER' }), say());
+      await tick();
+      expect(registrySession.goal.signedBy).toBe('U_OWNER');
+      await handler.handleMessage(message({ ts: '333.555', text: 'goal 저 채널에도' }), say());
+      await tick();
+      expect(registrySession.goalQueue[0]).not.toHaveProperty('signedBy');
+      await settle();
     });
 
     it('add with no goal while idle: the goal starts and its opening turn takes the slot', async () => {

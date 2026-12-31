@@ -37,8 +37,9 @@ export interface CompactDispatchPayload {
     dashboardClientRef?: string;
     /** #1533: nobody known said it (`routeContext.actorUnknown`) — the replay says so too. */
     actorUnknown?: boolean;
-    /** #1584: the cron job whose work it does — so does its replay. */
+    /** #1584: the cron job whose work it does, and whose own words it has — so does, and has, its replay. */
     cronJobId?: string;
+    saidBy?: string;
   };
   text: string;
 }
@@ -75,8 +76,9 @@ export interface CompactStateSession {
     dashboardClientRef?: string;
     /** #1533: nobody known said it — the replay says so too. */
     actorUnknown?: boolean;
-    /** #1584: the cron job whose work it does — so does its replay. */
+    /** #1584: the cron job whose work it does, and whose own words it has — so does, and has, its replay. */
     cronJobId?: string;
+    saidBy?: string;
   } | null;
   /**
    * Deferred post-compact re-dispatch queue, in arrival order. Multiple
@@ -121,6 +123,19 @@ export function isCompactionInProgress(session: CompactStateSession, nowMs: numb
   const startedAt = session.compactStartedAtMs;
   if (typeof startedAt !== 'number') return false;
   return nowMs - startedAt <= COMPACTION_IN_PROGRESS_MAX_MS;
+}
+
+/**
+ * #1584 — what a parked turn keeps of a cron job's work: which job's, and whose own words it has (a goal set from them is
+ * theirs). Nothing for a turn that does none.
+ */
+export function replayedCronWork(event: { saidBy?: string; routeContext?: { cronJobId?: string } }): {
+  cronJobId?: string;
+  saidBy?: string;
+} {
+  const cronJobId = event.routeContext?.cronJobId;
+  if (!cronJobId) return {};
+  return { cronJobId, ...(event.saidBy ? { saidBy: event.saidBy } : {}) };
 }
 
 /**

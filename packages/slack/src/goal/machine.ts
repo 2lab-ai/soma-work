@@ -101,10 +101,10 @@ export function createQueuedSessionGoal(
   };
 }
 
-/** #1584 — who gave the goal its words, as far as the host knows: somebody, or nobody ({@link SessionGoalState.unsigned}). */
-export function noteGoalSigner(goal: Pick<SessionGoalState, 'unsigned'>, signed: boolean): void {
-  if (signed) delete goal.unsigned;
-  else goal.unsigned = true;
+/** #1584 — whose words the goal has now ({@link SessionGoalState.signedBy}); undefined: nobody the host knows. */
+export function noteGoalSigner(goal: Pick<SessionGoalState, 'signedBy'>, signer: string | undefined): void {
+  if (signer) goal.signedBy = signer;
+  else delete goal.signedBy;
 }
 
 /**

@@ -2754,16 +2754,15 @@ describe('SlackHandler — #1082 goal-prefixed first message', () => {
     }
   });
 
-  it('#1584: a goal says when nobody the host knows set it', async () => {
+  it('#1584: a goal says whose words it has, as far as the host knows', async () => {
     const goalOf = async (event: Record<string, unknown>) => {
       const { handler, fullSession } = buildGoalHarness({ handled: false, setGoalObjective: 'ship the feature' });
       const sent = { user: 'U123', channel: 'C123', ts: '111.222', text: 'goal ship the feature', ...event };
       await handler.handleMessage(sent as any, vi.fn().mockResolvedValue({ ts: 'msg139' }));
       return fullSession.goal;
     };
-    expect(await goalOf({ saidBy: 'U123' })).not.toHaveProperty('unsigned');
-    expect(await goalOf({ synthetic: true })).not.toHaveProperty('unsigned');
-    expect(await goalOf({})).toHaveProperty('unsigned', true);
+    expect(await goalOf({ saidBy: 'U123' })).toHaveProperty('signedBy', 'U123');
+    expect(await goalOf({})).not.toHaveProperty('signedBy');
   });
 
   it('#1584: a cron job’s fire reaches the executor as that job’s work, and so does what goes on from it — nothing else', async () => {
@@ -2788,11 +2787,11 @@ describe('SlackHandler — #1082 goal-prefixed first message', () => {
       expect(await jobOf(other)).toBeUndefined();
       expect(await jobOf({ synthetic: true, routeContext: { autoResume: true } })).toBeUndefined();
     }
-    // The goal after them is still the job's, unless nobody signed the goal.
-    fullSession.goal = { goalId: 'g', objective: 'o', status: 'active' };
+    // The goal after them is still the job's, when the owner's words made it.
+    fullSession.goal = { goalId: 'g', objective: 'o', status: 'active', signedBy: 'U123' };
     const next = { synthetic: true, routeContext: { goalContinuation: true } };
     expect(await jobOf(next)).toBe('j1');
-    fullSession.goal.unsigned = true;
+    fullSession.goal.signedBy = undefined;
     expect(await jobOf(next)).toBeUndefined();
   });
 

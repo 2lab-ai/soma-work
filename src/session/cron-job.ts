@@ -1,4 +1,4 @@
-import type { SessionCronJob } from '../types';
+import type { SessionCronJob, SessionCronWork } from '../types';
 
 /**
  * A `cronJob` stamp (SSOT 2026-10-23) read from untrusted storage — persisted
@@ -12,7 +12,8 @@ export function sanitizeCronJob(raw: unknown): SessionCronJob | undefined {
 }
 
 /** The job whose work goes on in a card (#1584), as read back; a damaged one is none. */
-export function sanitizeCronWork(raw: unknown): { job: string; now: boolean } | undefined {
-  const { job, now } = (raw ?? {}) as { job?: unknown; now?: unknown };
-  return typeof job === 'string' && job ? { job, now: now === true } : undefined;
+export function sanitizeCronWork(raw: unknown): SessionCronWork | undefined {
+  const { job, now, left } = (raw ?? {}) as { job?: unknown; now?: unknown; left?: unknown };
+  if (typeof job !== 'string' || !job) return undefined;
+  return { job, now: now === true, ...(left === true ? { left: true as const } : {}) };
 }

@@ -1294,6 +1294,8 @@ export class SlackHandler {
         hostTurn?: boolean;
         actorUnknown?: boolean;
         admittedReplay?: string;
+        cronJobId?: string;
+        saidBy?: string;
       },
       text: string,
       opts?: { compactRedispatch?: boolean },
@@ -3501,7 +3503,7 @@ export class SlackHandler {
             event.user,
             userSettingsStore.getUserGoalMaxContinuations(event.user),
           );
-          noteGoalSigner(applied.goal, event.synthetic === true || !!event.saidBy);
+          noteGoalSigner(applied.goal, event.saidBy);
           this.claudeHandler.saveSessions();
           if (applied.activated) {
             this.show('notice', () =>
@@ -3601,7 +3603,7 @@ export class SlackHandler {
             event.user,
             userSettingsStore.getUserGoalMaxContinuations(event.user),
           );
-          noteGoalSigner(applied.goal, !!event.saidBy);
+          noteGoalSigner(applied.goal, event.saidBy);
           this.claudeHandler.saveSessions();
           if (applied.activated) {
             // A status notice (spec 10 §3.2-5): posted at compact and above,
@@ -3786,7 +3788,8 @@ export class SlackHandler {
       // The message is taken: its turn runs now (a host waiting on it — `onTurnAccepted` — hears so).
       this.noteTurnAccepted(event.channel, event.ts);
 
-      noteCronWork(event, sessionResult.session as ConversationSession);
+      const waiting = hostWaitFor(activeChannel, activeThreadTs) !== undefined;
+      noteCronWork(event, sessionResult.session as ConversationSession, waiting);
       agentSession = this.createAgentSession(sessionResult, wrappedSay, {
         channel: activeChannel,
         threadTs: activeThreadTs,
@@ -3811,7 +3814,7 @@ export class SlackHandler {
         // continuation, the resume of their turn a restart cut. A node card counts it as that user's turn.
         ownerOriginated: ownerOriginatedTurn(event),
         cronJobId: event.routeContext?.cronJobId,
-        unsigned: !event.synthetic && !event.saidBy,
+        saidBy: event.saidBy,
         literalPrompt,
         // #785: a dashboard send's ref — survives the text rewrites above (routed continuation,
         // follow-up prompt, directive remainder), so the panel still finds its own instruction.
@@ -4100,8 +4103,8 @@ export class SlackHandler {
       ownerOriginated?: boolean;
       /** #1584 — the cron job whose work the turn does. */
       cronJobId?: string;
-      /** #1584 — a person's turn nobody signed (a viewer token's send). */
-      unsigned?: boolean;
+      /** #1584 — whose own words the turn has (`MessageEvent.saidBy`). */
+      saidBy?: string;
       /** The first turn's text is a goal objective — never an SDK slash command. */
       literalPrompt?: boolean;
       /** #785 — the dashboard send's ref (`event.dashboardClientRef`), recorded on its user turn. */
@@ -4191,7 +4194,7 @@ export class SlackHandler {
       actorUnknown: context.actorUnknown === true,
       ownerOriginated: context.ownerOriginated === true,
       cronJobId: context.cronJobId,
-      unsigned: context.unsigned === true,
+      saidBy: context.saidBy,
       literalPrompt: context.literalPrompt === true,
       clientRef: context.clientRef,
       ...(context.promptNotice ? { promptNotice: context.promptNotice } : {}),
@@ -5198,6 +5201,7 @@ export class SlackHandler {
         threadTs,
         text: (event.text ?? '').trim(),
         say: wrappedSay,
+        ...(event.saidBy ? {} : { unsigned: true }),
         admitOpening: (opening) => {
           // Attachments belong to the goal THIS message set — never to a goal
           // `goal done` promoted.
@@ -12151,7 +12155,7 @@ export class SlackHandler {
         actor,
         userSettingsStore.getUserGoalMaxContinuations(actor),
       );
-      noteGoalSigner(result.goal, !!actorUserId);
+      noteGoalSigner(result.goal, actorUserId);
       // On the goal itself: its opening turn carries them whenever it runs (`admitGoalOpeningTurnOrThrow`).
       if (openingFiles?.length) result.goal.openingFiles = openingFiles;
       if (openingPrompt) result.goal.openingPrompt = openingPrompt;
@@ -12207,7 +12211,7 @@ export class SlackHandler {
     if (request.action === 'resume') return this.resumeGoalFromHost(sessionKey, session, request.goalId, actor);
     if (request.action === 'move') return this.moveGoalFromHost(session, request.goalId, request.to);
     if (request.action === 'edit') {
-      return this.editGoalFromHost(session, request.goalId, request.objective, actor, !!actorUserId);
+      return this.editGoalFromHost(session, request.goalId, request.objective, actor, actorUserId);
     }
 
     // ── delete ──
@@ -12355,7 +12359,7 @@ export class SlackHandler {
     goalId: string,
     rawObjective: string,
     actor: string,
-    signed: boolean,
+    signer: string | undefined,
   ): Promise<HostGoalActionResult> {
     const objective = rawObjective.trim();
     const invalid = validateSessionGoalObjective(objective);
@@ -12367,7 +12371,7 @@ export class SlackHandler {
     // The edited words decide the opening skill again, as an add does: a `$skill` kept, changed or removed with them.
     const goal = session.goalQueue?.find((g) => g.goalId === goalId);
     if (goal) {
-      noteGoalSigner(goal, signed);
+      noteGoalSigner(goal, signer);
       const openingPrompt = this.goalOpeningSkillOf(objective, actor);
       if (openingPrompt) goal.openingPrompt = openingPrompt;
       else delete goal.openingPrompt;

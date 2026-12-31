@@ -169,7 +169,7 @@ describe('McpConfigBuilder slack-mcp server', () => {
       const { instance } = mcpServers?.['slack-mcp'] as unknown as { instance: SlackMcpServer };
       return instance.defineTools().map((tool) => tool.name);
     };
-    const jobOutput = () => ({ job: 'report', owner: 'U123', channels: ['C0A'] });
+    const jobOutput = () => ({ id: 'j1', job: 'report', owner: 'U123', channels: ['C0A'] });
     expect(await toolsOf({ ...turn, jobOutput })).toContain('post_channel_message');
     expect(await toolsOf(turn)).not.toContain('post_channel_message');
   });

@@ -199,7 +199,7 @@ export class GoalHandler implements CommandHandler {
       ctx.user,
       this.deps.userSettingsStore.getUserGoalMaxContinuations(ctx.user),
     );
-    noteGoalSigner(result.goal, !ctx.unsigned);
+    noteGoalSigner(result.goal, ctx.unsigned ? undefined : ctx.user);
 
     if (!result.activated) {
       // Queued behind the current goal — do NOT start a continuation, and do

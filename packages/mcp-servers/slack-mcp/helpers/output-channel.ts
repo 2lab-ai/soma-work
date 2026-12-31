@@ -9,6 +9,10 @@ import { formatSingleMessage } from './message-formatter.js';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
+/** So many names are asked for at a time: more, and Slack's rate limit holds up every call of the turn. */
+const NAMES_AT_ONCE = 40;
+/** What a job's posts carry in their metadata: a job changes only what it posted itself. */
+const MARK = 'cron_job';
 
 export interface ReadChannelArgs {
   channel?: unknown;
@@ -51,7 +55,7 @@ const SLACK_FAILED = new Set(['internal_error', 'fatal_error', 'service_unavaila
 const SHOWING = new Set(['section', 'header', 'divider', 'context', 'image', 'rich_text', 'markdown', 'table']);
 const SHOWING_IN_CONTEXT = new Set(['mrkdwn', 'plain_text', 'image']);
 
-function shownOnly(blocks: unknown, whose = 'blocks'): unknown[] | undefined {
+function shownOnly(blocks: unknown): unknown[] | undefined {
   if (blocks === undefined || blocks === null) return undefined;
   const typeOf = (part: unknown): string => String((part as { type?: unknown } | null)?.type);
   const refused = !Array.isArray(blocks)
@@ -69,7 +73,7 @@ function shownOnly(blocks: unknown, whose = 'blocks'): unknown[] | undefined {
         .at(0);
   if (refused === undefined) return blocks as unknown[];
   throw new Error(
-    `${whose} may only show something (${[...SHOWING].join(', ')}; an accessory: image), not ${refused}. Write a link as text.`,
+    `blocks may only show something (${[...SHOWING].join(', ')}; an accessory: image), not ${refused}. Write a link as text.`,
   );
 }
 
@@ -86,6 +90,12 @@ async function inTime<T>(work: Promise<T>, otherwise: T): Promise<T> {
   }
 }
 
+const maybePosted = (why: string): Error =>
+  new Error(
+    `Slack did not say whether it took it (${why}): it may have been posted. ` +
+      'Read the channel with get_channel_messages before you post it again.',
+  );
+
 export class OutputChannels {
   constructor(
     private readonly slack: WebClient,
@@ -93,6 +103,8 @@ export class OutputChannels {
     private readonly poster: WebClient,
     /** What the job may do now; undefined: nothing any more (it is gone, or its project stopped it). */
     private readonly job: () => JobOutput | undefined,
+    /** People's names, kept as long as the turn. */
+    private readonly names = new Map<string, string>(),
   ) {}
 
   /** `channel` when this job may use it now; throws what the model needs to know otherwise. */
@@ -150,11 +162,19 @@ export class OutputChannels {
   }
 
   /** The message `ts` in `channel`, which this bot posted; throws for anyone else's. */
-  private async ownMessage(channel: string, ts: string): Promise<{ blocks?: unknown }> {
+  private async ownMessage(channel: string, ts: string): Promise<{ metadata?: { event_payload?: object } }> {
     const [{ user_id, bot_id }, { messages }] = await Promise.all([
       this.slack.auth.test(),
       // A reply comes with the message its thread is under.
-      this.slack.conversations.replies({ channel, ts, oldest: ts, latest: ts, inclusive: true, limit: 10 }),
+      this.slack.conversations.replies({
+        channel,
+        ts,
+        oldest: ts,
+        latest: ts,
+        inclusive: true,
+        limit: 10,
+        include_all_metadata: true,
+      }),
     ]);
     const message = messages?.find((m) => m.ts === ts);
     const own = message && ((!!bot_id && message.bot_id === bot_id) || (!!user_id && message.user === user_id));
@@ -172,10 +192,7 @@ export class OutputChannels {
     } catch (error) {
       const { code, data } = (error ?? {}) as { code?: string; data?: { error?: string } };
       if (code === ErrorCode.RateLimitedError || (data?.error && !SLACK_FAILED.has(data.error))) throw error;
-      throw new Error(
-        `Slack did not say whether it took it (${error instanceof Error ? error.message : String(error)}): it may have been posted. ` +
-          'Read the channel with get_channel_messages before you post it again.',
-      );
+      throw maybePosted(error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -209,7 +226,7 @@ export class OutputChannels {
         ...(args.include_metadata && m.metadata ? { metadata: m.metadata } : {}),
         ...(args.include_blocks && m.blocks ? { blocks: m.blocks } : {}),
       })),
-      // Older messages of the channel, later ones of a thread.
+      // The page before this one in a channel (older messages), the page after it in a thread.
       ...(page.response_metadata?.next_cursor ? { next_cursor: page.response_metadata.next_cursor } : {}),
     };
   }
@@ -217,17 +234,17 @@ export class OutputChannels {
   /** People's real names: a channel's history carries ids. A name that cannot be read, or not soon, is left out. */
   private async namesOf(messages: any[]): Promise<Map<string, string>> {
     const ids = [...new Set(messages.filter((m) => m.user && !m.bot_id).map((m) => m.user as string))];
-    const names = new Map<string, string>();
-    const asked = ids.map(async (user) => {
+    const unknown = ids.filter((id) => !this.names.has(id)).slice(0, NAMES_AT_ONCE);
+    const asked = unknown.map(async (user) => {
       const info = (await this.slack.users.info({ user })).user;
       const name = info?.real_name || info?.profile?.real_name || info?.name;
-      if (name) names.set(user, name);
+      if (name) this.names.set(user, name);
     });
     await inTime(
       Promise.allSettled(asked).then(() => undefined),
       undefined,
     );
-    return new Map(names);
+    return new Map(this.names);
   }
 
   /** One new message in a declared channel, or one reply under the bot's own message there. */
@@ -242,21 +259,30 @@ export class OutputChannels {
         channel,
         text,
         ...(blocks ? { blocks } : {}),
-        ...(args.metadata ? { metadata: args.metadata } : {}),
+        metadata: this.marked(args.metadata),
         ...(threadTs ? { thread_ts: threadTs } : {}),
         unfurl_links: false,
         unfurl_media: false,
       } as Parameters<WebClient['chat']['postMessage']>[0]),
     );
-    if (!ts) throw new Error('Slack accepted the message but returned no ts');
+    if (!ts) throw maybePosted('its answer names no message');
     // It is posted: only its link would be missing.
     const link = this.slack.chat.getPermalink({ channel, message_ts: ts }).then((r) => r.permalink || '');
     return { posted: true, channel, ts, permalink: await inTime(link, '') };
   }
 
+  /** The model's metadata, if any, with the mark of the job it posts for. */
+  private marked(metadata: unknown): { event_type: string; event_payload: Record<string, unknown> } {
+    const { event_type, event_payload } = (metadata ?? {}) as { event_type?: unknown; event_payload?: object };
+    return {
+      event_type: typeof event_type === 'string' && event_type ? event_type : 'cron_output',
+      event_payload: { ...event_payload, [MARK]: this.job()?.id },
+    };
+  }
+
   /**
-   * Change a message there: the bot's own, and none that asks something (a question card, a job's controls): those are
-   * the host's, and their buttons would go. Blocks it is not given stay as they were.
+   * Change a message this job posted there: the bot also posts other jobs' reports and the host's cards. Blocks and
+   * metadata it is not given stay as they were.
    */
   async update(args: UpdateChannelArgs): Promise<{ updated: true; channel: string; ts: string }> {
     const text = typeof args.text === 'string' ? args.text : '';
@@ -264,10 +290,10 @@ export class OutputChannels {
     if (typeof args.ts !== 'string' || !args.ts) throw new Error('ts is required: the message this bot posted there');
     const blocks = shownOnly(args.blocks);
     const { ts } = args;
-    shownOnly(
-      (await this.ownMessage(await this.open(args.channel), ts)).blocks,
-      'That message is one of the bot’s own controls: its blocks',
-    );
+    const { metadata } = await this.ownMessage(await this.open(args.channel), ts);
+    if ((metadata?.event_payload as Record<string, unknown> | undefined)?.[MARK] !== this.job()?.id) {
+      throw new Error(`${ts} is not a message this cron job posted: only its own can be changed.`);
+    }
     const channel = await this.open(args.channel);
     await this.slack.chat.update({
       channel,

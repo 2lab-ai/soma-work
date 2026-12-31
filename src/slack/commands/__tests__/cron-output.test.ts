@@ -108,6 +108,16 @@ describe('the storage', () => {
     expect(made).not.toHaveProperty('outputChannels');
   });
 
+  it('loses nothing to the scheduler writing the same file: every change reads it anew and writes it in one step', () => {
+    const scheduler = new CronStorage(path.join(dir, 'cron-jobs.json'));
+    const fired = new Date('2026-12-31T00:00:30.000Z');
+    storage.updateJob('U_ALICE', 'report', { outputChannels: ['C0AAA'] }, 'U_ALICE');
+    scheduler.updateLastRun(job().id, fired);
+    storage.updateJob('U_ALICE', 'report', { outputChannels: ['C0BBB'] }, 'U_ALICE');
+    scheduler.updateLastRun(job().id, fired);
+    expect(job()).toMatchObject({ outputChannels: ['C0BBB'], lastRunMinute: '2026-12-31T00:00' });
+  });
+
   it('keeps them through every other change; the same list again is no change', async () => {
     await type('cron output report C0AAA');
     storage.updateJob('U_ALICE', 'report', { prompt: 'new' }, 'U_ALICE');

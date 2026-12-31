@@ -311,6 +311,7 @@ import {
 } from './slack/pipeline/stream-executor';
 import {
   enqueueOrActivateGoal,
+  noteGoalSigner,
   restoreGoalState,
   setGoalCapDecisionRetirer,
   snapshotGoalState,
@@ -1847,6 +1848,7 @@ async function start() {
         actorUserId,
         userSettingsStore.getUserGoalMaxContinuations(actorUserId),
       );
+      noteGoalSigner(opened.goal, actorUserId);
       // A goal already in flight keeps the session: the plan's goal waits behind it (trinity R4, grok P2).
       if (!opened.activated) {
         logger.info('Plan goal queued behind the goal in flight', { position: opened.position });

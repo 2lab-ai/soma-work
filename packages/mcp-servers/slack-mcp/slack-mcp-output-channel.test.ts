@@ -18,6 +18,19 @@ const ENV = {
   SLACK_MCP_CONTEXT: JSON.stringify({ channel: 'C0WORK', threadTs: '1.1', mentionTs: '1.1' }),
 };
 
+const ownPost = (ts: string, by?: string) => ({
+  ts,
+  bot_id: BOT.bot_id,
+  text: 'report',
+  ...(by ? { metadata: { event_type: 'daily', event_payload: { date: '2026-12-31', cron_job: by } } } : {}),
+});
+/** What the bot posted: this job's report, another job's, and a card of the host's. */
+const THREADS: Record<string, object> = {
+  '10.0': ownPost('10.0', 'j1'),
+  '11.0': ownPost('11.0', 'j2'),
+  '12.0': ownPost('12.0'),
+};
+
 let slack: Record<string, Record<string, ReturnType<typeof vi.fn>>>;
 let post: ReturnType<typeof vi.fn>;
 let complete: ReturnType<typeof vi.fn>;
@@ -52,11 +65,7 @@ beforeEach(() => {
         ],
         response_metadata: { next_cursor: 'more' },
       })),
-      replies: vi.fn(async ({ ts }) => ({
-        messages: [
-          ts === '10.0' ? { ts, bot_id: BOT.bot_id, text: 'report' } : { ts, user: 'U0ANN', text: 'a person' },
-        ],
-      })),
+      replies: vi.fn(async ({ ts }) => ({ messages: [THREADS[ts] ?? { ts, user: 'U0ANN', text: 'a person' }] })),
     },
     chat: { getPermalink: vi.fn(async () => ({ permalink: 'https://slack.test/p1' })), postMessage: vi.fn() },
   };
@@ -66,7 +75,7 @@ beforeEach(() => {
 
 /** A server for one turn: a job's, unless `job` is false. It lives as long as the turn, over all its calls. */
 async function clientOf({ job = true, env = {} }: { job?: boolean; env?: Record<string, string> } = {}) {
-  const jobOutput = () => declared && { job: 'daily-report', owner: 'U0OWNER', channels: declared };
+  const jobOutput = () => declared && { id: 'j1', job: 'daily-report', owner: 'U0OWNER', channels: declared };
   const server = new SlackMcpServer({ ...ENV, ...env }, job ? { jobOutput } : {});
   // What appears once and is never sent again goes through `poster`.
   Object.assign(server, {
@@ -265,6 +274,20 @@ describe('get_channel_messages', () => {
     expect(r.messages).toHaveLength(1);
   });
 
+  it('asks for each name once a turn, and for so many at a time that Slack still answers', async () => {
+    const people = Array.from({ length: 60 }, (_, i) => ({ ts: `${100 - i}.0`, user: `U${i}`, text: 'x' }));
+    slack.conversations.history.mockResolvedValue({ messages: people });
+    const client = await clientOf();
+    const asked = () => slack.users.info.mock.calls.map(([{ user }]) => user).filter((user) => user !== 'U0OWNER');
+    const first = JSON.parse((await callOn(client, 'get_channel_messages', { channel: OPEN })).text);
+    expect(first.messages).toHaveLength(60);
+    expect(asked()).toHaveLength(40);
+    await callOn(client, 'get_channel_messages', { channel: OPEN });
+    expect(new Set(asked()).size).toBe(60);
+    expect(asked()).toHaveLength(60);
+    await client.close();
+  });
+
   it('keeps the messages when a name cannot be looked up, or does not come', async () => {
     const known = slack.users.info.getMockImplementation();
     for (const ann of [() => Promise.reject(new Error('no')), () => new Promise(() => {})]) {
@@ -285,7 +308,8 @@ describe('post_channel_message', () => {
       channel: OPEN,
       text: '<https://a.test|A>',
       blocks,
-      metadata,
+      // The job's own mark goes with what the model marks it with.
+      metadata: { event_type: 'daily', event_payload: { date: '2026-12-31', cron_job: 'j1' } },
       unfurl_links: false,
       unfurl_media: false,
     });
@@ -334,6 +358,16 @@ describe('post_channel_message', () => {
     expect(r.text).not.toContain('may have been posted');
   });
 
+  it('marks a post the model did not mark, too', async () => {
+    await call('post_channel_message', { channel: OPEN, text: 'x' });
+    expect(post.mock.calls[0][0].metadata).toEqual({ event_type: 'cron_output', event_payload: { cron_job: 'j1' } });
+  });
+
+  it('a yes that does not say where the message is, is no yes', async () => {
+    post.mockResolvedValueOnce({ ok: true });
+    expect((await call('post_channel_message', { channel: OPEN, text: 'x' })).text).toContain('may have been posted');
+  });
+
   it('is posted when only its link cannot be read, or does not come', async () => {
     for (const link of [() => Promise.reject(new Error('no')), () => new Promise(() => {})]) {
       slack.chat.getPermalink.mockImplementation(link);
@@ -362,15 +396,12 @@ describe('update_channel_message', () => {
     expect(slack.chat.update).toHaveBeenLastCalledWith({ channel: OPEN, ts: '10.0', text: 'done', blocks });
   });
 
-  it('leaves alone a person’s message, one of the bot’s that asks something, and the job’s own thread', async () => {
-    const card = { ts: '40.0', bot_id: BOT.bot_id, blocks: [{ type: 'section' }, { type: 'actions', elements: [] }] };
-    slack.conversations.replies.mockImplementation(async ({ ts }) => ({
-      messages: [ts === '40.0' ? card : { ts, user: 'U0ANN', text: 'a person' }],
-    }));
+  it('leaves alone what this job did not post: a person’s, another job’s, the host’s, the top of its own thread', async () => {
     declared = [OPEN, 'C0WORK'];
     for (const args of [
       { channel: OPEN, ts: '20.0' },
-      { channel: OPEN, ts: '40.0' },
+      { channel: OPEN, ts: '11.0' },
+      { channel: OPEN, ts: '12.0' },
       { channel: 'C0WORK', ts: '1.1' },
     ]) {
       expect((await call('update_channel_message', { ...args, text: 'x' })).isError).toBe(true);
