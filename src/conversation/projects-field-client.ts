@@ -63,7 +63,25 @@ function pfField(id, data, next) {
   if (_pfMenus && _pfMenus[id].length) out.triggers = _pfMenus[id];
   _pfNext[id] = next || '';
   if (next) out.placeholder = next;
+  // On a phone the picker goes before what is not needed there: its photo tool offers the camera as well, and how long
+  // the words may be is said when they come near it.
+  _pfTight[id] = pfTight(id);
+  if (_pfTight[id]) {
+    out.camera = false;
+    if (_pfTight[id] !== 'near') delete out.maxLength;
+  }
   return out;
+}
+var _pfTight = { ch: '', ts: '' };
+function pfTight(id) {
+  var box = pjEl(id + '-composer');
+  if (!box.clientWidth || box.clientWidth >= 480) return '';
+  return String(box.value || '').length > CH_LIMITS.maxPromptChars * 0.8 ? 'near' : 'far';
+}
+// The field was made with other room, or with fewer words.
+function pfRefit(id) {
+  pfFit(id);
+  if (pfTight(id) !== _pfTight[id]) pfRepaint(id);
 }
 // Only when it changed: setting it again would close a menu that is open. The menus are long, and change as a whole.
 function pfSet(box, data) {
@@ -95,21 +113,14 @@ function pfRows() {
   var models = (_pjCtx && _pjCtx.models) || [];
   return models.map(function (m) { return { id: m.nickname, label: m.label || m.nickname, short: m.nickname, price: null, effortLevels: pjLevels(_pjCtx, m.nickname) }; });
 }
-// The picker's words have no room beside the tools of a narrow field, and on a phone the picker itself has none: there it
-// stands under the field.
+// The picker's words have no room beside the tools of a narrow field: then it says the effort alone.
 function pfFit(id) {
-  var box = pjEl(id + '-composer');
+  var wide = pjEl(id + '-composer').clientWidth;
   var picker = pjEl(id + '-picker');
-  var row = picker.parentNode;
-  var wide = box.clientWidth;
   // Not shown now. An open menu holds on to where it is.
   if (!wide || picker.hasAttribute('open')) return;
-  var under = wide < 480;
-  if (under !== (row.parentNode !== box)) {
-    if (under) { row.removeAttribute('slot'); box.after(row); }
-    else { row.setAttribute('slot', 'end'); box.appendChild(row); }
-  }
-  picker.toggleAttribute('compact', !under && wide < 700);
+  picker.toggleAttribute('compact', wide < 700);
+  picker.parentNode.toggleAttribute('data-narrow', wide < 480);
 }
 // value: { model, effort }, by nickname; shut: why it cannot be changed here.
 function pfPicker(id, value, heading, shut) {
@@ -158,7 +169,7 @@ function pfTakeMark(file, text) {
 
 function pfInitField(id, save) {
   var box = pjEl(id + '-composer');
-  if (typeof ResizeObserver === 'function') new ResizeObserver(function () { pfFit(id); }).observe(box);
+  if (typeof ResizeObserver === 'function') new ResizeObserver(function () { if (box.clientWidth) pfRefit(id); }).observe(box);
   box.addEventListener('ui-tool', function (e) {
     var t = e.detail;
     if (!t || t.id !== 'dictate') return;
@@ -166,7 +177,7 @@ function pfInitField(id, save) {
     else if (ntDictating(id)) ntDictateStop(false);
   });
   // Whoever types or sends is done with speaking.
-  box.addEventListener('ui-input', function () { ntDictateStopIn(id); pfNextBtn(id); });
+  box.addEventListener('ui-input', function () { ntDictateStopIn(id); pfNextBtn(id); pfRefit(id); });
   box.addEventListener('ui-submit', function () { ntDictateStopIn(id); });
   box.addEventListener('keydown', function (e) {
     if (e.key !== 'Tab' || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;

@@ -2932,6 +2932,33 @@ describe('what stands beside the chat', () => {
     }
   });
 
+  it('where there is little room the empty field has one line, and the tabs say that there are more of them', async () => {
+    await open();
+    expect(($('#ch-composer').data as unknown as { minRows: number }).minRows).toBe(2);
+    const row = $('#pp-tabs');
+    let left = 0;
+    const wide: [string, () => number][] = [
+      ['scrollWidth', () => 500],
+      ['clientWidth', () => 380],
+      ['scrollLeft', () => left],
+    ];
+    for (const [name, get] of wide) Object.defineProperty(row, name, { configurable: true, get });
+    $('#pp-tab-tasks').click();
+    expect(row.getAttribute('data-more')).toBe('');
+    left = 120;
+    row.dispatchEvent(new dom.Event('scroll'));
+    expect(row.getAttribute('data-more')).toBeNull();
+    const small = vi.spyOn(dom.window as unknown as { matchMedia: () => object }, 'matchMedia');
+    small.mockReturnValue({ matches: false, addEventListener: () => {} });
+    try {
+      await open();
+      expect(($('#ch-composer').data as unknown as { minRows: number }).minRows).toBe(1);
+      await flush();
+    } finally {
+      small.mockRestore();
+    }
+  });
+
   it('the instructions and the memory are no tab for someone who may not read them', async () => {
     await open(guestView(), memoryOf(), { hash: '#context' });
     expect(at()).toBe('tasks');

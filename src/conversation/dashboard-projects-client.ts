@@ -31,8 +31,11 @@ export const PROJECT_STRIP_CSS = String.raw`
 .ps-now[data-tone="done"] i { background: var(--st-done); }
 .ps-now[data-tone="fail"] i { background: var(--st-fail); }
 .ps-now span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ps-now em { flex: none; font-style: normal; font-size: 11.5px; color: var(--ib-muted); }
+.ps-now em { flex: none; font-style: normal; font-size: 12px; color: var(--ib-muted); }
+@media (pointer: coarse) { .ps-head a { padding: 11px 8px; } .ps-top strong { font-size: 15px; } .ps-counts, .ps-now { font-size: 13px; } }
 @media (hover: hover) and (pointer: fine) { .ps-card:hover { border-color: var(--ib-muted); } .ps-head a:hover { background: var(--ib-pill); color: var(--ib-text); } }
+/* Where the capacity tiles stand one under the other (dashboard.ts .cap-tiles) they would push the projects off the screen. */
+@media (max-width: 839px) { .main:has(> .ps:not([hidden])) { display: flex; flex-direction: column; } .main > .ps { order: -1; } }
 @media (max-width: 640px) { .ps-cards { display: flex; overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 4px; } .ps-cards > li { flex: 0 0 82%; scroll-snap-align: start; } }
 `;
 
