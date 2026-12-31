@@ -52,7 +52,7 @@ import { ExecutionContextMissingError } from './agent-runtime/execution-context'
 import { pumpFrames } from './agent-runtime/frame-pump';
 import { ANSWER_SAID_FIELD, HELD_ANSWER_SUBTYPE } from './agent-runtime/held-answer';
 import { assertNodeTurnTenantEnv, NodeTurnUnavailableError } from './agent-runtime/node-placement';
-import { permissionAdviceBoard, resolvePermissionAdvice } from './agent-runtime/policy/permission-advice';
+import { permissionAdviceBoard, settlePermissionPrompt } from './agent-runtime/policy/permission-advice';
 import type { SafetyClassifier } from './agent-runtime/policy/safety-classifier';
 import { buildSafetyClassifier } from './agent-runtime/policy/safety-classifier-factory';
 import { HOST_LAG_WARN_MS, ResultTransit } from './agent-runtime/result-transit';
@@ -870,13 +870,15 @@ export class ClaudeHandler implements TurnSteeringPort {
     this.sessionRegistry = new SessionRegistry();
     this.promptBuilder = new PromptBuilder();
     this.mcpConfigBuilder = new McpConfigBuilder(mcpManager);
-    // SSOT 2026-11-02 T2 — every permission prompt shows the guardian's advice: the
-    // escalation's (left on the board by the policy hook), else a fresh one.
-    this.mcpConfigBuilder.setPermissionAdvisor((req) =>
-      resolvePermissionAdvice({
+    // A prompt the CLI raises for a call the policy let pass is answered by the turn's mode (Z 2026-12-31); one the
+    // person sees shows the guardian's advice (SSOT 2026-11-02 T2): the escalation's, else a fresh one.
+    this.mcpConfigBuilder.setPermissionSettler(async (req) => {
+      const settled = await settlePermissionPrompt({
         board: permissionAdviceBoard,
         scope: req.scope,
+        mode: req.mode,
         toolName: req.toolName,
+        ...(req.toolUseId ? { toolUseId: req.toolUseId } : {}),
         input: req.input,
         user: req.user,
         cwd: req.cwd,
@@ -886,8 +888,17 @@ export class ClaudeHandler implements TurnSteeringPort {
         ...(req.signal ? { signal: req.signal } : {}),
         onSafeguardFlag: (flag) =>
           this.reportSafeguardFlag(req.scope, flag, { source: 'guardian', stopRunningTurn: true }),
-      }),
-    );
+      });
+      if (settled.decision === 'allow') {
+        this.logger.info('Permission prompt answered without the person', {
+          tool: req.toolName,
+          user: req.user,
+          sessionKey: req.scope,
+          reason: settled.reason,
+        });
+      }
+      return settled;
+    });
   }
 
   /**

@@ -17,6 +17,7 @@ import type { ConversationSession } from '../../types';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../claude-code/build-stream-options';
 import type { NodeTurnRequest, NodeTurnsPort } from '../node-placement';
 import { localPathFacts, type PathFactsHost } from '../policy/path-facts';
+import { permissionAdviceBoard } from '../policy/permission-advice';
 
 const USER = 'U0NODEMCP01';
 const WORK_DIR = `/tmp/${USER}/session_node_mcp_test`;
@@ -99,13 +100,16 @@ function fakePort(servers: Record<string, unknown>, ownerTurn = true) {
   return { port, clearances, requests };
 }
 
-type Hook = (input: unknown) => Promise<{ continue?: boolean; hookSpecificOutput?: { permissionDecision?: string } }>;
+type Hook = (
+  input: unknown,
+  toolUseId?: string,
+) => Promise<{ continue?: boolean; hookSpecificOutput?: { permissionDecision?: string } }>;
 
 function hookOf(options: { hooks?: { PreToolUse?: unknown } }) {
   const entries = (options.hooks?.PreToolUse ?? []) as Array<{ hooks: Hook[] }>;
   const hook = entries[0].hooks[0];
-  return (tool_name: string, tool_input: Record<string, unknown>) =>
-    hook({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: PLACEMENT.workDir });
+  return (tool_name: string, tool_input: Record<string, unknown>, toolUseId?: string) =>
+    hook({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: PLACEMENT.workDir }, toolUseId);
 }
 
 async function placed(
@@ -233,6 +237,15 @@ describe('buildStreamOptions — a node card’s hook records its clearances (R4
         command: 'rm -rf /',
       });
     }
+  });
+
+  // Z 2026-12-31 — the id on a prompt from a node is the node's word: a record under it would let a prompt for another
+  // call be answered without the person.
+  it('an allowed call leaves no record for the permission prompt', async () => {
+    const { options } = await placed('bypass', {});
+    const out = await hookOf(options)('Bash', { command: 'ls' }, 'toolu_node');
+    expect(out.hookSpecificOutput?.permissionDecision).toBe('allow');
+    expect(permissionAdviceBoard.takePass('work:C123:1.1', 'toolu_node', 'Bash', { command: 'ls' })).toBeUndefined();
   });
 
   it('a deny records nothing', async () => {

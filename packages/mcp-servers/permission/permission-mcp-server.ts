@@ -16,6 +16,8 @@ import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
 interface PermissionRequest {
   tool_name: string;
   input: any;
+  /** The call's id, sent by the CLI. */
+  tool_use_id?: string;
   channel?: string;
   thread_ts?: string;
   user?: string;
@@ -27,29 +29,32 @@ export interface PermissionSlackContext {
   user: string;
 }
 
-/** What the advisor is asked about: the call the prompt is for. */
-export interface PermissionAdviceRequest {
+/** The call a prompt is for. */
+export interface PermissionPromptRequest {
   toolName: string;
   input: unknown;
+  toolUseId?: string;
   /** Overridable dangerous-rule ids the call matched (Bash only). */
   ruleIds: string[];
-  /** The turn's abort: stops the advisor (and its guardian call) when the turn stops. */
+  /** The turn's abort: stops the settler (and its guardian call) when the turn stops. */
   signal?: AbortSignal;
 }
 
 /**
- * SSOT 2026-11-02 T2 — the AI's advice for a prompt (what the call does, why it
- * is risky, approve or deny); null when it has none. Injected by the host,
- * which owns the guardian. Never trusted to settle anything: it only colours
- * the card, and a `deny` makes the answer path ask twice.
+ * What becomes of a prompt, decided by the host's policy (`settlePermissionPrompt`, src/agent-runtime/policy) — this
+ * server only carries it out: `allow` runs the call with no card (bypass mode, a call the AI judged safe in auto mode);
+ * `ask` puts it to the person with the AI's advice (SSOT 2026-11-02 T2: it colours the card, and a `deny` makes the
+ * answer path ask twice), or with none.
  */
-export type PermissionAdviceResolver = (req: PermissionAdviceRequest) => Promise<PermissionAdvice | null | undefined>;
+export type PermissionPromptSettler = (
+  req: PermissionPromptRequest,
+) => Promise<{ decision: 'allow' } | { decision: 'ask'; advice?: PermissionAdvice | null }>;
 
 export interface PermissionMCPServerOptions {
   slackToken?: string;
   slackContext: PermissionSlackContext;
-  /** No resolver → every prompt says the AI gave no advice. */
-  resolveAdvice?: PermissionAdviceResolver;
+  /** No settler → every prompt goes to the person, saying the AI gave no advice. */
+  settle?: PermissionPromptSettler;
 }
 
 export interface PermissionRequestContext {
@@ -60,7 +65,7 @@ class PermissionMCPServer extends BaseMcpServer {
   private slack: WebClient;
   private messenger: SlackPermissionMessenger;
   private slackContext: PermissionSlackContext;
-  private resolveAdvice?: PermissionAdviceResolver;
+  private settle?: PermissionPromptSettler;
   /** A prompt that failed is the bot's own failure (its Slack call, its store): said in full. */
   private readonly log = new StderrLogger('permission-prompt');
 
@@ -69,7 +74,7 @@ class PermissionMCPServer extends BaseMcpServer {
     this.slack = new WebClient(options.slackToken, SLACK_CLIENT_OPTIONS);
     this.messenger = new SlackPermissionMessenger(this.slack);
     this.slackContext = options.slackContext;
-    this.resolveAdvice = options.resolveAdvice;
+    this.settle = options.settle;
   }
 
   defineTools(): ToolDefinition[] {
@@ -88,6 +93,7 @@ class PermissionMCPServer extends BaseMcpServer {
               type: 'object',
               description: 'Input parameters for the tool',
             },
+            tool_use_id: { type: 'string', description: 'Id of the tool call' },
             channel: { type: 'string', description: 'Slack channel ID' },
             thread_ts: {
               type: 'string',
@@ -140,16 +146,22 @@ class PermissionMCPServer extends BaseMcpServer {
     // @soma/process-shared/permission/dangerous-rules.ts for the lockdown isolation invariant.
     const overridableRules = overridableRulesByIds(ruleIds);
 
-    // SSOT 2026-11-02 T2 — the AI's advice, asked before the prompt exists, so
-    // the record (the dashboard's copy) and the card carry the same advice.
-    const advice = await this.adviceFor({
+    // Settled before the prompt exists: a call that runs without the person leaves no record and no card, and the
+    // record (the dashboard's copy) and the card of one that does not carry the same advice (SSOT 2026-11-02 T2).
+    const settled = await this.settled({
       toolName: tool_name,
       input,
       ruleIds,
+      ...(params.tool_use_id ? { toolUseId: params.tool_use_id } : {}),
       ...(context.signal ? { signal: context.signal } : {}),
     });
     // The turn may have stopped while the guardian thought: raise no prompt nobody waits for.
     if (context.signal?.aborted) throw new Error('Permission request aborted before it was raised');
+    if (settled.decision === 'allow') {
+      const response: PermissionResponse = { behavior: 'allow', message: 'Allowed by the permission policy' };
+      return { content: [{ type: 'text', text: JSON.stringify(response) }] };
+    }
+    const advice = settled.advice ?? null;
     const blocks = this.messenger.buildRequestBlocks(tool_name, input, approvalId, user, overridableRules, advice);
     let permissionMessage: { ts?: string; channel?: string } | undefined;
 
@@ -207,14 +219,14 @@ class PermissionMCPServer extends BaseMcpServer {
     }
   }
 
-  /** The advice for this prompt, or null — a failing advisor never holds the prompt back. */
-  private async adviceFor(req: PermissionAdviceRequest): Promise<PermissionAdvice | null> {
-    if (!this.resolveAdvice) return null;
+  /** What the policy says of this prompt — a settler that fails neither answers for the person nor holds it back. */
+  private async settled(req: PermissionPromptRequest): ReturnType<PermissionPromptSettler> {
+    if (!this.settle) return { decision: 'ask' };
     try {
-      return (await this.resolveAdvice(req)) ?? null;
+      return await this.settle(req);
     } catch (error) {
-      this.log.warn('Permission advice failed; the prompt goes out without it', error);
-      return null;
+      this.log.warn('Settling the permission prompt failed; the person is asked, without advice', error);
+      return { decision: 'ask' };
     }
   }
 
