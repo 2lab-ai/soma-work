@@ -157,6 +157,7 @@ export class SlackMcpServer extends BaseMcpServer {
   /** #1584 — what the cron job whose work this turn does may do now; undefined on any other turn. */
   private readonly jobOutput: SlackMcpHost['jobOutput'];
   private readonly names = new Map<string, string>();
+  private readonly filesThere = new Set<string>();
 
   constructor(env: McpServerEnv, host: SlackMcpHost = {}) {
     super('slack-mcp', env, '4.0.0');
@@ -563,7 +564,7 @@ export class SlackMcpServer extends BaseMcpServer {
   /** The job's channels; a turn that does no job's work has none, whatever it calls. */
   private outputChannels(tool: string): OutputChannels {
     if (!this.jobOutput) throw new Error(`${tool}: only a cron job's turn posts outside its own thread`);
-    return new OutputChannels(this.slack, this.poster, this.jobOutput, this.names);
+    return new OutputChannels(this.slack, this.poster, this.jobOutput, this.names, this.filesThere);
   }
 
   private async handlePostChannelMessage(args: PostChannelArgs): Promise<ToolResult> {
@@ -585,17 +586,22 @@ export class SlackMcpServer extends BaseMcpServer {
   private async withFileText({ text_file, ...args }: PostChannelArgs): Promise<PostChannelArgs> {
     if (args.text !== undefined) throw new Error('Give either text or text_file');
     const roots = uploadRoots(this.env);
-    const { resolvedPath, size, cleanup } = await validateFilePath(String(text_file), roots.own, roots.extra);
+    const { resolvedPath, cleanup } = await validateFilePath(String(text_file), roots.own, roots.extra);
+    const file = await fs.open(resolvedPath);
     try {
-      // UTF-8 takes three bytes at most for one of the characters Slack counts (four for a pair).
-      const text = size > MAX_TEXT * 3 ? undefined : await fs.readFile(resolvedPath, 'utf8');
-      if (text === undefined || text.length > MAX_TEXT) {
+      // UTF-8 takes three bytes at most for one of the characters Slack counts (four for a pair): one byte more than
+      // that is read, never the whole of a file that is too long.
+      const parts: Buffer[] = [];
+      for await (const part of file.createReadStream({ end: MAX_TEXT * 3, autoClose: false })) parts.push(part);
+      const text = Buffer.concat(parts).toString('utf8');
+      if (text.length > MAX_TEXT) {
         throw new Error(
           `text_file is too long for one message (${MAX_TEXT} characters): post its first part, then the others under it (thread_ts), or the whole file with send_file.`,
         );
       }
       return { ...args, text };
     } finally {
+      await file.close();
       await cleanup?.();
     }
   }
@@ -857,7 +863,11 @@ export class SlackMcpServer extends BaseMcpServer {
       if (initialComment) uploadArgs.initial_comment = initialComment;
       const bytes = this.slack.files;
       const files = {
-        getUploadURLExternal: bytes.getUploadURLExternal.bind(bytes),
+        getUploadURLExternal: async (args: Parameters<typeof bytes.getUploadURLExternal>[0]) => {
+          const place = await bytes.getUploadURLExternal(args);
+          if (place.file_id) this.filesThere.add(place.file_id);
+          return place;
+        },
         completeUploadExternal: this.poster.files.completeUploadExternal.bind(this.poster.files),
       };
       const uploadedFile = await uploadFile({ files }, file, uploadArgs, callSignal.getStore(), shareThere);

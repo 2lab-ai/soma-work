@@ -120,6 +120,13 @@ describe('the file bridge (V4b.4)', () => {
     const sent = await b.prepare('slack-mcp', 'send_media', { file_path: `${WORK}/x.png`, title: 't' });
     expect(sent.title).toBe('t');
     expect(String(sent.file_path).startsWith(fs.realpathSync(staging))).toBe(true);
+    // A message whose text is a file: the node's file too, never this host's at the same path.
+    const post = await b.prepare('slack-mcp', 'post_channel_message', { channel: 'C1', text_file: `${WORK}/x.png` });
+    expect(String(post.text_file).startsWith(fs.realpathSync(staging))).toBe(true);
+    expect(await b.prepare('slack-mcp', 'post_channel_message', { text: 'x' })).toEqual({ text: 'x' });
+    await expect(b.prepare('slack-mcp', 'post_channel_message', { text_file: '/etc/hosts' })).rejects.toBeInstanceOf(
+      FileBridgeRefusedError,
+    );
     const other = { file_path: `${WORK}/x.png` };
     expect(await b.prepare('slack-mcp', 'send_thread_message', other)).toBe(other);
     expect(await b.prepare('model-command', 'send_file', other)).toBe(other);

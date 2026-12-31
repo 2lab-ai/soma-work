@@ -1,6 +1,6 @@
 /**
  * The file bridge of a node turn (#1532, .prd/42 §3 `rpc` · §4, R9): a tool that sends a file to Slack (slack-mcp
- * `send_file` · `send_media`) names a path on the node — the session's folder there — while the server runs in the bot,
+ * `send_file` · `send_media`, and `post_channel_message` for a text) names a path on the node — the session's folder there — while the server runs in the bot,
  * on the main side. Before the call runs (`sdk-mcp-gate.ts`), the bridge brings that file over the turn's data connection (`rpc`
  * `file-read`, one piece at a time) into the turn's staging folder here, and the call gets that copy's path instead.
  *
@@ -19,7 +19,7 @@ export const MAX_BRIDGED_FILE_BYTES = 1_073_741_824;
 
 /** The tools that take a file from the node, and the argument that names it. */
 export const BRIDGED_FILE_TOOLS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  'slack-mcp': { send_file: 'file_path', send_media: 'file_path' },
+  'slack-mcp': { send_file: 'file_path', send_media: 'file_path', post_channel_message: 'text_file' },
 };
 
 export class FileBridgeRefusedError extends Error {

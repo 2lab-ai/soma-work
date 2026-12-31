@@ -4,6 +4,7 @@ import {
   type CronJobPatch,
   CronStorage,
   isOutputId,
+  isPersonId,
   isRunAllowed,
   isValidCronExpression,
   isValidCronName,
@@ -413,8 +414,8 @@ export class CronCommandHandler implements CommandHandler {
     // A person at the end is one who gets the output, not the job's owner as in the other commands: it is one's own job.
     const [name, ...rest] = args;
     const clear = rest.length === 1 && ['none', '없음'].includes(rest[0].toLowerCase());
-    const channels = clear ? [] : [...new Set(rest.map((token) => parseUserRef(token) ?? channelIdOf(token)))];
-    if (!name || (!clear && (channels.length === 0 || !channels.every(isOutputId)))) {
+    const channels = clear ? [] : [...new Set(rest.map(outputIdOf))];
+    if (!name || !channels.every(isOutputId) || (!clear && channels.length === 0)) {
       await ctx.say({
         text: '사용법: `cron output <name> <#채널 | @사람> …` (또는 ID, 사람은 봇의 DM) · 비우기: `cron output <name> none`',
         thread_ts: ctx.threadTs,
@@ -678,6 +679,13 @@ function channelIdOf(token: string): string {
   return token.match(/^<#([CDG][A-Z0-9_]+)(\|[^>]*)?>$/)?.[1] ?? token;
 }
 
+/** Where `cron output` may send: a channel, or a person by mention or by an id as long as Slack's (no word in capitals). */
+function outputIdOf(token: string): string | undefined {
+  const person = token.match(/^<@([UW][A-Z0-9_]+)(\|[^>]*)?>$/)?.[1] ?? token.match(/^[UW][A-Z0-9]{8,}$/)?.[0];
+  const id = person ?? channelIdOf(token);
+  return isOutputId(id) && (person || !isPersonId(id)) ? id : undefined;
+}
+
 /** Parse `<@U123>` / `<@U123|name>` / bare `U123...` as a user id. */
 function parseUserRef(token: string | undefined): string | undefined {
   if (!token) return undefined;
@@ -707,6 +715,6 @@ function usageText(): string {
     '• `cron allow <name> <@user>` / `cron revoke <name> <@user>` — 다른 유저의 즉시 실행 허용/회수',
     '• `cron delete <name>` — 삭제',
     '_다른 유저의 잡에 `cron run` 을 치면 오너에게 DM으로 승인 요청이 갑니다. 승인되면 오너 권한으로 실행되고, "항상 허용" 시 다음부터는 바로 실행됩니다._',
-    '_admin은 명령 끝에 `<@owner>` 를 붙여 다른 유저 잡을 수정합니다._',
+    '_admin은 명령 끝에 `<@owner>` 를 붙여 다른 유저 잡을 수정합니다 (`cron output` 은 자기 잡만 — 거기서 사람은 받는 사람입니다)._',
   ].join('\n');
 }

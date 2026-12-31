@@ -6,12 +6,14 @@
  * A declared person (`cron output <name> <@person>`) is their DM with the bot. That DM is theirs, not the job owner's:
  * the job posts there, and reads, answers and changes only what it posted there itself.
  */
-import { ErrorCode, type WebClient } from '@slack/web-api';
+import { type ConversationsHistoryResponse, ErrorCode, type WebClient } from '@slack/web-api';
 import type { JobOutput } from '../types.js';
 import { formatSingleMessage } from './message-formatter.js';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
+/** How far back a job looks for its own messages in a DM. */
+const DM_PAGES = 10;
 /** So many names are asked for at a time: more, and Slack's rate limit holds up every call of the turn. */
 const NAMES_AT_ONCE = 40;
 /** What a job's posts carry in their metadata: a job changes only what it posted itself. */
@@ -52,6 +54,17 @@ export interface UpdateChannelArgs {
   text?: unknown;
   blocks?: unknown;
 }
+
+interface ChannelRange {
+  channel: string;
+  limit?: number;
+  oldest?: string;
+  latest?: string;
+  cursor?: string;
+  include_all_metadata?: boolean;
+}
+type SlackPage = Pick<ConversationsHistoryResponse, 'messages' | 'has_more' | 'response_metadata'>;
+type SlackMessage = NonNullable<SlackPage['messages']>[number];
 
 /** A person among the output channels. */
 const isPerson = (id: string): boolean => /^[UW]/.test(id);
@@ -130,6 +143,8 @@ export class OutputChannels {
     private readonly job: () => JobOutput | undefined,
     /** People's names, kept as long as the turn. */
     private readonly names = new Map<string, string>(),
+    /** The files this turn sent to an output channel: a file's message carries no metadata, so no mark. */
+    private readonly files: ReadonlySet<string> = new Set(),
   ) {}
 
   /**
@@ -212,19 +227,23 @@ export class OutputChannels {
    * DM it is this job's own: the bot's other messages there are that person's cards.
    */
   async ownThread(channel: string, threadTs: string): Promise<string> {
-    const message = await this.ownMessage(channel, threadTs);
-    if (isDm(channel) && !this.isMine(message)) throw notThisJobs(threadTs);
+    const message = await this.botsMessage(channel, threadTs);
+    if (isDm(channel)) {
+      // One answer for all the rest of that DM: whose a message there is, is not told either.
+      if (!this.isMine(message)) throw notThisJobs(threadTs);
+    } else if (!message) throw new Error(`${threadTs} is not a message this bot posted in ${channel}.`);
     return threadTs;
   }
 
-  /** This job posted it: its posts carry its id. */
-  private isMine({ metadata }: { metadata?: { event_payload?: object } }): boolean {
-    const by = (metadata?.event_payload as Record<string, unknown> | undefined)?.[MARK];
-    return by !== undefined && by === this.job()?.id;
+  /** This job posted it: its posts carry its id, and its files are known for as long as the turn. */
+  private isMine(message: SlackMessage | undefined): boolean {
+    const by = (message?.metadata?.event_payload as Record<string, unknown> | undefined)?.[MARK];
+    if (by !== undefined && by === this.job()?.id) return true;
+    return message?.files?.some(({ id }) => id !== undefined && this.files.has(id)) ?? false;
   }
 
-  /** The message `ts` in `channel`, which this bot posted; throws for anyone else's. */
-  private async ownMessage(channel: string, ts: string): Promise<{ metadata?: { event_payload?: object } }> {
+  /** The message `ts` in `channel` when this bot posted it. */
+  private async botsMessage(channel: string, ts: string): Promise<SlackMessage | undefined> {
     const [{ user_id, bot_id }, { messages }] = await Promise.all([
       this.slack.auth.test(),
       // A reply comes with the message its thread is under.
@@ -240,8 +259,7 @@ export class OutputChannels {
     ]);
     const message = messages?.find((m) => m.ts === ts);
     const own = message && ((!!bot_id && message.bot_id === bot_id) || (!!user_id && message.user === user_id));
-    if (!own) throw new Error(`${ts} is not a message this bot posted in ${channel}.`);
-    return message;
+    return own ? message : undefined;
   }
 
   /**
@@ -258,22 +276,50 @@ export class OutputChannels {
     }
   }
 
+  /**
+   * What this job posted in a DM, in Slack's order. The rest is that person's: the pages are turned here, so that no
+   * cursor (it holds a message's time), no count and no empty page tells of it.
+   */
+  private async ownInDm(range: ChannelRange, limit: number, threadTs?: string): Promise<SlackPage> {
+    const own: SlackMessage[] = [];
+    let from: ChannelRange | undefined = { ...range, limit: MAX_LIMIT, include_all_metadata: true, cursor: undefined };
+    for (let turned = 0; from && turned < DM_PAGES && own.length <= limit; turned++) {
+      const page: SlackPage = await this.page(from, threadTs);
+      const messages = page.messages ?? [];
+      own.push(...messages.filter((m) => this.isMine(m)));
+      const cursor = page.response_metadata?.next_cursor || undefined;
+      const last = messages.at(-1)?.ts;
+      if (cursor) from = { ...from, cursor };
+      else if (page.has_more && last) {
+        from = { ...from, cursor: undefined, ...(threadTs ? { oldest: last } : { latest: last }) };
+      } else from = undefined;
+    }
+    const shown = own.slice(0, limit).map(({ reply_count: _theirsToo, ...message }) => message);
+    // Not looked through to its end counts as more: a job must not take that for "not posted yet".
+    return { messages: shown, has_more: own.length > limit || from !== undefined };
+  }
+
+  private page(range: ChannelRange, threadTs?: string): Promise<SlackPage> {
+    return threadTs
+      ? this.slack.conversations.replies({ ...range, ts: threadTs })
+      : this.slack.conversations.history(range);
+  }
+
   /** One page of a declared channel, or of a thread in it, oldest first; of a DM, what this job posted there. */
   async read(args: ReadChannelArgs) {
     const channel = await this.open(args.channel);
-    const dm = isDm(channel);
-    const range = {
+    const range: ChannelRange & { limit: number } = {
       channel,
       limit: Math.min(Math.max(Math.trunc(Number(args.limit) || DEFAULT_LIMIT), 1), MAX_LIMIT),
       ...(args.oldest ? { oldest: String(args.oldest) } : {}),
       ...(args.latest ? { latest: String(args.latest) } : {}),
       ...(args.cursor ? { cursor: args.cursor } : {}),
-      ...(args.include_metadata || dm ? { include_all_metadata: true } : {}),
+      ...(args.include_metadata ? { include_all_metadata: true } : {}),
     };
-    const page = args.thread_ts
-      ? await this.slack.conversations.replies({ ...range, ts: args.thread_ts })
-      : await this.slack.conversations.history(range);
-    const messages: any[] = (page.messages ?? []).filter((m) => !dm || this.isMine(m));
+    const page = await (isDm(channel)
+      ? this.ownInDm(range, range.limit, args.thread_ts)
+      : this.page(range, args.thread_ts));
+    const messages: any[] = [...(page.messages ?? [])];
     // Slack gives a channel newest first and a thread oldest first.
     if (!args.thread_ts) messages.reverse();
     const names = await this.namesOf(messages);
@@ -367,7 +413,7 @@ export class OutputChannels {
     if (typeof args.ts !== 'string' || !args.ts) throw new Error('ts is required: the message this bot posted there');
     const blocks = shownOnly(args.blocks);
     const { ts } = args;
-    if (!this.isMine(await this.ownMessage(await this.open(args.channel), ts))) throw notThisJobs(ts);
+    if (!this.isMine(await this.botsMessage(await this.open(args.channel), ts))) throw notThisJobs(ts);
     const channel = await this.open(args.channel);
     await this.slack.chat.update({
       channel,

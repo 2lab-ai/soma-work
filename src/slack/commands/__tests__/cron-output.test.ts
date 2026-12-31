@@ -76,8 +76,8 @@ describe('cron output', () => {
     expect(job().outputChannels).toEqual(['C0AAA', 'U0ANN', 'W0EVE']);
     expect(said).toContain('<@U0ANN>');
     expect(said).toContain('DM');
-    await type('cron output report U0ANN');
-    expect(job().outputChannels).toEqual(['U0ANN']);
+    await type('cron output report U0ANN12345');
+    expect(job().outputChannels).toEqual(['U0ANN12345']);
     await type('cron output report <@U_ALICE>');
     expect(job().outputChannels).toEqual(['U_ALICE']);
     const card = JSON.stringify(buildCronCard({ jobs: storage.getAll(), isAdmin: false }).blocks);
@@ -89,6 +89,8 @@ describe('cron output', () => {
     'cron output report',
     'cron output report D0DDD',
     'cron output report C0AAA team',
+    'cron output report WEEKLY',
+    'cron output report C0AAA UPDATES',
     'cron output',
   ])('changes nothing on %s', async (text) => {
     expect(await type(text)).toContain('cron output <name>');

@@ -401,6 +401,15 @@ describe('post_channel_message', () => {
     expect(r.text).toContain('thread_ts 10.0');
   });
 
+  it('marks it as this job’s, whatever job the model names in its metadata', async () => {
+    const metadata = { event_type: 'daily', event_payload: { date: 'd', cron_job: 'j2' } };
+    await call('post_channel_message', { channel: OPEN, text: 'x', metadata });
+    expect(post.mock.calls[0][0].metadata).toEqual({
+      event_type: 'daily',
+      event_payload: { date: 'd', cron_job: 'j1' },
+    });
+  });
+
   it('marks a post the model did not mark, too', async () => {
     await call('post_channel_message', { channel: OPEN, text: 'x' });
     expect(post.mock.calls[0][0].metadata).toEqual({ event_type: 'cron_output', event_payload: { cron_job: 'j1' } });
@@ -512,6 +521,28 @@ describe('a file for a declared channel', () => {
     expect(JSON.parse(text)).toMatchObject({ uploaded: true, channel: PERSON, elsewhere: true });
     expect((await send('send_file', { channel: PERSON, thread_ts: '12.0' })).isError).toBe(true);
     expect(complete).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows in the DM’s thread when Slack’s answer to it was lost, so that nobody sends it twice', async () => {
+    declared = [PERSON];
+    complete.mockRejectedValue(new Error('socket hang up'));
+    slack.files = {
+      getUploadURLExternal: vi.fn(async () => ({
+        upload_url: `http://127.0.0.1:${(taker.address() as AddressInfo).port}/`,
+        file_id: 'F1',
+      })),
+    };
+    const client = await clientOf({ env: { SOMA_UPLOAD_ROOTS: JSON.stringify([dir]) } });
+    const args = { channel: PERSON, thread_ts: '10.0' };
+    expect((await callOn(client, 'send_media', { ...args, file_path: FILE })).text).toContain('may have been posted');
+    // A file's message carries no metadata; another file of the bot's there is not this job's.
+    const withFile = (ts: string, id: string) => ({ ts, bot_id: BOT.bot_id, text: '', files: [{ id, name: id }] });
+    slack.conversations.replies.mockResolvedValue({
+      messages: [THREADS['10.0'], withFile('10.1', 'F1'), withFile('10.2', 'F9')],
+    });
+    const { text } = await callOn(client, 'get_channel_messages', args);
+    expect(JSON.parse(text).messages.map((m: { ts: string }) => m.ts)).toEqual(['10.0', '10.1']);
+    await client.close();
   });
 
   it('may be there when Slack’s answer to that is lost: nobody sends it again', async () => {
@@ -630,6 +661,37 @@ describe('a person the owner declared: their DM with the bot', () => {
     expect(slack.conversations.history).toHaveBeenCalledWith(
       expect.objectContaining({ channel: DM, include_all_metadata: true }),
     );
+  });
+
+  it('pages through the DM by itself: what others said there shows in no cursor, count or empty page', async () => {
+    const theirs = { ts: '40.0', user: PERSON, text: 'their secret' };
+    slack.conversations.history
+      .mockResolvedValueOnce({ messages: [theirs], has_more: true, response_metadata: { next_cursor: 'at-their-ts' } })
+      .mockResolvedValueOnce({ messages: [{ ...THREADS['10.0'], reply_count: 3 }] });
+    const { text } = await call('get_channel_messages', { channel: PERSON, limit: 1 });
+    expect(JSON.parse(text)).toMatchObject({ returned: 1, messages: [{ ts: '10.0' }] });
+    for (const said of ['at-their-ts', 'has_more', 'reply_count', DM]) expect(text).not.toContain(said);
+    expect(slack.conversations.history).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'at-their-ts' }));
+  });
+
+  it('says there is more only of the job’s own, the newest of a DM first in line', async () => {
+    const own = ['13.0', '12.5', '10.0'].map((ts) => ownPost(ts, 'j1'));
+    slack.conversations.history.mockResolvedValue({ messages: own });
+    const { text } = await call('get_channel_messages', { channel: PERSON, limit: 2 });
+    const read = JSON.parse(text);
+    expect(read.messages.map((m: { ts: string }) => m.ts)).toEqual(['12.5', '13.0']);
+    expect(read.has_more).toBe(true);
+  });
+
+  it('says the same of every message there that is not the job’s, without the DM’s id', async () => {
+    const said = await Promise.all(
+      ['11.0', '12.0', '20.0'].map(async (ts) => {
+        const { text } = await call('post_channel_message', { channel: PERSON, text: 'x', thread_ts: ts });
+        return text.replaceAll(ts, 'TS');
+      }),
+    );
+    expect(new Set(said).size).toBe(1);
+    expect(said[0]).not.toContain(DM);
   });
 
   it('takes a reply under this job’s message only: the bot’s other messages there are that person’s cards', async () => {

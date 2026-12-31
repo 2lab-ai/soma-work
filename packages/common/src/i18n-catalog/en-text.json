@@ -274,7 +274,7 @@
   "_`memory page <id>` 로 열람 · `memory search <검색어>` · `memory help`_": "_View with `memory page <id>` · `memory search <query>` · `memory help`_",
   "_`memory pages` 목록 · `memory page <id>` 열람 · `memory search <q>` · `memory note <내용>` 추가 · `memory rmpage <id>` · `memory help`_": "_`memory pages` list · `memory page <id>` view · `memory search <q>` · `memory note <text>` add · `memory rmpage <id>` · `memory help`_",
   "_`plugins rollback {0}` 로 최신 백업으로 롤백 가능_": "_Roll back to the latest backup with `plugins rollback {0}`_",
-  "_admin은 명령 끝에 `<@owner>` 를 붙여 다른 유저 잡을 수정합니다._": "_Admins can edit another user's jobs by adding `<@owner>` at the end of the command._",
+  "_admin은 명령 끝에 `<@owner>` 를 붙여 다른 유저 잡을 수정합니다 (`cron output` 은 자기 잡만 — 거기서 사람은 받는 사람입니다)._": "_Admins can edit another user's jobs by adding `<@owner>` at the end of the command (`cron output`: one's own jobs only, where a person is who gets the DM)._",
   "_⚠️ 버튼 UI 생성에 실패하여 텍스트로 표시됩니다. 번호로 응답해주세요._": "_⚠️ Failed to create the button UI, so it is shown as text. Please reply with a number._",
   "_⚠️ 일부 데이터는 이전 가격 체계로 기록되었습니다._": "_⚠️ Some data was recorded under the previous pricing scheme._",
   "_기타_": "_Other_",
