@@ -87,7 +87,7 @@ describe('FormActionHandler — someone else’s typed answer waits for the owne
   });
 
   it('it goes with the question it is for, and not once another one is asked', async () => {
-    const { handler, messageHandler, session } = setup(false);
+    const { handler, messageHandler, session, slackApi } = setup(false);
     const { body, view } = submit('single');
     await handler.handleCustomInputSubmit(body, view);
     expect(messageHandler.mock.calls[0][0]).toMatchObject({ meantFor: { question: expect.stringMatching(/^t1:/) } });
@@ -95,6 +95,9 @@ describe('FormActionHandler — someone else’s typed answer waits for the owne
     session.actionPanel.choiceMessageTs = 'q2-ts';
     await handler.handleCustomInputSubmit(body, view);
     expect(messageHandler).toHaveBeenCalledTimes(1);
+    // The card keeps its buttons: an answer on its way in may come back.
+    expect(slackApi.updateMessage).not.toHaveBeenCalled();
+    expect(slackApi.postEphemeral).toHaveBeenLastCalledWith('C123', 'U_OTHER', expect.stringContaining('바뀌었습니다'));
   });
 
   it('a form’s typed answer from someone else is refused', async () => {

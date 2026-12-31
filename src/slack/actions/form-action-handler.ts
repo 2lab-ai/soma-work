@@ -2,6 +2,7 @@ import type { ClaudeHandler } from '../../claude-handler';
 import { getInstructionApprovals } from '../../instruction-approval';
 import { Logger } from '../../logger';
 import type { UserChoices } from '../../types';
+import { askedQuestionOf } from '../asked-question';
 import { mintEventTs } from '../event-ts';
 import type { SlackApiHelper } from '../slack-api-helper';
 import type { ThreadPanel } from '../thread-panel';
@@ -134,14 +135,18 @@ export class FormActionHandler {
       const approvals = getInstructionApprovals();
       if (approvals && session && userId && !approvals.allows({ sessionKey, session, senderId: userId })) {
         if (type === 'single' && channel) {
-          // Another question may be open by now: the words are for the one the card shows, or for none.
-          const shown = session.actionPanel?.choiceMessageTs;
-          const other = !turnId && !!shown && !!messageTs && shown !== messageTs;
-          if (
-            other ||
-            classifyClick(this.ctx.claudeHandler, { sessionKey, payloadTurnId: turnId, messageTs }) === 'stale'
-          ) {
-            if (messageTs) await markClickAsStale(this.ctx.slackApi, this.logger, channel, messageTs, sessionKey);
+          // The words are for the question the card shows: not for another one that is open by now, and not for one that
+          // cannot be told from the next. The card stays as it is: another answer may be on its way in, and come back.
+          const stale =
+            classifyClick(this.ctx.claudeHandler, { sessionKey, payloadTurnId: turnId, messageTs }) === 'stale';
+          if (stale || !askedQuestionOf(session)) {
+            await this.ctx.slackApi
+              .postEphemeral(
+                channel,
+                userId,
+                '⚠️ 이 질문은 이미 닫혔거나 바뀌었습니다. 답을 스레드에 메시지로 남겨 주세요.',
+              )
+              .catch(() => undefined);
             return;
           }
           await this.choiceHandler.holdChoiceForOwner({

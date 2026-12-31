@@ -2734,8 +2734,10 @@ export class SlackHandler {
     if (taken.giveBack) {
       const run = report?.outcome as { result?: string; reason?: string } | undefined;
       const read = this.readRuns.delete(`${sessionKey}:${started.run.turnEpoch}`);
-      // Broken off before the model had the answer, and no retry carries it on: nobody has it.
-      taken.unread = !read && run?.result === 'error' && !/auto-retry/.test(run.reason ?? '');
+      // Broken off or stopped before the model had the answer: nobody has it. A retry goes on with the task, not with
+      // these words; only a compaction brings them back.
+      const broke = run?.result === 'error' || run?.result === 'interrupted';
+      taken.unread = !read && broke && !isAutoCompactStop(report?.outcome);
     }
     // #1466 — the run ended: a dashboard send still starting never reached the model (an error, a stop).
     noteInstructionRunEnded(sessionKey, event.dashboardClientRef, started.run.turnEpoch);

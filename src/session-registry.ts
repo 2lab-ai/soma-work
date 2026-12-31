@@ -4446,6 +4446,7 @@ export class SessionRegistry {
         linkHistory: serialized.linkHistory,
         conversationId: serialized.conversationId,
         taskId: typeof serialized.taskId === 'string' ? serialized.taskId : undefined,
+        answeredSends: readAnsweredSends(serialized.answeredSends),
         mergeStats: serialized.mergeStats,
         codeChanges: sanitizeCodeChangesSummary(serialized.codeChanges),
         issueTree: sanitizeIssueTree(serialized.issueTree),

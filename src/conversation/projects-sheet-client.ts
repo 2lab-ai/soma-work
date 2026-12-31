@@ -232,7 +232,7 @@ function tsMove(to) {
   var kept = to ? _ts.drafts[to] || stored : null;
   // This window had nothing of its own in the field: what is stored now may have been written in another one since.
   if (kept && kept.stored) kept.text = kept.files.length ? tsNewer(kept.text, stored.text) : stored.text;
-  _ts.base = (kept && kept.text) || '';
+  _ts.base = stored ? stored.text : '';
   box.value = (kept && kept.text) || '';
   if (kept && kept.files && kept.files.length && box.addFiles) box.addFiles(kept.files);
   _ts.moving = false;
@@ -465,7 +465,6 @@ function tsGiveBack(taskId, item, why, byHand) {
   var text = [item.text, draft.text].filter(Boolean).join('\n\n');
   if (_ts.at === taskId) {
     box.value = text;
-    _ts.base = text;
     if (item.files.length && box.addFiles) box.addFiles(item.files);
     tsNote('fail', why);
   } else {
@@ -474,12 +473,15 @@ function tsGiveBack(taskId, item, why, byHand) {
   }
   // In one: a browser that is full keeps what it had.
   _ts.sending[taskId] = (_ts.sending[taskId] || []).filter(function (s) { return s !== item; });
-  tsStore(taskId, function (kept) {
+  var now = text;
+  var there = tsStore(taskId, function (kept) {
     // Written in another window since: it stays, after this.
-    var there = kept.text && kept.text !== draft.text && kept.text !== item.text ? kept.text : '';
-    kept.text = there ? tsBoth(text, there) : text;
+    var more = kept.text && kept.text !== draft.text && kept.text !== item.text ? kept.text : '';
+    now = kept.text = more ? tsBoth(text, more) : text;
     kept.sending = kept.sending.filter(function (s) { return s.id !== item.id; });
   });
+  if (there && _ts.at === taskId) _ts.base = text;
+  else if (there) _ts.drafts[taskId].text = now;
   tsPaint();
 }
 function tsItem(btn) {

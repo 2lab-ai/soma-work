@@ -177,6 +177,7 @@ import {
   followInstruction,
   instructionStagesOf,
   noteInstructionStage,
+  instructionStageOf,
   instructionUnderWay,
 } from './instruction-progress';
 import { type ComposerMenuWhere, type ComposerTriggerRow, composerTriggers } from './composer-menus';
@@ -2280,6 +2281,8 @@ async function inTurn<T>(number: string, run: () => Promise<T>): Promise<T> {
 /** Taken out of a line by a person. An answer that is kept for a request sent again does not know of it. */
 function takenOut(key: string, ref: string): boolean {
   const row = _followupHandler?.view(key)?.items.find((each) => each.message.dashboardClientRef === ref);
+  // A task that closes cancels its rows too, also those the model had already.
+  if (row && isFollowupDelivered(row)) return false;
   return row?.state === 'cancelled' || getActiveUserTaskQueue()?.queue.tookOut(key, ref) === true;
 }
 
@@ -2303,7 +2306,7 @@ async function sentAlready(
   const line = getActiveUserTaskQueue()?.queue;
   refuseIfTakenOut(key, ref);
   // Its turn is on the way: it has left the line, and the conversation does not have it yet.
-  const stage = instructionStagesOf(key).find((each) => each.ref === ref)?.stage;
+  const stage = instructionStageOf(key, ref);
   if (stage === 'answered' || hasAnswered(session, { ref, by: sender })) return { ok: true, answer: 'thread' };
   // The model never had it, though it is on record: it goes again.
   if (stage === 'not-delivered') return undefined;
@@ -4070,13 +4073,12 @@ export function heldSendsOf(
   for (const each of asked) if (byRef.get(each.ref)?.state !== 'asked') byRef.set(each.ref, each);
   const held = [...byRef.values()];
   // Let in, and then nothing kept it, or a command took it and answered in the thread.
-  const stages = new Map(instructionStagesOf(sessionKey).map(({ ref, stage }) => [ref, stage]));
-  const cameTo = { refused: 'lost', answered: 'answered' } as const;
+  const cameTo = { refused: 'lost', 'not-delivered': 'lost', answered: 'answered' } as const;
   const session = getAllSessions().get(sessionKey);
   return held.map((each) => {
-    const stage = hasAnswered(session, { ref: each.ref, by: userId }) ? 'answered' : stages.get(each.ref);
+    const stage = hasAnswered(session, { ref: each.ref, by: userId }) ? 'answered' : instructionStageOf(sessionKey, each.ref);
     if (each.state !== 'approved') return each;
-    if (stage === 'refused' || stage === 'answered') return { ...each, state: cameTo[stage] };
+    if (stage === 'refused' || stage === 'not-delivered' || stage === 'answered') return { ...each, state: cameTo[stage] };
     if (takenOut(sessionKey, each.ref)) return { ...each, state: 'cancelled' };
     // It still runs, a command that Slack keeps waiting for one: on its way as at the moment of the yes.
     return instructionUnderWay(sessionKey, each.ref) ? { ...each, decidedAt: Date.now() } : each;

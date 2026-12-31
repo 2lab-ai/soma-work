@@ -636,6 +636,9 @@ describe('a task of a project, read beside its chat', () => {
       const item = { id: 'w', state: 'cancelled', message: { text: 'Go on', dashboardClientRef: 'pj-0066' } };
       dashboard.setDashboardFollowupHandler({ view: () => ({ items: [item], turnEpoch: 1 }) } as never);
       expect((await read()).body.held).toContainEqual(expect.objectContaining({ ref: 'pj-0066', state: 'cancelled' }));
+      // The task closed on it, but the model had it already.
+      Object.assign(item, { deliveredAt: 1 });
+      expect((await read()).body.held).toContainEqual(expect.objectContaining({ ref: 'pj-0066', state: 'approved' }));
       dashboard.setDashboardFollowupHandler(null);
       // One that nothing kept says so at once.
       const progress = await import('../instruction-progress');
