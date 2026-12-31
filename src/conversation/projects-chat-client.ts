@@ -411,7 +411,7 @@ function chPaintField() {
     camera: true,
     voice: false,
     hint: true,
-    minRows: 2,
+    minRows: PP_ROOMY.matches ? 2 : 1,
     maxRows: 8,
     disabled: ppArchived() ? '보관한 프로젝트에는 말할 수 없습니다' : false,
   };

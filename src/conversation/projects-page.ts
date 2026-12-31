@@ -159,6 +159,7 @@ const LIST_CSS = `
   .pj-card-mid { justify-items: start; }
   .pj-card-who { flex: none; max-width: 50%; }
 }
+@media (pointer: coarse) { .pj-card .ui-chip { font-size: 12px; } }
 `;
 
 const PROJECT_CSS = `
@@ -498,25 +499,75 @@ label.ts-choice > span { display: grid; gap: 2px; }
   .pp-head { grid-template: "back back back" auto "name cost acts" auto "owner owner owner" auto "goal goal goal" auto / minmax(0, 1fr) auto auto; }
   .pp-back { display: inline-flex; }
 }
+/* One line of header where the screen is narrow or low (a phone, a foldable): the words are what it is opened for. */
+@media (max-width: 899px), (max-width: 1239px) and (max-height: 700px) {
+  .pp-head { grid-template: "back name cost acts" auto "owner owner owner owner" auto / auto minmax(0, 1fr) auto auto; gap: 0 8px; padding: 4px 12px; }
+  .pp-back { justify-content: center; width: 40px; height: 40px; margin-left: -10px; }
+  .pp-back svg { width: 18px; height: 18px; }
+  :is(.pp-back, #pp-settings) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .pp-head h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pp-goal-box { display: none; }
+  .pp-tabs { padding: 4px 8px; }
+}
 /* No room for two: the chat is the first tab, and what stood beside it the others. */
 @media (max-width: 899px) {
   .pp { grid-template: "head" auto "tabs" auto "main" minmax(0, 1fr) / minmax(0, 1fr); }
-  .pp-head { grid-template: "back acts" auto "name cost" auto "owner owner" auto / minmax(0, 1fr) auto; padding: 8px 12px; }
-  .pp-goal-box { display: none; }
-  #pp-cost { line-height: inherit; }
+  /* The way back leads to the list, where the bar of the whole site is. */
+  body:has(.pp-head:not([hidden])) .topbar { display: none; }
+  .pp-head { padding-top: max(4px, env(safe-area-inset-top)); border-bottom: 0; }
+  /* An open task is a screen of its own; its way back leads here. */
+  .pp.is-reading[data-tab="tasks"] :is(.pp-head, .pp-tabs) { display: none; }
+  #ts-head { display: grid; grid-template: "back name stop card out" auto "back meta stop card out" auto / auto minmax(0, 1fr); grid-auto-columns: auto; gap: 0 6px; padding: 5px 8px; padding-top: max(5px, env(safe-area-inset-top)); }
+  #ts-back { grid-area: back; }
+  #ts-head #ts-name { grid-area: name; font-size: 15px; }
+  #ts-meta { grid-area: meta; flex-wrap: nowrap; gap: 8px; padding-left: 0; overflow-x: clip; white-space: nowrap; }
+  #ts-meta > .ui-status { flex: none; }
+  #ts-meta > a { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #ts-stop { grid-area: stop; }
+  #ts-card { grid-area: card; }
+  #ts-out { grid-area: out; }
   .ch, .pp-side { grid-area: main; }
   .pp-side { padding: 12px; border-left: 0; }
-  .pp-tabs { padding: 6px 8px; border-left: 0; }
-  .pp-tabs button { flex: 1 0 auto; min-height: 40px; padding: 0 10px; font-size: 14px; }
+  .pp-tabs { border-left: 0; }
+  .pp-tabs button { flex: 1 0 auto; min-height: 40px; padding: 0 9px; font-size: 14px; }
+  /* More of them than fit: the row fades where it goes on (ppTabsMore). */
+  .pp-tabs[data-more] { mask-image: linear-gradient(to right, black calc(100% - 36px), transparent); }
   .pp[data-tab="chat"] .pp-side, .pp:not([data-tab="chat"]) .ch { display: none; }
   .ch-in { padding: 14px 12px 8px; }
   .ch-foot { padding: 0 12px max(10px, env(safe-area-inset-bottom)); }
   .ts-foot { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+  .ts-scroll { padding: 12px; }
 }
+@media (max-width: 599px) {
+  /* Both are in the task's card, too (자세히), and the cost of all in 사용량. */
+  #ts-out, #pp-cost, #ts-meta > span:not(.ui-status) { display: none; }
+}
+/* A folded phone on its side: name and tabs share a row. */
+@media (max-width: 899px) and (max-height: 480px) {
+  .pp { grid-template: "head tabs" auto "main main" minmax(0, 1fr) / minmax(0, 21em) minmax(0, 1fr); }
+  .pp-head { border-bottom: 1px solid var(--border); padding-right: 4px; }
+  #pp-cost, #pp-owner { display: none; }
+}
+/* Read at arm's length, pressed with a finger. */
 @media (pointer: coarse) {
   .mm-tidy-row { min-height: 44px; align-items: center; }
-  .pt-foot a { padding: 10px 0; }
+  .pt-foot a { margin: -8px 0; padding: 11px 0; }
+  .pt-title { font-size: 15px; }
+  /* The whole row opens the task; what else it has lies over that. */
+  .pt { position: relative; }
+  a.pt-title::after { content: ''; position: absolute; inset: 0; }
+  .pt-foot :is(a, button) { position: relative; z-index: 1; }
+  .pt-say { font-size: 14px; }
+  .pt-foot { font-size: 13px; }
   .ch-chip { min-height: 40px; }
+  .pp-tabs button { min-height: 40px; }
+  .pp :is(.ui-count, .ui-chip, .ui-status.is-pill), .ch-chip .ui-status.is-pill, .pj-count-n { font-size: 12px; }
+  .pp :is(.ch-say, .ch-text), #ts-posts :is(.ch-say, .ch-text) { font-size: 16px; }
+  .ch-who, .ch-line, #ts-meta, .ts-added, .ts-host { font-size: 13px; }
+  .ch-chip, .ch-idea p, #ts-ask pre { font-size: 14px; }
+  #ts-meta a { margin: -10px 0; padding: 10px 0; }
+  #ts-ask { font-size: 15px; }
+  #ts-ask h3, #ts-ask legend { font-size: 15.5px; }
 }
 `;
 
@@ -675,11 +726,11 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
     <details class="pp-rail-shelf" id="pp-rail-shelf" hidden><summary>보관한 프로젝트 <span id="pp-rail-shelf-n"></span></summary><ul id="pp-rail-shelved"></ul></details>
   </nav>
   <header class="pp-head" id="pp-head" hidden>
-    <a class="pp-back" href="/dashboard/projects"><i data-ui-icon="chevron-left"></i>프로젝트 목록</a>
+    <a class="pp-back" href="/dashboard/projects"><i data-ui-icon="chevron-left"></i><span>프로젝트 목록</span></a>
     <h1 id="pp-name"></h1>
     <span id="pp-cost"></span>
     <div class="pp-head-end">
-      <button type="button" class="ui-btn is-sm" id="pp-settings" data-act="ppSettings" hidden><i data-ui-icon="gear"></i>설정</button>
+      <button type="button" class="ui-btn is-sm" id="pp-settings" data-act="ppSettings" hidden><i data-ui-icon="gear"></i><span>설정</span></button>
       <ui-menu id="pp-menu" lang="ko" placement="bottom-end"><button type="button" slot="trigger" class="ui-icon-btn is-sm is-bordered" id="pp-menu-btn" aria-label="더 보기" title="더 보기"><i data-ui-icon="more"></i></button></ui-menu>
     </div>
     <p id="pp-owner" hidden></p>

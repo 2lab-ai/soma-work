@@ -274,10 +274,17 @@ async function ppDelete() {
 // ── What stands beside the chat, a tab each. On a narrow page the chat is the first of them ──
 var PP_TABS = ['chat', 'tasks', 'context', 'crons', 'usage', 'people'];
 var PP_WIDE = window.matchMedia ? window.matchMedia('(min-width: 900px)') : { matches: true };
+// Room for an empty field of two lines. A phone that is unfolded or turned changes both while the page is open.
+var PP_ROOMY = window.matchMedia ? window.matchMedia('(min-width: 900px) and (min-height: 701px)') : { matches: true };
 // The row may be wider than its place, and scrolls: the tab that is chosen is always in sight.
 function ppShowTab() {
   var on = pjEl('pp-tabs').querySelector('[aria-selected="true"]');
   if (on && !on.hidden && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  ppTabsMore();
+}
+function ppTabsMore() {
+  var row = pjEl('pp-tabs');
+  row.toggleAttribute('data-more', row.scrollWidth - row.clientWidth - row.scrollLeft > 4);
 }
 function ppTab(id, focus) {
   _pp.tab = id;
@@ -357,6 +364,8 @@ function ppInit() {
   ppFromHash();
   window.addEventListener('hashchange', ppFromHash);
   if (PP_WIDE.addEventListener) PP_WIDE.addEventListener('change', function () { ppTab(_pp.tab); });
+  if (PP_ROOMY.addEventListener) PP_ROOMY.addEventListener('change', chPaintField);
+  pjEl('pp-tabs').addEventListener('scroll', ppTabsMore, { passive: true });
   pjEl('pp-del-name').addEventListener('input', function () { pjEl('pp-del-ok').disabled = !ppSameName(); });
   pjEl('pp-del-form').addEventListener('submit', function (e) { e.preventDefault(); ppDelete(); });
   window.addEventListener('resize', pjMeasureClamps);
