@@ -9,8 +9,8 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { isTrustedAppBundle, processListingProblem, verifiedAppBundles } from '../process-tree';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isTrustedAppBundle, processListingProblem, processTableAsync, verifiedAppBundles } from '../process-tree';
 
 let dir: string;
 beforeEach(() => {
@@ -102,4 +102,21 @@ describe('the node runs the process listing it needs before it takes work (#1545
     fs.writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\necho garbage\n', { mode: 0o755 });
     expect(processListingProblem({ PATH: bin })).toMatch(/ps/);
   });
+});
+
+// Bot review of #1768 at 8215dbb0: the sweep holds its one slot as long as this look takes.
+it('a process listing that does not answer is ended, and counts as a failed look', async () => {
+  const pidFile = path.join(dir, 'ps.pid');
+  fs.writeFileSync(
+    path.join(dir, 'ps'),
+    `#!/bin/sh\ntrap '' TERM\necho $$ > '${pidFile}'\nwhile :; do /bin/sleep 1; done\n`,
+    { mode: 0o755 },
+  );
+  vi.stubEnv('PATH', dir);
+  try {
+    await expect(processTableAsync(1_000)).rejects.toMatchObject({ name: 'ProcessListError' });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  await until(() => !alive(Number(fs.readFileSync(pidFile, 'utf8').trim())));
 });

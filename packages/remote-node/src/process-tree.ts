@@ -104,13 +104,22 @@ export function processListingProblem(env: NodeJS.ProcessEnv = process.env): str
   return undefined;
 }
 
-/** {@link processTable} without blocking the event loop (other channels keep flowing while `ps` runs). */
-export function processTableAsync(): Promise<ProcessRow[]> {
+/**
+ * {@link processTable} without blocking the event loop (other channels keep flowing while `ps` runs). One that does not
+ * answer in time is ended and counts as a failed look: a sweep waits for it, and only one sweep runs at a time.
+ */
+export function processTableAsync(timeoutMs = SESSION_LIST_TIMEOUT_MS): Promise<ProcessRow[]> {
   return new Promise((resolve, reject) => {
     execFile(
       'ps',
       PS_ARGS,
-      { encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, LC_ALL: 'C' } },
+      {
+        encoding: 'utf8',
+        maxBuffer: 1 << 26,
+        timeout: timeoutMs,
+        killSignal: 'SIGKILL',
+        env: { ...process.env, LC_ALL: 'C' },
+      },
       (error, out) => {
         if (error) {
           reject(new ProcessListError(error.message));
