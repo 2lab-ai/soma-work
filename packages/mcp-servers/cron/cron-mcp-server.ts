@@ -10,6 +10,7 @@ import { checkCronPromptValues, compileCronCondition } from '@soma/process-share
 import {
   CronStorage,
   describeCronPrecheck,
+  isPersonId,
   isValidCronExpression,
   isValidCronName,
   outputChannelsOf,
@@ -499,7 +500,9 @@ function describeModel(modelConfig: CronModelConfig | undefined): string {
 
 function describeTarget(job: CronJob): string {
   const target = job.target ?? 'channel';
-  return job.threadTs ? `${target}(ts:${job.threadTs})` : target;
+  const where = job.threadTs ? `${target}(ts:${job.threadTs})` : target;
+  // Its history says `success` for a prompt that was only posted: say here that nothing ran it.
+  return target === 'channel' ? where : `${where} (posts the prompt text only, nothing runs it)`;
 }
 
 export function handleUpdate(
@@ -602,7 +605,9 @@ export function handleList(context: CronContext, storage: CronStorage): { text: 
     const allowStr = j.runAllowlist?.length ? ` | run-allow:${j.runAllowlist.map((u) => `<@${u}>`).join(',')}` : '';
     // #1584 — set by its owner in Slack (`cron output`); no cron tool can change it.
     const outputs = outputChannelsOf(j.outputChannels);
-    const outputStr = outputs ? ` | posts-to:${outputs.join(',')} (owner-set, read-only)` : '';
+    const outputStr = outputs
+      ? ` | posts-to:${outputs.map((id) => (isPersonId(id) ? `${id}(DM)` : id)).join(',')} (owner-set, read-only)`
+      : '';
     // Set only in the jobs file on the host; no cron tool can change it. Shown so a job that seldom fires explains itself.
     const precheck = describeCronPrecheck(j.precheck);
     const precheckStr = precheck ? ` | precheck:${precheck} (host-set, read-only)` : '';
@@ -641,7 +646,7 @@ export class CronMcpServer extends BaseMcpServer {
         description:
           'Register a recurring cron job. When the cron fires, the prompt is injected as a user message into the target session. ' +
           'A job answers in its own thread. For one that must also read or post in another channel, tell its owner to type ' +
-          '"cron output <name> <#channel>" in Slack (you cannot set it), and have the prompt post with mcp__slack-mcp__post_channel_message — never with a bot token.',
+          '"cron output <name> <#channel>" (or <@person>: the bot\'s DM to them) in Slack (you cannot set it), and have the prompt post with mcp__slack-mcp__post_channel_message — never with a bot token.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -693,7 +698,7 @@ export class CronMcpServer extends BaseMcpServer {
         description:
           'Update fields of an existing cron job (partial update — omitted fields stay unchanged). ' +
           "Model: model_type 'default' clears the override so the job uses the creator's current default model at fire time; 'opus' / 'fable' use the latest opus / fable (1M) resolved at fire time; 'fast' uses the sonnet tier of the creator's current default model (Claude → sonnet, Codex → terra, Grok → grok), resolved at fire time; 'custom' requires model_name. " +
-          "Output: target 'channel' posts a new channel message (clears thread anchor); 'thread' replies in a thread (requires threadTs); 'dm' messages the job owner. " +
+          "Output: target 'channel' runs the prompt as a model turn in a new channel message (clears thread anchor); 'thread' (requires threadTs) and 'dm' (the job owner) only post the prompt TEXT there, and nothing runs it. " +
           "Admins may pass owner to update another user's job.",
         inputSchema: {
           type: 'object',
@@ -717,7 +722,7 @@ export class CronMcpServer extends BaseMcpServer {
               type: 'string',
               enum: ['channel', 'thread', 'dm'],
               description:
-                'Delivery target. channel: new message in channel. thread: reply in thread (requires threadTs). dm: direct message to job owner.',
+                'Delivery target. channel: the prompt runs as a model turn in a new message in channel. thread (requires threadTs) and dm (the job owner): the prompt TEXT is posted there and nothing runs it — a reminder, not a task. For a result by DM keep channel; the owner types "cron output <name> <@person>".',
             },
             condition: CONDITION_SCHEMA,
             run_on: RUN_ON_SCHEMA,

@@ -14,7 +14,7 @@
 import { createHash } from 'node:crypto';
 import { t, tr } from '@soma/common/i18n';
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
-import { type CronExecutionRecord, type CronJob, outputChannelsOf } from 'somalib/cron/cron-storage';
+import { type CronExecutionRecord, type CronJob, isPersonId, outputChannelsOf } from 'somalib/cron/cron-storage';
 import { Logger } from '../logger';
 import type { ProjectViewer, SeenProject } from '../projects/access';
 import { projectStopOf, waitsForOwner } from '../projects/crons';
@@ -79,6 +79,8 @@ export function cronsOf(
     .map((job) => {
       const mine = job.owner === viewer.userId;
       const reads = mine || isOwner || instructs || viewer.isAdmin === true;
+      const outputs = reads ? outputChannelsOf(job.outputChannels) : undefined;
+      const people = outputs?.filter(isPersonId) ?? [];
       const waits = waitsForOwner(job, project);
       const stop = waits ? undefined : projectStopOf(job);
       const runs = (records.get(job.id) ?? [])
@@ -104,7 +106,8 @@ export function cronsOf(
         ...(stop ? { stop } : {}),
         ...(reads ? { prompt: job.prompt, rev: revOf(job) } : {}),
         // #1584 — where its turn may read and post beside its thread: letting the job in lets it do that too.
-        ...(reads && outputChannelsOf(job.outputChannels) ? { outputs: outputChannelsOf(job.outputChannels) } : {}),
+        ...(outputs ? { outputs } : {}),
+        ...(people.length ? { outputNames: Object.fromEntries(people.map((id) => [id, ownerNameOf(id)])) } : {}),
       };
     })
     .sort((a, b) => Number(!!b.waits) - Number(!!a.waits) || (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity));

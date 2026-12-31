@@ -71,6 +71,20 @@ describe('cron output', () => {
     expect(job()).not.toHaveProperty('outputChannels');
   });
 
+  it('declares people too, by mention or id: the last one is a person who gets it, not the job’s owner', async () => {
+    const said = await type('cron output report C0AAA <@U0ANN|ann> <@W0EVE>');
+    expect(job().outputChannels).toEqual(['C0AAA', 'U0ANN', 'W0EVE']);
+    expect(said).toContain('<@U0ANN>');
+    expect(said).toContain('DM');
+    await type('cron output report U0ANN');
+    expect(job().outputChannels).toEqual(['U0ANN']);
+    await type('cron output report <@U_ALICE>');
+    expect(job().outputChannels).toEqual(['U_ALICE']);
+    const card = JSON.stringify(buildCronCard({ jobs: storage.getAll(), isAdmin: false }).blocks);
+    expect(card).toContain('<@U_ALICE>');
+    expect(card).not.toContain('<#U_ALICE>');
+  });
+
   it.each([
     'cron output report',
     'cron output report D0DDD',

@@ -15,7 +15,13 @@
  * The action handler enforces this; the blocks only carry addressing.
  */
 
-import { type CronJob, describeCronPrecheck, MAX_OUTPUT_CHANNELS, outputChannelsOf } from 'somalib/cron/cron-storage';
+import {
+  type CronJob,
+  describeCronPrecheck,
+  isPersonId,
+  MAX_OUTPUT_CHANNELS,
+  outputChannelsOf,
+} from 'somalib/cron/cron-storage';
 import { AVAILABLE_MODELS } from '../user-settings-store';
 import { userMention } from './user-mention';
 
@@ -108,7 +114,7 @@ function targetOptions(): { text: { type: 'plain_text'; text: string }; value: s
   return [
     { text: { type: 'plain_text' as const, text: '채널 새 메시지' }, value: 'channel' },
     { text: { type: 'plain_text' as const, text: '스레드 답글' }, value: 'thread' },
-    { text: { type: 'plain_text' as const, text: '오너에게 DM' }, value: 'dm' },
+    { text: { type: 'plain_text' as const, text: '오너에게 DM — 글만' }, value: 'dm' },
   ];
 }
 
@@ -131,7 +137,7 @@ function describeModelShort(job: CronJob): string {
 function describeTargetShort(job: CronJob): string {
   const target = job.target ?? 'channel';
   if (target === 'channel') return `채널(<#${job.channel}>)`;
-  if (target === 'dm') return 'DM(오너)';
+  if (target === 'dm') return 'DM(오너) — 프롬프트 글만, 실행 안 함';
   return `스레드(<#${job.channel}> ts:${job.threadTs ?? '?'})`;
 }
 
@@ -141,8 +147,8 @@ function describeTargetShort(job: CronJob): string {
  * be visible here as text (initial_option alone is too subtle to notice).
  */
 /** The jobs file is edited by hand too, and a section takes 3,000 characters. */
-function outputChannelMentions(channels: string[]): string {
-  const shown = channels.slice(0, MAX_OUTPUT_CHANNELS).map((c) => `<#${c}>`);
+export function outputMentions(channels: string[]): string {
+  const shown = channels.slice(0, MAX_OUTPUT_CHANNELS).map((c) => (isPersonId(c) ? `DM <@${c}>` : `<#${c}>`));
   const rest = channels.length - shown.length;
   return `${shown.join(', ')}${rest > 0 ? ` 외 ${rest}개` : ''}`;
 }
@@ -158,7 +164,7 @@ function jobSection(job: CronJob, showOwner: boolean): Record<string, any> {
   const allow = job.runAllowlist?.length ? `\n실행 허용: ${job.runAllowlist.map((u) => `<@${u}>`).join(', ')}` : '';
   // #1584 — where else its turn may post; set by `cron output`, so shown only once it is.
   const channels = outputChannelsOf(job.outputChannels);
-  const outputs = channels ? `\n게시 채널: ${outputChannelMentions(channels)}` : '';
+  const outputs = channels ? `\n게시 채널: ${outputMentions(channels)}` : '';
   // Set only in the jobs file on the host — read-only here, no button changes it.
   const precheckLine = describeCronPrecheck(job.precheck);
   const precheck = precheckLine ? `\n사전 검사 (호스트 설정): \`${precheckLine}\`` : '';

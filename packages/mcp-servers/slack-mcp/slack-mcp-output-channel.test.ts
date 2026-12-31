@@ -11,6 +11,9 @@ import { SlackMcpServer } from './slack-mcp-server.js';
 const OPEN = 'C0OPEN';
 const PRIVATE = 'C0PRIVATE';
 const OTHER = 'C0OTHER';
+/** A person the owner declared, and their DM with the bot. */
+const PERSON = 'U0PERSON';
+const DM = 'D0PERSON';
 const BOT = { user_id: 'U0BOT', bot_id: 'B0BOT' };
 
 const ENV = {
@@ -37,6 +40,8 @@ let complete: ReturnType<typeof vi.fn>;
 let members: string[];
 let guest: boolean;
 let deleted: boolean;
+/** What Slack says of a person's account, beside their name. */
+let person: object;
 /** What the host answers when a call asks what the job may do now; undefined: nothing any more. */
 let declared: string[] | undefined;
 
@@ -44,17 +49,23 @@ beforeEach(() => {
   members = ['U0OWNER'];
   guest = false;
   deleted = false;
+  person = {};
   declared = [OPEN, PRIVATE];
   slack = {
     auth: { test: vi.fn(async () => BOT) },
     users: {
       info: vi.fn(async ({ user }) => ({
-        user: { id: user, real_name: `Name of ${user}`, is_restricted: guest, deleted },
+        user: {
+          id: user,
+          real_name: `Name of ${user}`,
+          ...(user === PERSON ? person : { is_restricted: guest, deleted }),
+        },
       })),
     },
     conversations: {
       info: vi.fn(async ({ channel }) => ({ channel: { id: channel, is_private: channel === PRIVATE } })),
       members: vi.fn(async () => ({ members })),
+      open: vi.fn(async ({ users }) => ({ channel: { id: users === PERSON ? DM : 'D0OWNER' } })),
       history: vi.fn(async () => ({
         messages: [
           { ts: '20.0', user: 'U0ANN', text: 'later' },
@@ -493,6 +504,16 @@ describe('a file for a declared channel', () => {
     expect(JSON.parse(text)).toMatchObject({ uploaded: true, channel: OPEN, thread_ts: '10.0', elsewhere: true });
   });
 
+  it('goes to a person’s DM under what the job posted there', async () => {
+    declared = [PERSON];
+    const { isError, text } = await send('send_file', { channel: PERSON, thread_ts: '10.0' });
+    expect(isError).toBe(false);
+    expect(complete).toHaveBeenCalledWith(expect.objectContaining({ channel_id: DM, thread_ts: '10.0' }));
+    expect(JSON.parse(text)).toMatchObject({ uploaded: true, channel: PERSON, elsewhere: true });
+    expect((await send('send_file', { channel: PERSON, thread_ts: '12.0' })).isError).toBe(true);
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
   it('may be there when Slack’s answer to that is lost: nobody sends it again', async () => {
     complete.mockRejectedValue(new Error('socket hang up'));
     const { isError, text } = await send('send_file', { channel: OPEN, thread_ts: '10.0' });
@@ -531,5 +552,140 @@ describe('a file for a declared channel', () => {
     const { here, text } = await send('send_file', args);
     expect(here).toHaveBeenCalledWith(expect.objectContaining({ channel_id: 'C0WORK', thread_ts: '1.1' }));
     expect(JSON.parse(text)).not.toHaveProperty('elsewhere');
+  });
+});
+
+describe('a person the owner declared: their DM with the bot', () => {
+  beforeEach(() => {
+    declared = [OPEN, PERSON];
+  });
+
+  it('gets the message from the bot; the answer names the person, so that the next call can too', async () => {
+    const { isError, text } = await call('post_channel_message', { channel: PERSON, text: '*feed*' });
+    expect(isError).toBe(false);
+    expect(slack.conversations.open).toHaveBeenCalledWith({ users: PERSON });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ channel: DM, text: '*feed*' }));
+    expect(JSON.parse(text)).toMatchObject({ posted: true, channel: PERSON, ts: '30.0' });
+  });
+
+  it('is asked of Slack only when declared, and is named by the person alone, not by the DM’s own id', async () => {
+    for (const channel of ['U0SOMEONE', DM]) {
+      const r = await call('post_channel_message', { channel, text: 'x' });
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain('cron output daily-report');
+    }
+    expect(slack.conversations.open).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['is closed', { deleted: true }],
+    ['is a bot', { is_bot: true }],
+  ])('gets nothing when their account %s', async (_what, account) => {
+    person = account;
+    expect((await call('post_channel_message', { channel: PERSON, text: 'x' })).isError).toBe(true);
+    expect(slack.conversations.open).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('gets nothing from the job of a guest or of a closed account; the owner themself does, guest or not', async () => {
+    guest = true;
+    expect((await call('post_channel_message', { channel: PERSON, text: 'x' })).isError).toBe(true);
+    declared = ['U0OWNER'];
+    expect((await call('post_channel_message', { channel: 'U0OWNER', text: 'x' })).isError).toBe(false);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ channel: 'D0OWNER' }));
+    deleted = true;
+    expect((await call('post_channel_message', { channel: 'U0OWNER', text: 'x' })).isError).toBe(true);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('gets nothing when the owner takes them off the list while Slack is asked', async () => {
+    slack.conversations.open.mockImplementation(async () => {
+      declared = [];
+      return { channel: { id: DM } };
+    });
+    expect((await call('post_channel_message', { channel: PERSON, text: 'x' })).isError).toBe(true);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('shows the job what it posted there itself, and nothing else of that person’s DM', async () => {
+    const page = { messages: [{ ts: '21.0', user: PERSON, text: 'their secret' }, ...Object.values(THREADS)] };
+    slack.conversations.history.mockResolvedValue(page);
+    slack.conversations.replies.mockResolvedValue(page);
+    for (const where of [{}, { thread_ts: '10.0' }]) {
+      const { isError, text } = await call('get_channel_messages', { channel: PERSON, ...where });
+      expect(isError).toBe(false);
+      const read = JSON.parse(text);
+      expect(read.channel).toBe(PERSON);
+      expect(read.messages.map((m: { ts: string }) => m.ts)).toEqual(['10.0']);
+      expect(read.messages[0]).not.toHaveProperty('metadata');
+      expect(text).not.toContain('their secret');
+    }
+    expect(slack.conversations.history).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: DM, include_all_metadata: true }),
+    );
+  });
+
+  it('takes a reply under this job’s message only: the bot’s other messages there are that person’s cards', async () => {
+    const reply = (ts: string) => call('post_channel_message', { channel: PERSON, text: 'x', thread_ts: ts });
+    for (const ts of ['11.0', '12.0', '20.0']) expect((await reply(ts)).isError).toBe(true);
+    expect(post).not.toHaveBeenCalled();
+    expect((await reply('10.0')).isError).toBe(false);
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ channel: DM, thread_ts: '10.0' }));
+  });
+
+  it('has the job’s message changed there', async () => {
+    slack.chat.update = vi.fn(async () => ({ ok: true }));
+    const { isError, text } = await call('update_channel_message', { channel: PERSON, ts: '10.0', text: 'now' });
+    expect(isError).toBe(false);
+    expect(slack.chat.update).toHaveBeenCalledWith(expect.objectContaining({ channel: DM, ts: '10.0' }));
+    expect(JSON.parse(text)).toMatchObject({ updated: true, channel: PERSON });
+  });
+});
+
+describe('a message whose text is a file', () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'slack-mcp-text-')));
+  const file = (name: string, text: string) => {
+    fs.writeFileSync(path.join(dir, name), text);
+    return path.join(dir, name);
+  };
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+  async function postFile(args: Record<string, unknown>, roots = [dir]) {
+    const client = await clientOf({ env: { SOMA_UPLOAD_ROOTS: JSON.stringify(roots) } });
+    const r = await callOn(client, 'post_channel_message', { channel: OPEN, ...args });
+    await client.close();
+    return r;
+  }
+
+  it('is posted as it is written there, character for character', async () => {
+    const text = `[비용]\n$1,234.56 | 8코어 746.17\n${'x'.repeat(30_000)}`;
+    expect((await postFile({ text_file: file('feed.txt', text) })).isError).toBe(false);
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ channel: OPEN, text }));
+  });
+
+  it('is refused when Slack would cut it off, and says what to do', async () => {
+    const r = await postFile({ text_file: file('long.txt', '가'.repeat(40_001)) });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain('40000');
+    expect(r.text).toContain('thread_ts');
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('comes from where an upload may come from only, and not beside a text', async () => {
+    const written = file('feed.txt', 'x');
+    fs.symlinkSync(written, path.join(dir, 'link.txt'));
+    for (const args of [
+      { text_file: path.join(dir, 'none.txt') },
+      { text_file: path.join(dir, 'link.txt') },
+      { text_file: 'feed.txt' },
+      { text_file: file('empty.txt', ' \n') },
+      { text_file: written, text: 'also' },
+    ]) {
+      expect((await postFile(args)).isError).toBe(true);
+    }
+    expect((await postFile({ text_file: written }, [path.join(dir, 'elsewhere')])).isError).toBe(true);
+    expect(post).not.toHaveBeenCalled();
   });
 });

@@ -32,6 +32,11 @@ describe('a job’s row', () => {
     const outputs = new Function(js)() as (job: object) => string;
     expect(outputs({ outputs: ['C0A', 'C0<B'] })).toBe('<span>게시 채널: #team, C0&lt;B</span>');
     expect(outputs({})).toBe('');
+    // A person: their DM with the bot, by name when the page knows it.
+    expect(outputs({ outputs: ['C0A', 'U0ANN'], outputNames: { U0ANN: 'Ann <3' } })).toBe(
+      '<span>게시 채널: #team, DM Ann &lt;3</span>',
+    );
+    expect(outputs({ outputs: ['U0ANN'] })).toBe('<span>게시 채널: DM U0ANN</span>');
   });
 });
 

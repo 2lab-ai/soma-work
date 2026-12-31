@@ -92,6 +92,7 @@ function crRunHtml(run) {
 function crOutputs(j) {
   if (!j.outputs) return '';
   return '<span>게시 채널: ' + j.outputs.map(function (id) {
+    if (/^[UW]/.test(id)) return 'DM ' + esc((j.outputNames && j.outputNames[id]) || id);
     var known = _pjCtx && pjFind(_pjCtx.channels, 'id', id);
     return esc(known ? '#' + known.name : id);
   }).join(', ') + '</span>';
