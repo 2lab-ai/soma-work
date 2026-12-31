@@ -15,7 +15,7 @@ import { Logger } from '../../logger';
 import { openQuestionsOf } from '../../slack/asked-question';
 import { handOver, type ReadWorkLog, readLatestFinal } from '../../task-turn/thread-handover';
 import type { ConversationSession } from '../../types';
-import { type ProjectBoard, waitingInLine } from '../board';
+import { byNumber, type ProjectBoard, waitingInLine } from '../board';
 import { type Project, type ProjectTask, projectVault } from '../vault';
 import type { ProjectOrderSend } from './order-route';
 import { type ChatFileData, type ChatHost, fitsWait, type OrderSent, type TaskWait } from './port';
@@ -73,8 +73,8 @@ export interface ChatHostDeps {
   reads: ChatHost['reads'];
   /** Whether a person is told in Slack of what waits for them. */
   hears(userId: string): boolean;
-  /** A Slack DM. */
-  tell(userId: string, message: { text: string; blocks: object[] }): Promise<unknown>;
+  /** A Slack DM. `message` is asked for once there is a place for it: none, and nothing is sent. */
+  tell(userId: string, message: () => { text: string; blocks: object[] } | undefined): Promise<unknown>;
   /** The project's page, with its host; none while no page is up. */
   pageOf(projectId: string): string | undefined;
 }
@@ -289,7 +289,15 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       if (!deps.hears(userId)) return;
       const page = deps.pageOf(project.id);
       const linkOf = (taskId: string) => page && `${page}#task=${encodeURIComponent(taskId)}`;
-      await deps.tell(userId, reminderMessage(project.name, waits, linkOf));
+      await deps.tell(userId, () => {
+        // Slack takes its time: they may have answered, or may not see it any more.
+        const tasks = byNumber(deps.board(project));
+        const open = waits.filter(({ taskId }) => {
+          const task = tasks.get(taskId);
+          return !!task && !!deps.live(taskId) && deps.reads(project, userId, task);
+        });
+        return open.length && deps.hears(userId) ? reminderMessage(project.name, open, linkOf, page) : undefined;
+      });
     },
     changed: (projectId) => deps.heard(projectId, false),
     growing: (projectId) => deps.heard(projectId, true),

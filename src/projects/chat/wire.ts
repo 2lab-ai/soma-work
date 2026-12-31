@@ -17,9 +17,9 @@ import {
   rememberDashboardLaunch,
 } from '../../conversation/dashboard';
 import { offeredNewTaskModels } from '../../conversation/new-task-provider';
+import { readableTask } from '../../conversation/project-task';
 import { boardsOnce } from '../../conversation/project-views';
 import { getConversation } from '../../conversation/recorder';
-import { canViewTask } from '../../conversation/task-visibility';
 import { getProjectUrl } from '../../conversation/web-server';
 import { readWorkLog } from '../../conversation/work-log';
 import { DATA_DIR } from '../../env-paths';
@@ -123,7 +123,7 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
     reads: (project, userId, task) => {
       const viewer = { userId, isAdmin: isAdminUser(userId) };
       // As the page the DM leads to asks it (`readableTask`).
-      return !!seenProject(viewer, project.id) && canViewTask(viewer, task);
+      return !!seenProject(viewer, project.id) && !!readableTask(viewer, project, task.taskId);
     },
     hears,
     pageOf: getProjectUrl,

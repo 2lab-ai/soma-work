@@ -1476,11 +1476,12 @@ async function start() {
           stillFits,
         }),
       queuedSend: (sessionKey, clientRef) => slackHandler.queuedSend(sessionKey, clientRef),
-      tell: (userId, { text, blocks }) =>
+      tell: (userId, message) =>
         runWithDisplayLang(userSettingsStore.getUserDisplayLanguage(userId), async () => {
           const channel = await slackHandler.getSlackApi().openDmChannel(userId);
           // Not sent again by the client when its answer is lost: it may be there.
-          return reminderClient.chat.postMessage({ channel, text, blocks: blocks as never });
+          const { text, blocks } = message() ?? {};
+          return text && reminderClient.chat.postMessage({ channel, text, blocks: blocks as never });
         }),
     });
 

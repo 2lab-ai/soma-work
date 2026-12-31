@@ -34,6 +34,8 @@ export interface OrderInput {
   part?: 'some' | 'all';
   /** What whoever gives those words has read all the same. */
   read?: string[];
+  /** The messages the words are of, when there are several. */
+  posts?: string[];
   userId: string;
   /** The language of the page a suggestion was pressed on, or of the order it follows from. */
   lang?: DisplayLang;
