@@ -325,12 +325,41 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
   });
 
+  // Bot review of #1768 at 0b60db27 (P1): the turns of an earlier agent count too.
+  it('a CLI an earlier agent left and nobody confirmed gone holds the next turn of its session back, no other one', async () => {
+    const marker = 'marker-held';
+    const child = escapedChild(marker);
+    leftTurn(marker, 'sess-held', 'held-1');
+    h.start({
+      timing: { ...FAST, orphanRetryMs: 300, cleanupDeadlineMs: 1_500 },
+      processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
+    });
+    await h.main.waitFor('hello');
+    const open = async (sessionKey: string, turnId: string) => {
+      const { channel, turn } = await h.turn({ sessionKey, turnId });
+      const cwd = path.join(h.credentials.workRoot, turnId);
+      channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI, turnId });
+      channel.send({ type: 'stdin-end' });
+      return turn;
+    };
+    const other = await open('sess-other', 'other-1');
+    await waitFor(() => other.exit(), 15_000, 'the turn of another session');
+    const held = await open('sess-held', 'held-2');
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(held.closed()).toBe(false);
+    expect(h.logs.filter((line) => /started \(pid .*held-2/.test(line))).toEqual([]);
+
+    process.kill(child, 'SIGKILL');
+    await waitFor(() => held.exit(), 20_000, 'that turn to run once the CLI is gone');
+    expect(held.exit()).toMatchObject({ code: 0 });
+  });
+
   it('a sweep that fails as a whole (the records cannot be read) is tried again', async () => {
     const marker = 'marker-unread';
     const child = escapedChild(marker);
     leftTurn(marker, 'sess-unread', 'unread-1');
     h.start({
-      timing: { ...FAST, orphanRetryMs: 300, cleanupDeadlineMs: 300 },
+      timing: { ...FAST, orphanRetryMs: 300, cleanupDeadlineMs: 1_500 },
       processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
     });
     await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-unread' && !e.cleared, 15_000);

@@ -411,8 +411,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
   let accepted: WebSocket | undefined;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
-  /** This agent's turns that ended but whose CLI is not confirmed gone, until a sweep does: their sessions, by run. */
-  const unconfirmed = new Map<string, string>();
   /** RN-10a — the update under way: cancelled by a turn until it is `committed` (the bundle swapped in). */
   let update: { readonly version: string; readonly controller: AbortController; committed: boolean } | undefined;
   /** RN-10a — the main host accepted this agent at least once (a trial passes then). */
@@ -600,7 +598,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
           record.state === 'spawned' ? { marker: record.marker, turnStartedAt: record.turnStartedAt } : {},
         );
         if (!kept) throw new Error(`the result of turn ${record.turnId} could not be kept; its record stays`);
-        unconfirmed.delete(record.runId);
       },
     });
     if (result.ended.length > 0) log(`${why}: ended ${result.ended.length} CLI session(s) left running`);
@@ -617,9 +614,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
           );
         }
       }
+      scheduleRetrySweep();
     }
-    // Also when an unconfirmed run is not in the list: its folder could not be seen just now.
-    if (result.kept.length > 0 || unconfirmed.size > 0) scheduleRetrySweep();
     return result;
   };
 
@@ -645,7 +641,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
    */
   const endTurn = (turn: TurnState, cleared: boolean): boolean => {
     turn.cleared = cleared;
-    if (turn.pid !== undefined && !cleared) unconfirmed.set(turn.runId, turn.ref.sessionKey);
     turns.delete(turn.channelId);
     const kept = reportTurnEnded(turn.ref, cleared, { marker: turn.marker, turnStartedAt: turn.since });
     // No CLI of it ever started, so nothing of it runs: its record goes once its result is kept.
@@ -653,13 +648,28 @@ export function startAgent(options: AgentOptions): RunningAgent {
     return kept;
   };
 
-  const endUnconfirmed = (ref: TurnRef) => [...unconfirmed.values()].includes(ref.sessionKey);
+  /**
+   * Whether a CLI of this session is on record that no turn here runs any more: its turn is over (of an earlier agent
+   * maybe), and it is not confirmed gone. True when the records cannot be read.
+   */
+  const leftUnconfirmed = (ref: TurnRef) => {
+    const here = new Set([...turns.values()].map((turn) => turn.runId));
+    try {
+      return ledger
+        .list()
+        .some(
+          (record) => record.state === 'spawned' && record.sessionKey === ref.sessionKey && !here.has(record.runId),
+        );
+    } catch {
+      return true;
+    }
+  };
   /**
    * Whether a turn this agent opened earlier for the same session has not ended, as far as it can tell: its CLI runs, or
    * may still start. One without a CLI does not outlive the main host's connection ({@link onControlLost}).
    */
   const earlierTurnRuns = (turn: TurnState) => {
-    if (endUnconfirmed(turn.ref)) return true;
+    if (leftUnconfirmed(turn.ref)) return true;
     for (const other of turns.values()) {
       if (other === turn) return false;
       if (other.ref.sessionKey === turn.ref.sessionKey) return true;
@@ -919,7 +929,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     let swept = false;
     const stopped = () => waiting.some((held) => held.type === 'kill');
     while (usable() && earlierTurnRuns(turn)) {
-      if (retryTimer && !swept && endUnconfirmed(turn.ref)) {
+      if (!swept && leftUnconfirmed(turn.ref)) {
         swept = true;
         clearTimeout(retryTimer);
         retrySweep();
@@ -1472,7 +1482,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // is away says 502, 504 or 52x.
       if (/^Unexpected server response: (4\d\d|503)$/.test(error.message)) turnedAway = true;
     });
-    socket.on('close', () => {
+    socket.on('close', (code) => {
+      if (code === 1013) turnedAway = true; // `busy`: too many handshakes, told after the upgrade.
       clearInterval(heartbeat);
       reads.close();
       if (control === socket) control = undefined;
