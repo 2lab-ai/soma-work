@@ -18,6 +18,7 @@ import { type ProjectBoard, waitingInLine } from '../board';
 import { type Project, type ProjectTask, projectVault } from '../vault';
 import type { ProjectOrderSend } from './order-route';
 import { type ChatFileData, type ChatHost, fitsWait, type OrderSent, type TaskWait } from './port';
+import { reminderMessage } from './reminder';
 import type { ChatOrder } from './store';
 import { saidIn } from './words';
 
@@ -67,6 +68,12 @@ export interface ChatHostDeps {
   modelOf(project: Project, userId: string): Pick<HostToolTurnInput, 'model' | 'effort'>;
   think(input: Parameters<ChatHost['think']>[0]): Promise<HostToolTurnResult>;
   heard(projectId: string, growing: boolean): void;
+  /** Whether a person is told in Slack of a wait of this kind. */
+  hears(userId: string, kind: TaskWait['kind']): boolean;
+  /** A Slack DM. */
+  tell(userId: string, message: { text: string; blocks: object[] }): Promise<unknown>;
+  /** The project's page, with its host; none while no page is up. */
+  pageOf(projectId: string): string | undefined;
 }
 
 const recordOf = (project: Project, taskId: string): ProjectTask | undefined =>
@@ -248,6 +255,13 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     nameOf: deps.nameOf,
     account: async (project, userId) => ({ ...(await deps.account(userId)), ...deps.modelOf(project, userId) }),
     think: deps.think,
+    remind: async (project, userId, waits) => {
+      const heard = waits.filter(({ kind }) => deps.hears(userId, kind));
+      if (!heard.length) return;
+      const page = deps.pageOf(project.id);
+      const linkOf = (taskId: string) => page && `${page}#task=${encodeURIComponent(taskId)}`;
+      await deps.tell(userId, reminderMessage(project.name, heard, linkOf));
+    },
     changed: (projectId) => deps.heard(projectId, false),
     growing: (projectId) => deps.heard(projectId, true),
   };

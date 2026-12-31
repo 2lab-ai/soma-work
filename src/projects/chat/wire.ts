@@ -17,8 +17,10 @@ import {
 import { offeredNewTaskModels } from '../../conversation/new-task-provider';
 import { boardsOnce } from '../../conversation/project-views';
 import { getConversation } from '../../conversation/recorder';
+import { getProjectUrl } from '../../conversation/web-server';
 import { readWorkLog } from '../../conversation/work-log';
 import { DATA_DIR } from '../../env-paths';
+import { isEnvironmentUser } from '../../env-users';
 import { getInstructionApprovals } from '../../instruction-approval';
 import { Logger } from '../../logger';
 import { hostPricing } from '../../metrics/host-pricing-catalog';
@@ -73,8 +75,18 @@ export function modelOf(project: Project, userId: string): ReturnType<ChatHostDe
   return { model, effort: levels.some((level) => level === wanted) ? wanted : clampEffortToSupported(levels, wanted) };
 }
 
+/**
+ * Who gets a DM for what waits (`ChatHostDeps.hears`): everyone but who switched DMs off (`notify off`), and an
+ * environment, which is nobody. Who switched them on has the DM of the turn that ended with the question already.
+ */
+export function hears(userId: string, kind: 'question' | 'permission'): boolean {
+  if (isEnvironmentUser(userId)) return false;
+  const dm = userSettingsStore.getUserSettings(userId)?.notification?.slackDm;
+  return dm !== false && !(dm && kind === 'question');
+}
+
 /** What only the bot's entry has. */
-export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend'>;
+export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend' | 'tell'>;
 
 export function startProjectChats(wiring: ChatWiring): ProjectChats {
   const cwd = path.join(DATA_DIR, 'project-chat-cwd');
@@ -104,6 +116,8 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
       return runHostToolTurn({ ...input, cwd, prices: hostPricing });
     },
     heard: projectChatChanged,
+    hears,
+    pageOf: getProjectUrl,
   });
   const chats = new ProjectChats(host);
   setProjectChats(chats);

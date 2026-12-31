@@ -98,6 +98,11 @@ export class OrderDesk {
     return fitsWait(order, this.host.waitsFor(task.taskId)) ? undefined : NOT_ASKED;
   }
 
+  /** Whether others read this task who may not know of all that was read: only a person's own words go there. */
+  readByOthers(project: Project, about: Iterable<string>, task: ProjectTaskView): boolean {
+    return !this.mayRead(project, [...about], task);
+  }
+
   private mayRead(project: Project, about: readonly string[] | undefined, room: Room): boolean {
     if (!about?.length) return true;
     const tasks = byNumber(this.host.board(project));

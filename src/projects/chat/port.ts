@@ -24,6 +24,14 @@ export interface TaskWait {
   at?: number;
 }
 
+/** A task that waits for a person, as they are told of it. A permission's own words are read where it is given. */
+export interface Reminder {
+  taskId: string;
+  title: string;
+  kind: TaskWait['kind'];
+  text?: string;
+}
+
 /** Whether an order is what the task waits for: the answer to this very question, or work when it asks nothing. */
 export const fitsWait = ({ answers }: Pick<ChatOrder, 'answers'>, wait: TaskWait | undefined): boolean =>
   wait ? wait.kind === 'question' && wait.id === answers : answers === undefined;
@@ -69,6 +77,8 @@ export interface ChatHost {
   /** The account a turn runs on. Throws `LlmuxUnavailableError`, whose words are for the person. */
   account(project: Project, userId: string): Promise<Pick<HostToolTurnInput, 'env' | 'model' | 'effort'>>;
   think(input: Omit<HostToolTurnInput, 'cwd' | 'prices'>): Promise<HostToolTurnResult>;
+  /** Tell a person in Slack, in one message, what waits for them. Asked once for each wait, whatever comes of it. */
+  remind(project: Project, userId: string, waits: readonly Reminder[]): Promise<void>;
   /** Something a page shows of the chat changed. */
   changed(projectId: string): void;
   /** The reply that is being written grew. */

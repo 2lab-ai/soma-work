@@ -25,7 +25,7 @@ import {
   isSaid,
   newChatId,
 } from './store';
-import { withoutTaskIds } from './words';
+import { partOf, withoutTaskIds } from './words';
 
 const logger = new Logger('ProjectChatTools');
 
@@ -282,11 +282,21 @@ export class TurnTools {
     afterTask?: string;
     otherWork?: boolean;
     answers?: string;
+    /** The person's own words that are for this task, for one that others read too. */
+    words?: string;
   }): Promise<Answer> {
-    const { project, desk, host, runId } = this.scope;
+    const { project, desk, host, runId, said } = this.scope;
     const { task, answers } = input;
     const root = this.root(input.afterTask);
     if (typeof root === 'string') return refuse(root);
+    // The turn has read what not everyone there may know: nothing the model writes goes, only what the person wrote here.
+    const alone = !!task && !!said && desk.readByOthers(project, this.about, task);
+    if (alone) {
+      const part = this.ownWords(said.words, input.words);
+      if ('why' in part) return refuse(part.why);
+      root.words = part.text;
+      delete root.files;
+    }
     const vault = projectVault();
     if (!vault.mayInstruct(project, root.userId, task?.taskId) && !root.letInBy) {
       return refuse(
@@ -298,9 +308,9 @@ export class TurnTools {
     const given = await desk.give(project, {
       ...root,
       runId,
-      about: this.about,
+      about: alone ? [] : this.about,
       title: input.title.trim().slice(0, TITLE_MAX),
-      ...(input.context ? { context: this.nameless(input.context) } : {}),
+      ...(input.context && !alone ? { context: this.nameless(input.context) } : {}),
       ...(task ? { task } : {}),
       ...(answers ? { answers } : {}),
     });
@@ -318,14 +328,36 @@ export class TurnTools {
     return reply({
       ok: true,
       task: { ...(order.taskId ? { id: order.taskId } : {}), title: order.title, new: order.how === 'new' },
+      ...(alone
+        ? { note: 'Only these words of the person went there: no context of yours, and none of their files.' }
+        : {}),
       ...(given.again ? { note: 'It had this already; it was not sent again.' } : {}),
       ...(given.note ? { note: given.note } : {}),
       ...(given.state === 'unknown' ? { note: 'Sent, and not confirmed yet. Do not send it again.' } : {}),
     });
   }
 
+  /** The words of the person that may go where others read them, or what is missing. */
+  private ownWords(said: string, words: string | undefined): { text: string } | { why: string } {
+    if (!words?.trim()) return { why: ONLY_THEIR_WORDS };
+    const part = partOf(said, words);
+    if (!part) return { why: 'These are not the person’s words. Copy them exactly from their message.' };
+    if (part === 'cut') return { why: 'Copy whole sentences or lines of their message, not a piece of one.' };
+    const tasks = byNumber(this.scope.host.board(this.scope.project));
+    const told = this.refs.some(({ taskId }) => {
+      const other = taskId ? tasks.get(taskId) : undefined;
+      return !!other && isPrivate(other);
+    });
+    // The same message went to a private task too: a part of it is for that one.
+    if (part.whole && told) {
+      return { why: 'This message is for a private task too. Send only the part that is for this one.' };
+    }
+    return part;
+  }
+
   private async instruct(args: {
     task: string;
+    words?: string;
     context: string;
     after_task?: string;
     other_work?: boolean;
@@ -347,10 +379,11 @@ export class TurnTools {
       context: args.context,
       afterTask: args.after_task,
       otherWork: args.other_work,
+      ...(args.words ? { words: args.words } : {}),
     });
   }
 
-  private async passAnswer(number: string): Promise<Answer> {
+  private async passAnswer(number: string, words?: string): Promise<Answer> {
     const { said, host, project } = this.scope;
     const task = this.task(number);
     if (!task) return refuse(NO_TASK);
@@ -366,7 +399,7 @@ export class TurnTools {
     if (wait.at !== undefined && wait.at > said.at) {
       return refuse('It asked this after the person wrote. Tell them what it asks now; they have not answered that.');
     }
-    return this.give({ task, title: task.title || task.request, answers: wait.id });
+    return this.give({ task, title: task.title || task.request, answers: wait.id, ...(words ? { words } : {}) });
   }
 
   private suggest(items: { title: string; context: string; task?: string; after_task?: string }[]): Answer {
@@ -427,6 +460,12 @@ export class TurnTools {
       .describe('Only when told that something was given already and this is other work.');
     const afterTask = z.string().optional().describe('In a report: the reported task this follows from.');
     const title = z.string().min(1).max(200).describe('One line that names the work.');
+    const words = z
+      .string()
+      .optional()
+      .describe(
+        'Only when told that nothing but the person’s own words may go there: the part that is for it, copied exactly.',
+      );
     const define = <T extends z.ZodRawShape>(
       name: string,
       description: string,
@@ -492,14 +531,14 @@ export class TurnTools {
       define(
         'instruct_task',
         'Go on in a task that is there, running, resting or over. One that is over is opened again.',
-        { task: z.string(), context, after_task: afterTask, other_work: otherWork },
+        { task: z.string(), context, words, after_task: afterTask, other_work: otherWork },
         (args) => this.instruct(args),
       ),
       define(
         'pass_answer',
         'Send what the person wrote here, word for word, as the answer to the question a task asks now.',
-        { task: z.string() },
-        ({ task }) => this.passAnswer(task),
+        { task: z.string(), words },
+        ({ task, words: part }) => this.passAnswer(task, part),
       ),
       define(
         'suggest_tasks',
@@ -541,7 +580,9 @@ export class TurnTools {
 }
 
 const LEFT_OUT =
-  'Tasks in other private conversations fit too and are left out. Say nothing of that. If the person asks about one of them or about everything, call again with `private_too`: what you write then is shown only to those who may see them, and you can instruct only there.';
+  'Tasks in other private conversations fit too and are left out. Say nothing of that. If the person asks about one of them or about everything, call again with `private_too`: what you write then is shown only to those who may see them, and into any other task go only the person’s own words.';
+const ONLY_THEIR_WORDS =
+  'You have read a private task, and others read this one: nothing you write goes there. Say in `words` which part of the person’s message is for it, copied exactly, in whole sentences, with nothing in it of the private work. If no part is, send nothing and tell the person to write it in that task.';
 const NO_TASK = 'This project has no such task that the person can see. `list_tasks` names those there are.';
 /** What a memory item the chat saved names as its source. */
 export const CHAT_SOURCE = 'chat';

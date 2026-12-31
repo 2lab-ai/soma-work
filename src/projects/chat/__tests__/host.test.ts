@@ -98,6 +98,9 @@ beforeEach(() => {
     modelOf: () => ({ model: 'm' }),
     think: async () => ({ end: 'done', text: '' }),
     heard: () => {},
+    hears: () => true,
+    tell: async () => {},
+    pageOf: () => undefined,
   };
 });
 afterEach(() => {

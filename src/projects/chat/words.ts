@@ -73,6 +73,28 @@ export const withoutTaskIds = (text: string, ids: Iterable<string>): string =>
 /** Said alone: there is nothing to tell the person. */
 export const NOTHING_NEW = 'NOTHING_NEW';
 
+/**
+ * The part of what a person wrote that has these words, as they wrote it; undefined when it is not theirs. `cut`: it is,
+ * but not in whole sentences or lines, which could turn what it says around ("do not merge" without its end).
+ */
+export function partOf(said: string, words: string): { text: string; whole: boolean } | 'cut' | undefined {
+  const wanted = words.normalize('NFC').trim().split(/\s+/).filter(Boolean);
+  if (!wanted.length) return undefined;
+  const all = said.normalize('NFC').trim();
+  const pattern = wanted.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+');
+  let cut = false;
+  for (const found of all.matchAll(new RegExp(pattern, 'g'))) {
+    const [text] = found;
+    const before = all.slice(0, found.index);
+    const after = all.slice(found.index + text.length);
+    const starts = !before.trim() || /(\n|[.!?。…,;]\s)\s*$/.test(before);
+    const ends = !after.trim() || /[.!?。…,;]$/.test(text) || /^\s*\n/.test(after);
+    if (starts && ends) return { text, whole: text === all };
+    cut = true;
+  }
+  return cut ? 'cut' : undefined;
+}
+
 /** The same words again are the same order, however they are spaced. */
 export const sameWords = (text: string): string => text.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
 

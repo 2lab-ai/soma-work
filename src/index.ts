@@ -43,6 +43,7 @@ registerSkillStore({
 // #771 — the English display catalogs (dashboard pages, Slack text): loading registers them.
 import '@soma/common/i18n-en';
 import { App, LogLevel, SocketModeReceiver } from '@slack/bolt';
+import { runWithDisplayLang } from '@soma/common/i18n';
 import { createCwdReader } from '@soma/common/process-sampler/cwd-reader';
 import { runReadOnly } from '@soma/common/process-sampler/read-only';
 import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
@@ -1459,6 +1460,11 @@ async function start() {
           stillFits,
         }),
       queuedSend: (sessionKey, clientRef) => slackHandler.queuedSend(sessionKey, clientRef),
+      tell: (userId, { text, blocks }) =>
+        runWithDisplayLang(userSettingsStore.getUserDisplayLanguage(userId), async () => {
+          const slackApi = slackHandler.getSlackApi();
+          return slackApi.postMessage(await slackApi.openDmChannel(userId), text, { blocks });
+        }),
     });
 
     // Connect dashboard: real-time task updates

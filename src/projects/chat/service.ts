@@ -19,7 +19,7 @@ import { type Project, projectVault, type TaskCut } from '../vault';
 import { isAtHome, isPrivate, seesPost } from './access';
 import { fileBlock, keepChatFile, readChatFile } from './files';
 import { OrderDesk, type OrderGiven } from './orders';
-import type { ChatFileData, ChatHost } from './port';
+import type { ChatFileData, ChatHost, Reminder, TaskWait } from './port';
 import {
   type ChatEvent,
   type ChatFile,
@@ -42,6 +42,8 @@ const logger = new Logger('ProjectChat');
 export const NEWS_QUIET_MS = 8_000;
 export const NEWS_WAIT_MAX_MS = 30_000;
 export const LOOK_AGAIN_MS = 30_000;
+/** Whoever is at the page answers there: only what waits longer than this is told in Slack. */
+export const REMIND_AFTER_MS = 60_000;
 const STEPS_MAX = 40;
 const TRIES_MAX = 3;
 const RETRY_MS = 5 * 60_000;
@@ -59,6 +61,10 @@ const NO_IDEA = '이 제안은 여기서 시작할 수 없습니다. 채팅에 �
 
 /** The end of a task's turn, by the turn: the same end has the same number however often it is told. */
 export const endId = (taskId: string, turnAt: number): string => `${taskId}:${turnAt}`;
+
+/** A task's wait, by what it waits with: another question of the same task has another number. */
+const waitId = (taskId: string, wait: TaskWait): string => `${taskId}:${wait.id}`;
+const isWait = ({ kind }: ChatEvent): boolean => kind === 'question' || kind === 'permission';
 
 /** The turn of a task the bot went down in. */
 const cutEvent = (taskId: string, { since, at, request }: TaskCut): Omit<ChatEvent, 'state' | 'postId'> => ({
@@ -276,7 +282,7 @@ export class ProjectChats {
     for (const { taskId, group, sessionKey } of this.host.board(project).tasks) {
       const wait = group === 'answer' && sessionKey ? this.host.waitsFor(taskId) : undefined;
       if (!wait) continue;
-      chat.addEvent({ id: `${taskId}:${wait.id}`, taskId, kind: wait.kind, at: this.now(), detail: wait.text });
+      chat.addEvent({ id: waitId(taskId, wait), taskId, kind: wait.kind, at: this.now(), detail: wait.text });
     }
   }
 
@@ -388,7 +394,10 @@ export class ProjectChats {
   }
 
   private lookAgain(): void {
-    for (const [projectId, live] of this.live) void this.findOrders(projectId, live);
+    for (const [projectId, live] of this.live) {
+      void this.findOrders(projectId, live);
+      this.remind(projectId, live);
+    }
     this.look();
   }
 
@@ -398,6 +407,41 @@ export class ProjectChats {
       if (project && settled && chat.exists() && (await desk.finish(project, false))) this.changed(projectId);
     } catch (error) {
       logger.error('A project’s open orders were not looked for', { projectId, error });
+    }
+  }
+
+  /**
+   * What has waited for a person for a while is told them in Slack, once: a question, a permission. All other news stays
+   * in the chat. Also while the chat answers someone: the task waits all the same.
+   */
+  private remind(projectId: string, { chat, settled }: Live): void {
+    try {
+      const project = this.active(projectId);
+      if (!project || !settled || this.down || !chat.exists() || !chat.read().openedAt) return;
+      this.noteWaits(project, chat);
+      const tasks = byNumber(this.host.board(project));
+      const people = new Map<string, Reminder[]>();
+      const due: string[] = [];
+      for (const event of chat.read().events) {
+        if (event.remindedAt !== undefined || this.now() - event.at < REMIND_AFTER_MS) continue;
+        const wait = isWait(event) ? this.host.waitsFor(event.taskId) : undefined;
+        const task = tasks.get(event.taskId);
+        if (!wait || !task || event.id !== waitId(event.taskId, wait)) continue;
+        due.push(event.id);
+        const userId = task.ownerId || project.ownerId;
+        const title = task.title || task.request;
+        const said = wait.kind === 'question' ? { text: wait.text } : {};
+        people.set(userId, [...(people.get(userId) ?? []), { taskId: task.taskId, title, kind: wait.kind, ...said }]);
+      }
+      if (!due.length) return;
+      chat.reminded(due);
+      for (const [userId, waits] of people) {
+        this.host
+          .remind(project, userId, waits)
+          .catch((error) => logger.warn('A person was not told what waits for them', { projectId, userId, error }));
+      }
+    } catch (error) {
+      logger.error('What waits in a project was not looked for', { projectId, error });
     }
   }
 
@@ -482,7 +526,7 @@ export class ProjectChats {
     const tasks = byNumber(this.host.board(project));
     const over: string[] = [];
     const ready = pending.filter((event) => {
-      if (event.kind === 'question' || event.kind === 'permission') {
+      if (isWait(event)) {
         const wait = this.host.waitsFor(event.taskId);
         const open = wait?.kind === event.kind;
         if (!open) over.push(event.id);

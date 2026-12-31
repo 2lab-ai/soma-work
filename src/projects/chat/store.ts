@@ -100,6 +100,8 @@ export interface ChatEvent {
   state: 'pending' | 'told' | 'dropped';
   /** The post that told it; none when there was nothing to say. */
   postId?: string;
+  /** When its person was told in Slack that it waits. */
+  remindedAt?: number;
 }
 
 /** A task by the numbers it has and had, and the thread it runs in (`ProjectTaskView`). */
@@ -508,6 +510,13 @@ export class ChatStore {
 
   pending(): ChatEvent[] {
     return this.read().events.filter(isPending);
+  }
+
+  /** Its person is told in Slack now. Written before it is sent: twice would be worse than not. */
+  reminded(ids: readonly string[]): void {
+    this.change((next) => {
+      for (const event of next.events) if (ids.includes(event.id)) event.remindedAt = this.now();
+    });
   }
 
   /** What there is no longer a reason to tell: a question that was answered. */
