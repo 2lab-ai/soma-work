@@ -46,6 +46,7 @@ import { ClaudeHandler } from '../claude-handler';
 import type { McpManager } from '../mcp-manager';
 import {
   type NodeTurnNotStarted,
+  noteNodeOfflineBeforeSpawn,
   noteNodeTurnNotStarted,
   setNodeRunLine,
   setUserNodeDirectory,
@@ -82,12 +83,17 @@ function card(over: Partial<ConversationSession> = {}, ran = true): Conversation
 }
 
 /** Each try does the next of these; `opens`: the CLI opens the turn and answers. */
-function tries(...plan: Array<NodeTurnNotStarted | 'opens' | 'fails' | 'opens, then fails'>): void {
+function tries(...plan: Array<NodeTurnNotStarted | 'offline' | 'opens' | 'fails' | 'opens, then fails'>): void {
   queryMock.mockImplementation(({ prompt, options }: { prompt: AsyncIterable<any>; options: any }) => {
     const step = plan.shift();
     const frames = (async function* () {
       const opening = (await prompt[Symbol.asyncIterator]().next()).value;
       asked.push({ text: opening.message.content, resumeSessionAt: options.resumeSessionAt });
+      if (step === 'offline') {
+        online = false;
+        noteNodeOfflineBeforeSpawn(KEY); // the hub: it is not there, though it was at the gate
+        throw new Error('node node_a is not online');
+      }
       if (step === 'lost' || step === 'earlier-run') {
         noteNodeTurnNotStarted(KEY, step);
         throw new Error('the connection to the node was lost, and what the CLI said of it');
@@ -225,6 +231,17 @@ describe('a turn that did not start on its node', () => {
     expect(asked).toHaveLength(2);
     await pass(31_000);
     expect(turn).toMatchObject({ over: true, error: undefined });
+  });
+
+  it('… also one that went just before the question to it', async () => {
+    tries('offline', 'opens');
+    const turn = runTurn(card());
+    await pass(5_000);
+    expect(asked).toHaveLength(1);
+    online = true;
+    await pass(1_000);
+    expect(turn).toMatchObject({ over: true, error: undefined });
+    expect(asked.map((one) => one.text)).toEqual(['send the report', 'send the report']);
   });
 
   it('… an hour at most over all its tries; then the gate says that the node is off', async () => {

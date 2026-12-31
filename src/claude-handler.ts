@@ -113,9 +113,11 @@ import {
   bindPendingPlacementRepo,
   cardNodeState,
   fallBackToMain,
+  hasRunOnNode,
   type NodeTurnNotStarted,
   nodeOfflineFallbackText,
   nodeRunStarted,
+  noteNodeTurnNotStarted,
   pinNodePlacement,
   takeNodeOfflineBeforeSpawn,
   takeNodeTurnNotStarted,
@@ -2914,6 +2916,9 @@ export class ClaudeHandler implements TurnSteeringPort {
               sessionKey,
             });
             this.sessionRegistry.saveSessions();
+          } else if (hasRunOnNode(session)) {
+            // It was there at the gate a moment ago: the same as a connection that went before the start (#1768).
+            noteNodeTurnNotStarted(sessionKey, 'lost');
           }
         }
         // Attach stderr content to error so downstream handlers can inspect it
