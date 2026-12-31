@@ -602,7 +602,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
         if (link !== next || ready) return;
         const reason = `no resume from the other side within ${Math.round(handshakeMs / 1000)} s`;
         link = undefined;
-        lost(reason);
+        lost(reason, { initiatedLocally: true, reason, lost: true }); // The peer is silent past the bound.
         next.close(reason);
       }, handshakeMs);
       handshakeTimer.unref?.();

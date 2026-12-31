@@ -173,9 +173,10 @@ export interface CliProcessLedger {
   list(): TurnRecord[];
   /**
    * What on record may be a CLI of this session that still runs: `cli`, one that started; or a record (or the folder) that
-   * cannot be read, which counts for every session, since whose it is cannot be told.
+   * cannot be read, which counts for every session, since whose it is cannot be told. `withinMs`: an answer from a look
+   * that old is good enough (many turns that wait ask together, and a look reads every record).
    */
-  leftFor(sessionKey: string): 'cli' | UnreadableRecord | undefined;
+  leftFor(sessionKey: string, withinMs?: number): 'cli' | UnreadableRecord | undefined;
 }
 
 export function createCliProcessLedger(runDir: string): CliProcessLedger {
@@ -188,6 +189,37 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
   const write = (record: TurnRecord) => {
     makeDir(runDir, 0o700);
     writeFileAtomic(file(record.runId), `${JSON.stringify(record)}\n`, 0o600);
+    lastLook = undefined;
+  };
+  /** What {@link CliProcessLedger.leftFor} saw last. Only this process writes records here: a write ends it. */
+  let lastLook: ({ readonly at: number } & ReturnType<typeof look>) | undefined;
+  /** The sessions with a CLI on record, and the first record (or the folder) nobody can read. */
+  const look = (): { readonly sessions: ReadonlySet<string>; readonly unreadable?: UnreadableRecord } => {
+    const sessions = new Set<string>();
+    let names: string[];
+    try {
+      names = fs.readdirSync(runDir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { sessions };
+      return { sessions, unreadable: { unreadable: runDir, reason: (error as Error).message } };
+    }
+    let unreadable: UnreadableRecord | undefined;
+    for (const name of names) {
+      const match = name.match(RECORD);
+      if (!match) continue;
+      const full = path.join(runDir, name);
+      let reason = 'it is not a turn record';
+      try {
+        const record = parseRecord(JSON.parse(fs.readFileSync(full, 'utf8')), match[1]);
+        if (record?.state === 'spawned') sessions.add(record.sessionKey);
+        if (record) continue;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; // Gone meanwhile.
+        reason = (error as Error).message;
+      }
+      unreadable ??= { unreadable: full, reason };
+    }
+    return { sessions, unreadable };
   };
   return {
     prepare(record) {
@@ -233,33 +265,10 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
       }
       return out;
     },
-    leftFor(sessionKey) {
-      let names: string[];
-      try {
-        names = fs.readdirSync(runDir);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-        return { unreadable: runDir, reason: (error as Error).message };
-      }
-      let cli = false;
-      let unreadable: UnreadableRecord | undefined;
-      for (const name of names) {
-        const match = name.match(RECORD);
-        if (!match) continue;
-        const full = path.join(runDir, name);
-        let reason = 'it is not a turn record';
-        try {
-          const record = parseRecord(JSON.parse(fs.readFileSync(full, 'utf8')), match[1]);
-          if (record?.state === 'spawned' && record.sessionKey === sessionKey) cli = true;
-          if (record) continue;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; // Gone meanwhile.
-          reason = (error as Error).message;
-        }
-        unreadable ??= { unreadable: full, reason };
-      }
+    leftFor(sessionKey, withinMs = 0) {
+      if (!lastLook || performance.now() - lastLook.at >= withinMs) lastLook = { at: performance.now(), ...look() };
       // The unreadable one first: the session's own CLI ends by itself, that one is there until somebody removes it.
-      return unreadable ?? (cli ? 'cli' : undefined);
+      return lastLook.unreadable ?? (lastLook.sessions.has(sessionKey) ? 'cli' : undefined);
     },
   };
 }

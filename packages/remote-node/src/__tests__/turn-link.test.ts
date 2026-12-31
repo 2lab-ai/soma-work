@@ -466,7 +466,7 @@ describe('the resumable turn link — review round 1 (G1 · G3 · G4 · G5/G6 ·
     main.attach(pair.a);
     vi.advanceTimersByTime(501);
     expect(seen.closes).toEqual([
-      expect.objectContaining({ neverOpened: true, reason: expect.stringMatching(/no resume/) }),
+      { initiatedLocally: true, reason: expect.stringMatching(/no resume/), neverOpened: true, lost: true },
     ]);
   });
 

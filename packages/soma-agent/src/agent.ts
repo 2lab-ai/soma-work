@@ -681,7 +681,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
    */
   const leftOfSession = (sessionKey: string) => {
     for (const turn of turns.values()) if (turn.ref.sessionKey === sessionKey) return 'turn';
-    return ledger.leftFor(sessionKey);
+    return ledger.leftFor(sessionKey, timing.earlierTurnLookMs);
   };
 
   /** The records nobody can read that the log has named: each once, not at every look. */
@@ -1055,6 +1055,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
           // nothing is paused after. Its pid is no longer the CLI's to root the tree at.
           turn.cliExited = true;
           processes.release();
+          // From here on what is left is known by these names only: an agent killed meanwhile leaves them to the next one.
+          keepNoted(runId);
           return;
         case 'exited':
           // RN-6 — the CLI is gone (its pid may be another program's soon); a release still owed is retried here.
@@ -1248,7 +1250,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
   /** `turnedAway`: the main host was there and did not take this node; `lost`: it had taken it. */
   const scheduleReconnect = (turnedAway: boolean, lost: boolean) => {
     if (finishing || reconnectTimer) return;
-    const soon = !turnedAway && lostAt !== undefined && performance.now() - lostAt < timing.reconnectSoonMs;
+    if (lostAt !== undefined && performance.now() - lostAt >= timing.reconnectSoonMs) {
+      // Those minutes are over: the back-off starts at its first step, whatever was refused in them.
+      lostAt = undefined;
+      attempt = 0;
+    }
+    const soon = !turnedAway && lostAt !== undefined;
     const delay = reconnectDelay(soon ? 0 : attempt, {
       initialMs: soon ? timing.reconnectSoonStepMs : timing.reconnectInitialMs,
       maxMs: timing.reconnectMaxMs,

@@ -26,7 +26,7 @@ import {
   waitFor,
 } from '../__fixtures__/agent-harness';
 import type { FakeRegistry } from '../__fixtures__/fake-registry';
-import { createCliProcessLedger, newRunId, processStartTime } from '../cli-processes';
+import { createCliProcessLedger, newRunId, processStartTime, sweepOrphanClis } from '../cli-processes';
 import { readCredentials } from '../credentials';
 import { EXIT_REVOKED } from '../exit-codes';
 import { type RunCommand, ServiceError, uninstallService } from '../launchd';
@@ -235,10 +235,30 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(createCliProcessLedger(h.paths.run).list()).toEqual([{ ...before, noted: [[child, started]] }]);
   });
 
-  it('revoked: a helper only the executor had seen is ended with the CLI, before the agent leaves', async () => {
-    const agent = h.start({ timing: { ...FAST, killGraceMs: 20_000 } });
+  // An agent that is killed while the executor still waits for the end leaves this record to the next one.
+  it('… and before the first signal of that end: a sweep that has only the record then finds the helper too', async () => {
+    h.start({ timing: { ...FAST, killGraceMs: 20_000 } });
     await h.main.waitFor('hello');
-    const { channel, turn } = await h.turn({ sessionKey: 'sess-helper', turnId: 'helper-2' });
+    const { pid, child } = await stubbornHelper('helper-3');
+    const left = fs.mkdtempSync(path.join(os.tmpdir(), 'left-by-an-agent-'));
+    try {
+      const record = () => createCliProcessLedger(h.paths.run).list()[0] as { noted?: unknown };
+      await waitFor(() => record().noted !== undefined, 5_000, 'the helper on record');
+      expect([isProcessAlive(pid), isProcessAlive(child)]).toEqual([false, true]);
+      for (const name of fs.readdirSync(h.paths.run)) {
+        if (name.startsWith('turn-')) fs.copyFileSync(path.join(h.paths.run, name), path.join(left, name));
+      }
+      const result = await sweepOrphanClis(left, { graceMs: 200 });
+      expect(result).toMatchObject({ ended: [expect.any(String)], kept: [] });
+      expect(isProcessAlive(child)).toBe(false);
+    } finally {
+      fs.rmSync(left, { recursive: true, force: true });
+    }
+  });
+
+  /** A CLI that has just ended and left a helper in a session of its own, without the marker, that ignores SIGTERM. */
+  async function stubbornHelper(turnId: string): Promise<{ pid: number; child: number }> {
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-helper', turnId });
     channel.send({
       type: 'spawn',
       cwd: path.join(h.credentials.workRoot, 'helper'),
@@ -248,11 +268,18 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       turnId: channel.turnId,
     });
     await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
-    const { pid, child } = JSON.parse(turn.stdout()) as { pid: number; child: number };
-    strays.push(child);
+    const pids = JSON.parse(turn.stdout()) as { pid: number; child: number };
+    strays.push(pids.child);
     // The CLI goes, its helper stays and does not hear SIGTERM: the executor waits out its grace.
     channel.send({ type: 'kill', signal: 'SIGTERM' });
-    await waitFor(() => !isProcessAlive(pid), 15_000, 'the CLI to end');
+    await waitFor(() => !isProcessAlive(pids.pid), 15_000, 'the CLI to end');
+    return pids;
+  }
+
+  it('revoked: a helper only the executor had seen is ended with the CLI, before the agent leaves', async () => {
+    const agent = h.start({ timing: { ...FAST, killGraceMs: 20_000 } });
+    await h.main.waitFor('hello');
+    const { child } = await stubbornHelper('helper-2');
     expect(isProcessAlive(child)).toBe(true);
     h.main.revoke(h.credentials.nodeId);
     expect(await agent.done).toBe(EXIT_REVOKED);

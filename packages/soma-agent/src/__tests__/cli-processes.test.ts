@@ -228,6 +228,21 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       expect(ledger.leftFor('b')).toBeUndefined();
     });
 
+    // Bot review of #1768 at 798dd1c6: 32 turns may wait, and each asks ten times a second at first.
+    it('many that ask together share one look, and a record written here is in it at once', () => {
+      const dir = runDir();
+      const ledger = createCliProcessLedger(dir);
+      ledger.record(spawned(1, 'a'));
+      expect(ledger.leftFor('a', 60_000)).toBe('cli');
+      fs.rmSync(fileOf(dir, 1)); // behind its back: only a new look sees that
+      expect(ledger.leftFor('a', 60_000)).toBe('cli');
+      expect(ledger.leftFor('b', 60_000)).toBeUndefined();
+      ledger.record(spawned(2, 'b'));
+      expect(ledger.leftFor('b', 60_000)).toBe('cli');
+      fs.rmSync(fileOf(dir, 2));
+      expect(ledger.leftFor('b')).toBeUndefined();
+    });
+
     it.each([
       ['cannot be parsed', '{"state":"spaw', /JSON/],
       ['is no record', '{}', /not a turn record/],

@@ -454,6 +454,15 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
       await waitFor(() => waits().length >= 6, 10_000, 'two waits after those minutes');
       expect(waits()).toEqual([60, 100, 200, 400, 100, 200]);
     });
+
+    // Bot review of #1768 at 798dd1c6: the last refusal's own wait can be longer than what is left of those minutes.
+    it('… also when a refusal was the last thing heard in them', async () => {
+      await lost({ ...TIMING, reconnectSoonMs: 700 }, '503 Service Unavailable');
+      await waitFor(() => waits().length >= 4, 5_000, 'three refusals');
+      main.away('502 Bad Gateway'); // the fourth wait (400) ends past the 700
+      await waitFor(() => waits().length >= 6, 10_000, 'two waits after those minutes');
+      expect(waits()).toEqual([60, 100, 200, 400, 100, 200]);
+    });
   });
 
   it('on stop ends every CLI through its channel at once, not by the leftover sweep', async () => {
