@@ -445,6 +445,10 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
       const looks = () => main.events.filter((e) => e.type === 'connect' && e.at >= gone).length;
       await waitFor(() => looks() >= 6, 2_000, 'six quick looks');
       expect(waits()).toEqual([60, 100, 200]);
+      // Back, and busy: from the first step again, not where the host before it had left it.
+      main.away('503 Service Unavailable');
+      await waitFor(() => waits().length >= 4, 2_000, 'the next refusal');
+      expect(waits()).toEqual([60, 100, 200, 100]);
     });
 
     it('… and past those minutes the back-off starts at its first step, not where the refusals had left it', async () => {

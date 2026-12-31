@@ -1,0 +1,390 @@
+/**
+ * #1768 — a turn that did not start on its node is started again by itself (`ClaudeHandler.streamOrdinaryTurn`): the port
+ * said that nothing of it went out (`noteNodeTurnNotStarted`), so the same words, files and rollback go to the node with
+ * the next try and run once. Never the error retry's "read the thread and go on", which would replace them.
+ *
+ * The options builder and the SDK are stood in, on a clock of the test. The same with the real port and the SDK:
+ * `remote-node/__tests__/node-turn-again.test.ts`.
+ */
+import { encodeContextAnchor } from '@soma/slack/context-anchor';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { queryMock, prepared, PORT } = vi.hoisted(() => {
+  const prepared: Array<{ ownerTold?: boolean }> = [];
+  return {
+    queryMock: vi.fn(),
+    prepared,
+    PORT: { prepare: (request: { ownerTold?: boolean }) => void prepared.push(request) },
+  };
+});
+
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
+vi.mock('../auth/llmux-reachable', () => ({ assertLlmuxAnswers: vi.fn(async () => {}) }));
+vi.mock('../auth/llmux-tenant-keys', () => ({
+  ensureTenantKey: vi.fn(async (user: string) => ({ secret: `lmk-${user}`, baseUrl: 'http://127.0.0.1:3456' })),
+}));
+vi.mock('../auth/query-env-builder', async (original) => ({
+  ...(await original<typeof import('../auth/query-env-builder')>()),
+  buildQueryEnv: vi.fn((opts: { llmuxTenant?: { baseUrl: string; secret: string } }) => ({
+    env: { ANTHROPIC_BASE_URL: opts.llmuxTenant?.baseUrl, ANTHROPIC_API_KEY: opts.llmuxTenant?.secret },
+  })),
+}));
+/** What each try was built with. As the real builder: the uploads are the node's from then on, the session has none. */
+const built: Array<{ uploads: unknown }> = [];
+vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({
+  buildStreamOptions: vi.fn(async ({ session }: { session: ConversationSession }, deps: { nodeTurns: typeof PORT }) => {
+    deps.nodeTurns.prepare({});
+    built.push({ uploads: session.nodeUploads });
+    delete session.nodeUploads;
+    return { options: { model: 'claude-test', resume: session.sessionId }, getStderrBuffer: () => '' };
+  }),
+}));
+vi.mock('../remote-node/services', () => ({ getRemoteNodeServices: () => ({ nodeTurns: PORT }) }));
+
+import { NodeTurnUnavailableError } from '../agent-runtime/node-placement';
+import { ClaudeHandler } from '../claude-handler';
+import type { McpManager } from '../mcp-manager';
+import {
+  type NodeTurnNotStarted,
+  noteNodeTurnNotStarted,
+  setNodeRunLine,
+  setUserNodeDirectory,
+} from '../remote-node-placement';
+import { setRemoteNodesConfig } from '../remote-nodes-config';
+import { StreamExecutor } from '../slack/pipeline/stream-executor';
+import { asSdkQuery } from '../test-utils/fake-sdk-query';
+import type { ConversationSession } from '../types';
+
+const OWNER = 'U0OWNER1768';
+const KEY = 'C1768:7.1';
+const SID = 'a1b2c3d4-0000-4000-8000-000000001768';
+const U = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const UPLOADS = [{ source: '/tmp/report.pdf', target: 'uploads/report.pdf', size: 7 }];
+
+let online: boolean;
+let handler: ClaudeHandler;
+/** Per try: the words it was given, and its rollback. */
+let asked: Array<{ text: unknown; resumeSessionAt?: string }>;
+
+/** A card that ran on its node before (`ran`), or one before its first turn there. */
+function card(over: Partial<ConversationSession> = {}, ran = true): ConversationSession {
+  return {
+    ownerId: OWNER,
+    userId: OWNER,
+    channelId: 'C1768',
+    threadTs: '7.1',
+    isActive: true,
+    lastActivity: new Date(),
+    ...(ran ? { sessionId: SID } : {}),
+    nodePlacement: { nodeId: 'node_a', workDir: '/w/s1', placedBy: OWNER, ...(ran ? { pinnedAt: 1 } : {}) },
+    ...over,
+  } as ConversationSession;
+}
+
+/** Each try does the next of these; `opens`: the CLI opens the turn and answers. */
+function tries(...plan: Array<NodeTurnNotStarted | 'opens' | 'fails' | 'opens, then fails'>): void {
+  queryMock.mockImplementation(({ prompt, options }: { prompt: AsyncIterable<any>; options: any }) => {
+    const step = plan.shift();
+    const frames = (async function* () {
+      const opening = (await prompt[Symbol.asyncIterator]().next()).value;
+      asked.push({ text: opening.message.content, resumeSessionAt: options.resumeSessionAt });
+      if (step === 'lost' || step === 'earlier-run') {
+        noteNodeTurnNotStarted(KEY, step);
+        throw new Error('the connection to the node was lost, and what the CLI said of it');
+      }
+      if (step === 'fails' || step === undefined) throw new Error('refused on purpose');
+      yield { type: 'system', subtype: 'init', session_id: SID, model: 'claude-test', tools: [] };
+      if (step === 'opens, then fails') {
+        noteNodeTurnNotStarted(KEY, 'lost');
+        throw new Error('it had begun');
+      }
+      yield { type: 'result', subtype: 'success', result: 'done', session_id: SID, user_message_uuid: opening.uuid };
+    })();
+    return asSdkQuery(frames, { interrupt: vi.fn(async () => ({ still_queued: [], cancelled: [] })) });
+  });
+}
+
+interface Turn {
+  readonly frames: any[];
+  error: Error | undefined;
+  over: boolean;
+  readonly stop: AbortController;
+  /** The reader goes away (`Send now`). */
+  leave(): void;
+}
+
+function runTurn(session: ConversationSession): Turn {
+  const stop = new AbortController();
+  const stream = handler.streamQuery(
+    'send the report',
+    session,
+    stop,
+    undefined,
+    { user: OWNER, channel: 'C1768', threadTs: '7.1' } as never,
+    KEY,
+  );
+  const turn: Turn = { frames: [], error: undefined, over: false, stop, leave: () => void stream.return(undefined) };
+  void (async () => {
+    try {
+      for await (const frame of stream) turn.frames.push(frame);
+    } catch (error) {
+      turn.error = error as Error;
+    } finally {
+      turn.over = true;
+    }
+  })();
+  return turn;
+}
+
+/** The clock goes on by `ms`, and what is under way (a lazy import among it) gets there first and after. */
+async function pass(ms: number): Promise<void> {
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  };
+  await settle();
+  await vi.advanceTimersByTimeAsync(ms);
+  await settle();
+}
+const retried = (error: Error | undefined) =>
+  (
+    new StreamExecutor({} as never) as unknown as { isRecoverableClaudeSdkError(error: unknown): boolean }
+  ).isRecoverableClaudeSdkError(error);
+
+beforeAll(async () => {
+  await import('../remote-node/services'); // the dispatch gate loads it at the first turn
+});
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  queryMock.mockReset();
+  prepared.length = 0;
+  built.length = 0;
+  asked = [];
+  online = true;
+  setRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' });
+  setUserNodeDirectory({
+    get: (id) => ({ id, owner: OWNER, name: 'mac', workRoot: '/w' }),
+    ownedBy: () => [],
+    isOnline: () => online,
+    setSandbox: () => {
+      throw new Error('unused');
+    },
+  });
+  handler = new ClaudeHandler({ getPluginManager: () => null } as unknown as McpManager);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  setNodeRunLine(undefined);
+  setUserNodeDirectory(undefined);
+  setRemoteNodesConfig({ registration: false });
+});
+
+describe('a turn that did not start on its node', () => {
+  it('asks again by itself, after 2 s and after 30 s, with its own words and files, and runs once', async () => {
+    tries('lost', 'earlier-run', 'opens');
+    const session = card({ nodeUploads: UPLOADS });
+    const turn = runTurn(session);
+    await pass(1_900);
+    expect(asked).toHaveLength(1);
+    await pass(200);
+    expect(asked).toHaveLength(2);
+    await pass(29_000);
+    expect(asked).toHaveLength(2);
+    await pass(2_000);
+    expect(turn).toMatchObject({ over: true, error: undefined });
+    expect(asked.map((one) => one.text)).toEqual(['send the report', 'send the report', 'send the report']);
+    expect(built.map((one) => one.uploads)).toEqual([UPLOADS, UPLOADS, UPLOADS]);
+    expect(session.nodeUploads).toBeUndefined();
+    expect(turn.frames.map((frame) => frame.type)).toEqual(['system', 'result']);
+    // The node's owner hears of someone else's turn once.
+    expect(prepared.map((request) => request.ownerTold)).toEqual([undefined, true, true]);
+  });
+
+  it.each([
+    ['lost', /연결이 .*거듭 끊겼습니다/],
+    ['earlier-run', /앞 실행이 노드에서 아직 끝나지 않았습니다/],
+  ] as const)('ends after three tries in words of its own, and nothing else is run in its place: %s', async (why, words) => {
+    tries(why, why, why, 'opens');
+    const turn = runTurn(card());
+    await pass(60_000);
+    expect(asked).toHaveLength(3);
+    expect(turn.error).toBeInstanceOf(NodeTurnUnavailableError);
+    expect(turn.error?.message).toMatch(words);
+    expect(turn.error?.message).toContain('하나도 실행되지 않았습니다. 다시 보내 주세요');
+    expect(retried(turn.error)).toBe(false);
+  });
+
+  it('a node that is away: it waits for it, and that costs no try', async () => {
+    tries('lost', 'lost', 'opens');
+    const turn = runTurn(card());
+    await pass(100);
+    online = false;
+    await pass(40 * 60_000);
+    expect(asked).toHaveLength(1);
+    online = true;
+    await pass(1_000);
+    expect(asked).toHaveLength(2);
+    await pass(31_000);
+    expect(turn).toMatchObject({ over: true, error: undefined });
+  });
+
+  it('… an hour at most over all its tries; then the gate says that the node is off', async () => {
+    tries('lost', 'lost', 'opens');
+    const turn = runTurn(card());
+    await pass(100);
+    online = false;
+    await pass(40 * 60_000);
+    online = true;
+    await pass(2_000);
+    expect(asked).toHaveLength(2);
+    online = false;
+    await pass(19 * 60_000);
+    expect(turn.over).toBe(false);
+    await pass(2 * 60_000);
+    expect(asked).toHaveLength(2);
+    expect(turn.error).toBeInstanceOf(NodeTurnUnavailableError);
+    expect(turn.error?.message).toContain('오프라인');
+    expect(retried(turn.error)).toBe(false);
+  });
+
+  it('before the card’s first turn there it does not wait for a node that is away: the main host takes the request', async () => {
+    const handed: string[] = [];
+    setNodeRunLine({ handOff: (_session, key) => handed.push(key) > 0, started: () => undefined });
+    tries('lost', 'opens');
+    const session = card({}, false);
+    const turn = runTurn(session);
+    await pass(100);
+    online = false;
+    await pass(2_000);
+    expect(turn.over).toBe(true);
+    expect(handed).toEqual([KEY]);
+    expect(session.nodePlacement).toBeUndefined();
+  });
+
+  it('… and a card that was placed elsewhere while its turn waited does not get words made for that node', async () => {
+    for (const nodePlacement of [undefined, { nodeId: 'node_b', workDir: '/w/s2', placedBy: OWNER }]) {
+      asked = [];
+      tries('lost', 'opens');
+      const session = card({}, false);
+      const turn = runTurn(session);
+      await pass(100);
+      session.nodePlacement = nodePlacement;
+      await pass(5_000);
+      expect(turn.error).toBeInstanceOf(NodeTurnUnavailableError);
+      expect(asked).toHaveLength(1);
+    }
+  });
+
+  it.each([
+    ['in the pause', 1_000],
+    ['while the node is away', 5 * 60_000],
+  ])('a stop ends it %s, and nothing goes to the node any more', async (_when, after) => {
+    for (const end of [(turn: Turn) => turn.stop.abort(), (turn: Turn) => turn.leave()]) {
+      asked = [];
+      online = true;
+      tries('lost', 'opens');
+      const turn = runTurn(card());
+      await pass(100);
+      online = false;
+      await pass(after);
+      expect(turn.over).toBe(false);
+      end(turn);
+      await pass(0);
+      expect(turn).toMatchObject({ over: true, error: undefined });
+      expect(vi.getTimerCount()).toBe(0); // at once: the session's next turn waits for this one's end
+      online = true;
+      await pass(10 * 60_000);
+      expect(asked).toHaveLength(1);
+    }
+  });
+
+  const rollback = () => ({
+    contextAnchor: encodeContextAnchor({ sid: SID, epoch: 0, uuid: U(9) }),
+    compactionCount: 0,
+    pendingRewind: {
+      anchor: encodeContextAnchor({ sid: SID, epoch: 0, uuid: U(3) }),
+      label: 'before: deploy',
+      requestedAt: 500,
+      requestedBy: OWNER,
+      source: 'input' as const,
+      keptUntil: 199,
+    },
+    rewindRedo: [null],
+  });
+
+  it('a rollback it was to apply is applied by the try that starts', async () => {
+    tries('lost', 'opens');
+    const session = card(rollback());
+    const turn = runTurn(session);
+    await pass(3_000);
+    expect(turn).toMatchObject({ over: true, error: undefined });
+    expect(asked.map((one) => one.resumeSessionAt)).toEqual([U(3), U(3)]);
+    expect(session.pendingRewind).toBeUndefined();
+    expect(session.contextRewinds).toHaveLength(1);
+  });
+
+  it('… is still owed when none starts, and not when the owner took it back meanwhile', async () => {
+    tries('lost', 'lost', 'lost');
+    const session = card(rollback());
+    runTurn(session);
+    await pass(60_000);
+    expect(asked).toHaveLength(3);
+    expect(session).toMatchObject(rollback());
+
+    asked = [];
+    tries('lost', 'opens');
+    runTurn(session);
+    await pass(1_000);
+    session.pendingRewind = undefined;
+    await pass(3_000);
+    expect(asked.map((one) => one.resumeSessionAt)).toEqual([U(3), undefined]);
+  });
+
+  it('a message sent while it waits is not taken into a try that may not start: only once the CLI opened the turn', async () => {
+    tries('lost', 'opens');
+    const steer = () => handler.steerTurn(KEY, { uuid: U(1), text: 'and one more thing' });
+    const taken: boolean[] = [];
+    const query = queryMock.getMockImplementation() as (args: any) => any;
+    queryMock.mockImplementation((args: any) => {
+      const real = query(args);
+      setTimeout(() => taken.push(steer()), 0); // the query runs, and its CLI has not opened the turn
+      return real;
+    });
+    const stream = handler.streamQuery(
+      'hi',
+      card(),
+      undefined,
+      undefined,
+      { user: OWNER, channel: 'C1768' } as never,
+      KEY,
+    );
+    const first = stream.next();
+    await pass(1_000);
+    expect(steer()).toBe(false); // between two tries
+    await pass(2_000);
+    expect((await first).value).toMatchObject({ subtype: 'init' });
+    expect(taken[0]).toBe(false);
+    void stream.return(undefined);
+    await pass(10_000);
+  });
+
+  it('is not started again when it was refused on purpose, or had begun', async () => {
+    for (const how of ['fails', 'opens, then fails'] as const) {
+      asked = [];
+      tries(how, 'opens');
+      const turn = runTurn(card());
+      await pass(60_000);
+      expect(turn.over).toBe(true);
+      expect(turn.error).toBeDefined();
+      expect(asked).toHaveLength(1);
+    }
+  });
+
+  it('what an earlier turn left unread starts nothing', async () => {
+    noteNodeTurnNotStarted(KEY, 'lost');
+    tries('fails', 'opens');
+    const turn = runTurn(card());
+    await pass(60_000);
+    expect(turn.error?.message).toBe('refused on purpose');
+    expect(asked).toHaveLength(1);
+  });
+});

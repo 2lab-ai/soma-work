@@ -394,9 +394,9 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
     const second = await startEchoTurn('second', 'thread');
     await waitFor(() => second.closes.length === 1, 15_000, 'the second turn over');
-    // Not `lost`: the retry of a lost connection would send the text of a restart, and wait as long again.
+    // Not `lost`: it is there. The turn itself asks once more (`node-turn-again.test.ts`).
     expect(second.closes[0]).toEqual({ initiatedLocally: false, neverOpened: true, reason: expect.any(String) });
-    expect(second.closes[0].reason).toContain('has not ended on the node. Nothing of this request ran: send it again');
+    expect(second.closes[0].reason).toContain('has not ended on the node');
     expect(agentLog.filter((l) => l.includes('an earlier turn of its session has not ended here'))).toHaveLength(1);
     expect(cliPid('second')).toBeUndefined();
     first.input('line-2');

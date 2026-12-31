@@ -83,7 +83,7 @@ import {
   splitNodeMcpServers,
 } from '../mcp-config-builder';
 import { modelCatalog } from '../model-catalog';
-import { noteNodeOfflineBeforeSpawn } from '../remote-node-placement';
+import { noteNodeOfflineBeforeSpawn, noteNodeTurnNotStarted } from '../remote-node-placement';
 import { CallClearance } from './call-clearance';
 import type { ConversationMirror, MirrorTurn } from './conversation-mirror';
 import { BRIDGED_FILE_TOOLS, FileBridge } from './file-bridge';
@@ -502,7 +502,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           sessionKey,
           ...(request.thread ? { thread: request.thread } : {}),
         };
-        admitted = options.notifyOwner(notice).catch((error: Error) => {
+        admitted = (request.ownerTold ? Promise.resolve() : options.notifyOwner(notice)).catch((error: Error) => {
           logger.warn('The node’s owner could not be told of a turn someone else started — not started', {
             nodeId: placement.nodeId,
             sessionKey,
@@ -558,6 +558,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           const mirrorTurn = mirrorTurns.get(turnId);
           mirrorTurns.delete(turnId);
           const unwanted = new AbortController();
+          let waitedInVain = false;
           // #1534 — at the spawn: the owner told (someone else's turn), and the node still the session owner's (V5.5).
           // RN-8 (review R1 of #1627, N3) — the spawn says what the mirror holds only once its claim is made in order
           // (the previous turn on the session settled): the frame waits in the deferred channel until then.
@@ -589,8 +590,9 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
                   cliVersion,
                   unwanted: unwanted.signal,
                 })
-                .catch((error: unknown) => {
-                  if ((error as { offline?: unknown } | null)?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
+                .catch((error: { offline?: unknown; earlierTurn?: unknown } | null) => {
+                  if (error?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
+                  waitedInVain = error?.earlierTurn === true;
                   throw error;
                 })
                 .then((opened) => {
@@ -618,9 +620,13 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
                 });
             });
           const channel = deferredChannel(opened);
-          // Stopped before the node came: its token is given back now, not when it runs out.
           channel.onClose((info) => {
-            if (info.neverOpened) unwanted.abort('closed before the node came');
+            if (!info.neverOpened) return;
+            // Nothing of the turn went out: the turn itself asks again (`ClaudeHandler.streamOrdinaryTurn`). A stop closes
+            // the channel here first, and says neither.
+            if (info.lost || waitedInVain) noteNodeTurnNotStarted(sessionKey, info.lost ? 'lost' : 'earlier-run');
+            // Stopped before the node came: its token is given back now, not when it runs out.
+            unwanted.abort('closed before the node came');
           });
           const split = splitTurnChannel(channel);
           const api = createApiEndpoint({ binding, upstream, models }, (frame) => split.sendTurnFrame(frame), {

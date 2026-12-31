@@ -51,7 +51,7 @@ import { isMerePiece } from './agent-runtime/claude-code/sdk-message-to-event';
 import { ExecutionContextMissingError } from './agent-runtime/execution-context';
 import { pumpFrames } from './agent-runtime/frame-pump';
 import { ANSWER_SAID_FIELD, HELD_ANSWER_SUBTYPE } from './agent-runtime/held-answer';
-import { assertNodeTurnTenantEnv, NodeTurnUnavailableError } from './agent-runtime/node-placement';
+import { assertNodeTurnTenantEnv, type NodeTurnsPort, NodeTurnUnavailableError } from './agent-runtime/node-placement';
 import { permissionAdviceBoard, resolvePermissionAdvice } from './agent-runtime/policy/permission-advice';
 import type { SafetyClassifier } from './agent-runtime/policy/safety-classifier';
 import { buildSafetyClassifier } from './agent-runtime/policy/safety-classifier-factory';
@@ -111,11 +111,14 @@ import { getAvailablePersonas, PromptBuilder } from './prompt-builder';
 import { resolveNodeDispatch } from './remote-node-dispatch';
 import {
   bindPendingPlacementRepo,
+  cardNodeState,
   fallBackToMain,
+  type NodeTurnNotStarted,
   nodeOfflineFallbackText,
   nodeRunStarted,
   pinNodePlacement,
   takeNodeOfflineBeforeSpawn,
+  takeNodeTurnNotStarted,
 } from './remote-node-placement';
 import { haltSessionOnSafeguardFlag, type SafeguardHaltPorts } from './safeguard-external-halt';
 import { keepsFinalReply } from './session/context-rollback';
@@ -486,6 +489,34 @@ interface RunHandle {
   /** The reader stopped: set first (even before the query exists), so a query not yet started never starts. */
   abandoned: boolean;
   abandon?: () => void;
+  /** #1768 — the turn asks its node again: nothing of it went out before. */
+  nodeAskedBefore?: boolean;
+}
+
+/**
+ * #1768 — a turn that did not start on its node is started again by itself, with its own words, files and speaker: nothing
+ * of it went out (`takeNodeTurnNotStarted`), so it runs once. Three tries, as many as the error retry has; that one brings
+ * the words of a restart instead, and is for a turn that had begun.
+ */
+const NODE_TURN_TRIES = 3;
+/** The pause before the second and before the third try (ms): a node whose disk is full answers at once. */
+const NODE_TURN_AGAIN_MS = [2_000, 30_000];
+/** How long a turn waits for a node that is away, over all its tries (ms). Inside a silent turn's two hours. */
+const NODE_TURN_AWAY_MAX_MS = 60 * 60_000;
+const NODE_TURN_LOOK_MS = 1_000;
+
+/** The port for a turn that asks again: the node's owner hears of someone else's turn once. */
+const ownerToldBefore = (port: NodeTurnsPort): NodeTurnsPort => ({
+  prepare: (request) => port.prepare({ ...request, ownerTold: true }),
+});
+
+/** Nothing of the turn ran, in words none of which the error retry takes for a passing fault. */
+function nodeTurnNotStartedText(why: NodeTurnNotStarted): string {
+  const cause =
+    why === 'lost'
+      ? '노드와의 연결이 이 요청을 보내기 전에 거듭 끊겼습니다'
+      : '이 카드의 앞 실행이 노드에서 아직 끝나지 않았습니다';
+  return `${cause} — 이 요청은 하나도 실행되지 않았습니다. 다시 보내 주세요`;
 }
 
 /**
@@ -825,6 +856,11 @@ export class ClaudeHandler implements TurnSteeringPort {
        * (`slackContext.actorUnknown`). See {@link liveTurnSpeaker}.
        */
       speaker?: string;
+      /**
+       * #1768 — a node turn whose CLI has not opened yet: it may wait for its node for minutes, and a try that does not
+       * start takes what was pushed into it along. A push is refused, and the message waits for the turn to open (#956).
+       */
+      opening?: boolean;
     }
   >();
 
@@ -1647,20 +1683,96 @@ export class ClaudeHandler implements TurnSteeringPort {
     if (!slackContext?.user) {
       throw new ExecutionContextMissingError('no Slack user');
     }
-    // #1473 — an abandoned turn of this session may still be settling its held turn and closing its query (its reader
-    // gave up after a bound): this turn's query starts after that one has ended, so two CLIs never write one
-    // transcript (round 4, grok).
-    if (sessionKey) await this.awaitPreviousRunEnd(sessionKey, abortController?.signal);
-    yield* this.streamSdkQuery(
-      prompt,
-      session,
-      abortController,
-      workingDirectory,
-      slackContext,
-      sessionKey,
-      undefined,
-      run,
-    );
+    let awayLeftMs = NODE_TURN_AWAY_MAX_MS;
+    for (let tries = 1; ; tries++) {
+      if (sessionKey) {
+        // #1473 — an abandoned turn of this session may still be settling its held turn and closing its query (its
+        // reader gave up after a bound): this turn's query starts after that one has ended, so two CLIs never write one
+        // transcript (round 4, grok).
+        await this.awaitPreviousRunEnd(sessionKey, abortController?.signal);
+        takeNodeTurnNotStarted(sessionKey); // One an earlier turn left is not this turn's.
+      }
+      // What a try takes from the session: it is given back before the next one.
+      const { nodeUploads, pendingRewind, rewindRedo } = session ?? {};
+      const nodeId = session?.nodePlacement?.nodeId;
+      let begun = false;
+      try {
+        for await (const message of this.streamSdkQuery(
+          prompt,
+          session,
+          abortController,
+          workingDirectory,
+          slackContext,
+          sessionKey,
+          undefined,
+          run,
+        )) {
+          begun = true;
+          yield message;
+        }
+        return;
+      } catch (error) {
+        const why = sessionKey ? takeNodeTurnNotStarted(sessionKey) : undefined;
+        if (!why || !session || begun) throw error;
+        if (pendingRewind && !session.pendingRewind) {
+          session.pendingRewind = pendingRewind;
+          session.rewindRedo = rewindRedo;
+        }
+        const over = () => new NodeTurnUnavailableError(nodeTurnNotStartedText(why), { whole: true });
+        if (tries >= NODE_TURN_TRIES) throw over();
+        this.logger.info('A turn did not start on its node — it asks again', { sessionKey, why, tries });
+        awayLeftMs = await this.waitForNode(
+          session,
+          run,
+          abortController?.signal,
+          NODE_TURN_AGAIN_MS[tries - 1],
+          awayLeftMs,
+        );
+        if (run.abandoned || abortController?.signal.aborted) return; // As a turn stopped before its query started.
+        // Placed elsewhere meanwhile (a card before its first turn there may go to the main host with the next message):
+        // these words were made for that node.
+        if (session.nodePlacement?.nodeId !== nodeId) throw over();
+        if (nodeUploads) session.nodeUploads = nodeUploads;
+        run.nodeAskedBefore = true;
+      }
+    }
+  }
+
+  /**
+   * The pause before a turn asks its node again: `pauseMs`, then until the node is there, `awayLeftMs` at most — what is
+   * left of that comes back. A stop ends it. A card that never ran on its node does not wait for it: the dispatch gate
+   * takes it to the main host.
+   */
+  private async waitForNode(
+    session: ConversationSession,
+    run: RunHandle,
+    signal: AbortSignal | undefined,
+    pauseMs: number,
+    awayLeftMs: number,
+  ): Promise<number> {
+    const stopped = () => run.abandoned || signal?.aborted === true;
+    const pause = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (stopped()) return resolve();
+        const done = () => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', done);
+          resolve();
+        };
+        const timer = setTimeout(done, ms);
+        signal?.addEventListener('abort', done, { once: true });
+        run.abandon = () => {
+          run.abandoned = true;
+          done();
+        };
+      });
+    await pause(pauseMs);
+    let left = awayLeftMs;
+    while (left > 0 && !stopped() && cardNodeState(session) === 'away') {
+      await pause(NODE_TURN_LOOK_MS);
+      left -= NODE_TURN_LOOK_MS;
+    }
+    return left;
   }
 
   /**
@@ -1877,7 +1989,9 @@ export class ClaudeHandler implements TurnSteeringPort {
           // unconditionally would be harmless, but keeping them absent makes the
           // ordinary path provably unchanged.
           ...(incident ? { getIncidentEvidenceConfig, onIncidentEvidence: incident.onEvidence } : {}),
-          ...(dispatch.kind === 'node' ? { nodeTurns: dispatch.port } : {}),
+          ...(dispatch.kind === 'node'
+            ? { nodeTurns: run?.nodeAskedBefore ? ownerToldBefore(dispatch.port) : dispatch.port }
+            : {}),
         },
       );
 
@@ -1966,7 +2080,13 @@ export class ClaudeHandler implements TurnSteeringPort {
         // #1533 — whom it runs as, read from the very context its options were built from (`buildStreamOptions`:
         // the policy's user is `slackContext.user`; a node card's speaker is none when `actorUnknown`).
         const speaker = slackContext?.user && slackContext.actorUnknown !== true ? slackContext.user : undefined;
-        this.activeQueries.set(steerKey, { query: activeQuery, channel, withdrawnSteers, speaker });
+        this.activeQueries.set(steerKey, {
+          query: activeQuery,
+          channel,
+          withdrawnSteers,
+          speaker,
+          ...(dispatch.kind === 'node' ? { opening: true } : {}),
+        });
       }
       // #1473 — the renderer stopped (Stop, `Send now`, an idle timeout) while this loop runs ahead of it: the input
       // closes and the frames stop at once (`pumpFrames` `until`), so the loop leaves its read now. The query stays
@@ -2491,6 +2611,8 @@ export class ClaudeHandler implements TurnSteeringPort {
             // The CLI opens every main-thread turn with `system`/`init`.
             if (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null) {
               turnStartSeq = frameSeq;
+              const live = steerKey ? this.activeQueries.get(steerKey) : undefined;
+              if (live?.query === activeQuery) live.opening = false;
             }
             if (session && (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null)) {
               resetChainTracking(session);
@@ -3332,7 +3454,7 @@ export class ClaudeHandler implements TurnSteeringPort {
    */
   steerTurn(sessionKey: string, input: SteerInput): boolean {
     const entry = this.activeQueries.get(sessionKey);
-    if (!entry) return false;
+    if (!entry || entry.opening) return false;
     const pushed = entry.channel.push(buildSteerUserMessage(input));
     if (pushed) this.noteSteerPush(input.uuid);
     return pushed;

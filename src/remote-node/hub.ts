@@ -124,13 +124,8 @@ export const CHANNEL_TOKEN_TTL_MS = 30_000;
  * the SDK gives a CLI to start (11 minutes). A stop voids it at once, a control connection that goes too.
  */
 export const WAITING_CHANNEL_TOKEN_TTL_MS = 10 * 60_000 + 10_000;
-/**
- * Why such a token ran out: the agent is there and says at once what else keeps it from opening a turn. Not a lost
- * connection — the same again would wait as long. In words for the card; none that the error retry takes for a passing
- * fault (`stream-executor.ts` `isRecoverableClaudeSdkError`).
- */
-export const EARLIER_TURN_REASON =
-  'an earlier run of this card has not ended on the node. Nothing of this request ran: send it again';
+/** Why such a token ran out: the agent is there and says at once what else keeps it from opening a turn. */
+export const EARLIER_TURN_REASON = 'an earlier run of this card has not ended on the node';
 /** Why a channel nobody waits for any more is not opened. */
 const TURN_STOPPED_REASON = 'the turn was stopped before the node came';
 /** Data connections (running turns) one node may hold at once (.prd/42 §3). */
@@ -311,11 +306,17 @@ export class HubRefusedError extends Error {
    * time. Nothing of the turn ran there, and the next try may work — unlike a refusal on purpose (a cap, a revoke, a stop).
    */
   readonly lost: boolean;
-  constructor(message: string, options: { readonly offline?: boolean; readonly lost?: boolean } = {}) {
+  /** The node waited for an earlier turn of the session to end there, as long as it may ({@link EARLIER_TURN_REASON}). */
+  readonly earlierTurn: boolean;
+  constructor(
+    message: string,
+    options: { readonly offline?: boolean; readonly lost?: boolean; readonly earlierTurn?: boolean } = {},
+  ) {
     super(message);
     this.name = 'HubRefusedError';
     this.offline = options.offline === true;
     this.lost = options.lost === true;
+    this.earlierTurn = options.earlierTurn === true;
   }
 }
 
@@ -1278,7 +1279,7 @@ export class RemoteNodeHub {
       const timer = setTimeout(() => {
         const pending = state.pending.get(channelId);
         if (!pending) return;
-        if (waits) this.dropPending(state, pending, EARLIER_TURN_REASON);
+        if (waits) this.dropPending(state, pending, EARLIER_TURN_REASON, { earlierTurn: true });
         else this.dropPending(state, pending, 'channel token expired unused', { lost: true });
       }, ttlMs);
       timer.unref?.();
@@ -1625,7 +1626,7 @@ export class RemoteNodeHub {
     state: NodeState,
     pending: PendingChannel,
     reason: string,
-    cause?: { readonly lost: boolean },
+    cause?: { readonly lost?: boolean; readonly earlierTurn?: boolean },
   ): void {
     state.pending.delete(pending.channelId);
     clearTimeout(pending.timer);

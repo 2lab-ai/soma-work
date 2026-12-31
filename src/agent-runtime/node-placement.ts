@@ -74,6 +74,8 @@ export interface NodeTurnRequest {
    * not start. Absent: does not start.
    */
   readonly sessionOwner?: string;
+  /** The turn asks its node again (#1768): the node's owner was told of it at its first try. */
+  readonly ownerTold?: boolean;
   /** #1534 (V5.6) — the turn's Slack thread, named in the owner's notice of a turn someone else started. */
   readonly thread?: { readonly channel: string; readonly threadTs?: string };
 }

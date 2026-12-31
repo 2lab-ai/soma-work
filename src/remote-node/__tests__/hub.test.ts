@@ -479,7 +479,11 @@ describe('channel tokens (C2 · C3)', () => {
     expect(settledEarly).toBe(false);
     expect(await dialStatus(channelId, { authorization: `Bearer ${token}` })).toBe(101);
     await late;
-    await expect(promise).rejects.toMatchObject({ lost: false, message: expect.stringContaining('send it again') });
+    await expect(promise).rejects.toMatchObject({
+      lost: false,
+      earlierTurn: true,
+      message: expect.stringContaining('has not ended on the node'),
+    });
     expect(await closed).not.toHaveProperty('lost');
     expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
   });

@@ -13,7 +13,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
-import type { FrameChannel } from '@soma/remote-node/channel';
+import type { ChannelClose, FrameChannel } from '@soma/remote-node/channel';
 import type { SpawnFrame } from '@soma/remote-node/frames';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -21,8 +21,9 @@ import {
   getClaudeChildProcessRegistry,
 } from '../../agent-runtime/claude-child-process-registry';
 import { RemoteClaudeProcess } from '../../agent-runtime/remote/remote-claude-process';
+import { takeNodeTurnNotStarted } from '../../remote-node-placement';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
-import type { ChannelRequest } from '../hub';
+import { type ChannelRequest, EARLIER_TURN_REASON, HubRefusedError } from '../hub';
 import { createNodeTurns } from '../node-turns';
 import { createRemoteNodeServices, type RemoteNodeServices } from '../services';
 import { deferredChannel } from '../turn-channel';
@@ -40,6 +41,8 @@ let services: RemoteNodeServices;
 /** Whether the node is back: off, every channel goes to the real hub (which has no node — refused). */
 let online: boolean;
 let opened: Array<{ request: ChannelRequest; node: RecordingChannel }>;
+/** What the hub answers instead, when set. */
+let answer: ((request: ChannelRequest) => Promise<FrameChannel>) | undefined;
 
 beforeEach(() => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-refused-spawn-'));
@@ -49,6 +52,8 @@ beforeEach(() => {
   });
   online = false;
   opened = [];
+  answer = undefined;
+  takeNodeTurnNotStarted(SESSION);
 });
 
 afterEach(() => {
@@ -63,6 +68,7 @@ function port() {
     notifyOwner: async () => undefined,
     hub: {
       openChannel: (nodeId: string, request: ChannelRequest): Promise<FrameChannel> => {
+        if (answer) return answer(request);
         if (!online) return services.hub.openChannel(nodeId, request);
         const { main, node } = channelPair();
         opened.push({ request, node });
@@ -142,6 +148,54 @@ describe('a node turn whose spawn never reached the node (P1 ①, review round 1
     expect(registry.hasLiveChildFor(SESSION)).toBe(true);
     expect(registry.confirmRemoteExit(SESSION, opened[0].request.turnId)).toBe(true);
     expect(registry.hasLiveChildFor(SESSION)).toBe(false);
+  });
+});
+
+// Bot review of #1768 at 798dd1c6 — a turn that did not start is asked again by the turn itself, with its own words
+// (`ClaudeHandler.streamOrdinaryTurn`). The port says which one that is, by what the main side knows of its channel.
+describe('a turn that may ask its node again', () => {
+  const refused = (options: ConstructorParameters<typeof HubRefusedError>[1]) => () =>
+    Promise.reject(new HubRefusedError('not opened', options));
+  /** A data connection that was there, and ended before the node's first message on it — or after. */
+  const ended = (info: Partial<ChannelClose>) => () => {
+    const { main } = channelPair();
+    const closes: Array<(info: ChannelClose) => void> = [];
+    setTimeout(() => {
+      for (const listener of closes) listener({ initiatedLocally: false, reason: 'socket closed (1006)', ...info });
+    }, 5);
+    return Promise.resolve({
+      ...main,
+      neverOpened: info.neverOpened,
+      onClose: (l) => void closes.push(l),
+    } as FrameChannel);
+  };
+
+  it.each([
+    ['its connection went before the node came', refused({ lost: true }), 'lost'],
+    ['… or before the node’s first message on it', ended({ lost: true, neverOpened: true }), 'lost'],
+    ['an earlier run of the card did not end there', refused({ earlierTurn: true }), 'earlier-run'],
+    ['refused on purpose (a cap, a removed node)', refused({}), undefined],
+    ['the node is offline: the card may go to the main host', refused({ offline: true }), undefined],
+    ['closed on purpose before it began', ended({ neverOpened: true }), undefined],
+    ['lost when it had begun: it may have run', ended({ lost: true }), undefined],
+  ])('%s', async (_what, hub, why) => {
+    answer = hub;
+    const turn = spawnTurn();
+    await vi.waitFor(() => expect(turn.exits).toHaveLength(1));
+    expect(takeNodeTurnNotStarted(SESSION)).toBe(why);
+    expect(takeNodeTurnNotStarted(SESSION)).toBeUndefined();
+  });
+
+  it('not one that was stopped, whatever its channel comes to', async () => {
+    let fail!: (error: Error) => void;
+    answer = () => new Promise((_resolve, reject) => (fail = reject));
+    const turn = spawnTurn();
+    await vi.waitFor(() => expect(fail).toBeDefined());
+    turn.child.kill('SIGTERM');
+    fail(new HubRefusedError(EARLIER_TURN_REASON, { lost: true, earlierTurn: true }));
+    await vi.waitFor(() => expect(turn.exits).toHaveLength(1));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(takeNodeTurnNotStarted(SESSION)).toBeUndefined();
   });
 });
 
