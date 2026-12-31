@@ -36,8 +36,10 @@ export interface TaskNow {
   /** Messages that wait for the turn that runs. */
   queue: { id: string; text: string; epoch: number }[];
   turnEpoch: number;
-  /** Instructions of others that wait for its owner. */
-  /** `revision`: how many instructions of theirs it shows; an answer is for those, and not for one that came since. */
+  /**
+   * Instructions of others that wait for its owner. `revision`: how many of theirs it shows; an answer is for those, and
+   * not for one that came since.
+   */
   letIn: { id: string; from: string; text: string; revision: number }[];
   /** It waits in its person's own line for another task to end. */
   line?: string;
