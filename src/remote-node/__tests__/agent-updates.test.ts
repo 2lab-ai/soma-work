@@ -60,6 +60,21 @@ describe('right after this host started', () => {
       vi.useRealTimers();
     }
   });
+
+  it('the three minutes are the host’s, from the first node that came: a node that comes later waits what is left of them', () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    try {
+      const { quietAtStartMs: _none, ...timing } = TIMING;
+      updates = new NodeAgentUpdates({ served: () => served, now: () => clock, timing });
+      expect(updates.offer('node_a', '0.5.1', true)).toBeUndefined(); // up to date: never offered anything
+      vi.advanceTimersByTime(170_000);
+      expect(updates.offer('node_b', '0.5.0', true)).toBeUndefined();
+      vi.advanceTimersByTime(10_000);
+      expect(updates.offer('node_b', '0.5.0', true, 'tick')).toEqual(OFFER);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('RN-10a — who is offered the served agent', () => {

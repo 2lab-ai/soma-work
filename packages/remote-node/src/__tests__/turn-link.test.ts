@@ -514,6 +514,28 @@ describe('the resumable turn link — review round 1 (G1 · G3 · G4 · G5/G6 ·
     expect(second.a.written).toContain('{"type":"skip","seq":1}');
   });
 
+  // Bot review of #1768 at 4596113a.
+  it('closed here before the peer’s first resume: nothing crossed, and the close says so', async () => {
+    const main = createTurnLink();
+    const node = createTurnLink();
+    const seen = watch(main);
+    const pair = linkPair();
+    main.attach(pair.a);
+    main.send(stdin(1));
+    await settle();
+    main.close('stopped');
+    expect(seen.closes).toEqual([{ initiatedLocally: true, reason: 'stopped', neverOpened: true }]);
+    expect(pair.a.written).toEqual(['{"type":"resume","lastSeenSeq":0}']);
+    const later = createTurnLink();
+    const seenLater = watch(later);
+    const second = linkPair();
+    later.attach(second.a);
+    node.attach(second.b);
+    await settle();
+    later.close('stopped');
+    expect(seenLater.closes).toEqual([{ initiatedLocally: true, reason: 'stopped' }]);
+  });
+
   it('G9 — `waiting` while nothing can go out (detached or not yet resumed), not while live', async () => {
     const main = createTurnLink();
     const node = createTurnLink();

@@ -620,7 +620,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           const channel = deferredChannel(opened);
           // Stopped before the node came: its token is given back now, not when it runs out.
           channel.onClose((info) => {
-            if (info.neverOpened) unwanted.abort();
+            if (info.neverOpened) unwanted.abort('closed before the node came');
           });
           const split = splitTurnChannel(channel);
           const api = createApiEndpoint({ binding, upstream, models }, (frame) => split.sendTurnFrame(frame), {

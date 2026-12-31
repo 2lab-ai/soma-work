@@ -71,9 +71,10 @@ export function deferredChannel(pending: Promise<FrameChannel>): FrameChannel {
     get isClosed() {
       return closed || (inner?.isClosed ?? false);
     },
-    // No connection yet (or never): nothing queued here was sent.
+    // No connection yet (or never): nothing queued here was sent. A turn link is here from the node's dial on, and holds
+    // what it is given until the node's first message on it: until then nothing was sent either (#1768).
     get neverOpened() {
-      return inner === undefined;
+      return inner === undefined || inner.neverOpened === true;
     },
     get bufferedAmount() {
       return inner?.bufferedAmount ?? 0;

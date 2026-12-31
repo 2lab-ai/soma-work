@@ -357,6 +357,14 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     main.refuseAuth(false);
   });
 
+  it('… also when the main host is away and never had taken this node: no quick looks', async () => {
+    main.away('cut');
+    start({ ...FAST, reconnectInitialMs: 80, reconnectMaxMs: 1_280, reconnectSoonStepMs: 60 });
+    const waits = () => logs.flatMap((line) => /reconnecting in (\d+) ms/.exec(line)?.[1] ?? []).map(Number);
+    await waitFor(() => waits().length >= 5, 10_000, 'five waits');
+    expect(waits().slice(0, 5)).toEqual([80, 160, 320, 640, 1_280]);
+  });
+
   describe('the main host goes away and this node had been accepted by it', () => {
     const TIMING = { ...FAST, reconnectInitialMs: 100, reconnectMaxMs: 20_000, reconnectSoonStepMs: 60 };
     /** What the log says of each wait before the next attempt. */

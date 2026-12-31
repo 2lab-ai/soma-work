@@ -423,7 +423,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     const unwanted = new AbortController();
     const request = { ...ref, turnId: 'second', unwanted: unwanted.signal };
     const channel = deferredChannel(main.services.hub.openChannel(credentials.nodeId, request));
-    channel.onClose(() => unwanted.abort()); // as in `node-turns.ts`: the node finds its token void when it dials
+    channel.onClose(() => unwanted.abort('closed')); // as in `node-turns.ts`: the node finds its token void when it dials
     const second = new RemoteClaudeProcess({
       channel,
       spawn: { cwd: credentials.workRoot, args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'second' },
@@ -441,6 +441,46 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     first.channel.send({ type: 'stdin-end' });
     await waitFor(() => third.stdout().includes('line-3\n'), 15_000, 'the next turn to answer');
     expect(cliPid('second')).toBeUndefined();
+  });
+
+  it('… also between the node’s dial and its first message: the node is free for the next turn at once', async () => {
+    await startNode(60_000);
+    const stop = new AbortController();
+    const ref = { sessionKey: 'work:C1676:thread', sdkVersion: SDK_VERSION, cliVersion: CLI_VERSION };
+    const opening = main.services.hub.openChannel(credentials.nodeId, { ...ref, turnId: 'stopped' });
+    const channel = deferredChannel(opening);
+    const stopped = new RemoteClaudeProcess({
+      channel,
+      spawn: { cwd: credentials.workRoot, args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'stopped' },
+      abort: stop.signal,
+    });
+    const exits: unknown[] = [];
+    stopped.on('exit', (...args) => exits.push(args));
+    await opening; // the node has dialled, and nothing of it was read since
+    expect(channel.neverOpened).toBe(true);
+    stop.abort();
+    expect(exits).toEqual([[null, 'SIGTERM']]);
+    const next = await startEchoTurn('next', 'thread');
+    next.input('line-1');
+    // The agent has a turn whose connection went: it asks for it back and is refused, long before its window is over.
+    await waitFor(() => next.stdout().includes('line-1\n'), 10_000, 'the next turn to answer');
+    expect(cliPid('stopped')).toBeUndefined();
+  });
+
+  it('a stop while the connection of a running CLI is gone goes to the node, as before', async () => {
+    await startNode(60_000);
+    const turn = await startEchoTurn('running');
+    turn.input('line-1');
+    await waitFor(() => turn.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    proxy.block(true);
+    proxy.cut('data');
+    await waitFor(() => agentLog.some((l) => l.includes('its connection was lost')), 5_000, 'its connection gone');
+    await new Promise((r) => setTimeout(r, 200)); // on the main side too
+    expect(turn.channel.neverOpened).toBe(false);
+    turn.channel.send({ type: 'kill', signal: 'SIGKILL' });
+    proxy.block(false);
+    await waitFor(() => turn.exits.length === 1, 15_000, 'the exit');
+    expect(turn.exits[0]).toMatchObject({ signal: 'SIGKILL' });
   });
 
   it.each([

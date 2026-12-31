@@ -31,9 +31,11 @@ import { connectionLostReason, createTurnLink, decodeLinkMessage, type TurnLink 
 import { webSocketMessageChannel } from '@soma/remote-node/websocket-channel';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
+import { RemoteClaudeProcess } from '../../agent-runtime/remote/remote-claude-process';
 import { setNodeTurnLinkListener } from '../../remote-node-dispatch';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import { REMOTE_NODE_AUDIT_FILE } from '../audit';
+import { deferredChannel } from '../turn-channel';
 
 const WINDOW_MS = 1_500;
 const TURN = { sessionKey: 'work:C1676:1.1', turnId: 'turn-1676', sdkVersion: '0.3.321', cliVersion: '2.1.321' };
@@ -546,6 +548,45 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
     const again = await resume(turn, peer);
     expect(again).toMatchObject({ type: 'resume-refused', reason: 'unknown-turn' });
     await settled(peer);
+  });
+});
+
+// Bot review of #1768 at 4596113a (P1): the node has dialled, and its first message is on its way.
+describe('a turn stopped between the node’s dial and its first message', () => {
+  it.each([
+    'its own abort',
+    'a kill',
+  ])('ends on the main side by %s, and nothing of it is sent when that message comes', async (how) => {
+    const node = addNode();
+    const peer = await online(node);
+    const opening = main.services.hub.openChannel(node.id, TURN);
+    const open = await peer.next('open-channel');
+    const channel = deferredChannel(opening);
+    const closes: ChannelClose[] = [];
+    channel.onClose((info) => closes.push(info));
+    const stop = new AbortController();
+    const child = new RemoteClaudeProcess({
+      channel,
+      spawn: { cwd: 's1', args: ['--print'], env: {}, cliVersion: TURN.cliVersion, turnId: TURN.turnId },
+      abort: stop.signal,
+    });
+    const exits: unknown[] = [];
+    child.on('exit', (...args) => exits.push(args));
+    const received: string[] = [];
+    const socket = await dialSocket(open.channelId, open.token, (raw) =>
+      raw.on('message', (data) => received.push(data.toString())),
+    );
+    await opening;
+    await waitFor(() => received.length === 1);
+    expect(exits).toEqual([]);
+    if (how === 'a kill') child.kill('SIGTERM');
+    else stop.abort();
+    expect(exits).toEqual([[null, 'SIGTERM']]);
+    expect(child.exitConfirmed).toBe(true);
+    expect(closes).toMatchObject([{ neverOpened: true }]); // the conversation copy keeps its proof
+    if (socket.readyState === WebSocket.OPEN) socket.send('{"type":"resume","lastSeenSeq":0}');
+    await waitFor(() => socket.readyState === WebSocket.CLOSED);
+    expect(received).toEqual(['{"type":"resume","lastSeenSeq":0}']);
   });
 });
 

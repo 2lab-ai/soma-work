@@ -554,7 +554,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     },
     close(reason = 'closed') {
       if (closed || state === 'finished') return;
-      closeListenersWith({ initiatedLocally: true, reason });
+      closeListenersWith({ initiatedLocally: true, reason, ...(everReady ? {} : { neverOpened: true }) });
       // Nothing crossed yet, so nothing is owed to the peer: over now.
       if (!everReady) {
         finish(reason);
