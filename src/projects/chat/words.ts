@@ -3,59 +3,109 @@
  * to the task as they said it, put there by the host; the model writes only what it adds, and the two are told apart.
  */
 
+import { DISPLAY_LANGS, type DisplayLang } from '@soma/common/i18n';
 import type { ChatOrder, ChatPost } from './store';
 
-export const DELIVERED = '[프로젝트 채팅에서 전달]';
-const SAID = '사용자가 채팅에 쓴 말 (그대로):';
-const PRESSED = '사용자가 프로젝트의 제안을 눌러 시작했습니다.';
-const ADDED = '프로젝트가 덧붙인 맥락:';
-const NO_LEAVE =
-  '채팅에서 한 답이라 머지 · 배포 · 삭제처럼 되돌릴 수 없는 일의 허락으로 보지 않습니다. 그런 일은 이 작업에서 사람에게 직접 확인을 받으세요.';
+/**
+ * What the host writes around the words, in the language of whoever they are from. `nothing` stands in place of an added
+ * part where the words hold its heading themselves: the last one is always the host's.
+ */
+const FRAME: Record<DisplayLang, Record<'delivered' | 'said' | 'pressed' | 'added' | 'nothing' | 'noLeave', string>> = {
+  ko: {
+    delivered: '[프로젝트 채팅에서 전달]',
+    said: '사용자가 채팅에 쓴 말 (그대로):',
+    pressed: '사용자가 프로젝트의 제안을 눌러 시작했습니다.',
+    added: '프로젝트가 덧붙인 맥락:',
+    nothing: '(없음)',
+    noLeave:
+      '채팅에서 한 답이라 머지 · 배포 · 삭제처럼 되돌릴 수 없는 일의 허락으로 보지 않습니다. 그런 일은 이 작업에서 사람에게 직접 확인을 받으세요.',
+  },
+  en: {
+    delivered: '[From the project chat]',
+    said: 'What the person wrote in the chat (word for word):',
+    pressed: 'The person started this by pressing a suggestion of the project.',
+    added: 'Context the project added:',
+    nothing: '(none)',
+    noLeave:
+      'This was answered in the chat, so it is no permission for anything that cannot be undone, such as a merge, a deployment or a deletion. Ask a person in this task before you do that.',
+  },
+};
 const RULE = '\n\n---\n';
-
-/** In place of an added part, where the person's words hold its heading themselves: the last one is always the host's. */
-const NOTHING = '(없음)';
+type Frame = (typeof FRAME)[DisplayLang];
+const FRAMES: readonly Frame[] = DISPLAY_LANGS.map((lang) => FRAME[lang]);
+const literally = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** What tells the parts apart, on a line of its own. */
+const FRAME_LINE = new RegExp(
+  `^(?=(?:${FRAMES.flatMap(({ added, noLeave }) => [added, noLeave])
+    .map(literally)
+    .join('|')})$)`,
+  'gm',
+);
 
 /** The first part. A suggestion that comes from no one's words: a person only pressed it. */
-const saidPart = (words: string): string => `${DELIVERED}\n\n${words.trim() ? `${SAID}\n${words.trim()}` : PRESSED}`;
+const saidPart = ({ delivered, said, pressed }: Frame, words: string): string =>
+  `${delivered}\n\n${words.trim() ? `${said}\n${words.trim()}` : pressed}`;
 
-/** What a task gets. */
-export function orderText(words: string, context?: string): string {
-  // A heading that the context quotes is marked as quoted: `orderParts` goes by the last one.
-  const added = context?.trim().replace(new RegExp(`^(?=${ADDED}$)`, 'gm'), '> ');
-  const more = added || (`${words.trim()}\n`.includes(`${RULE}${ADDED}\n`) ? NOTHING : '');
-  return more ? `${saidPart(words)}${RULE}${ADDED}\n${more}` : saidPart(words);
+/** The words have what tells the parts apart in them: an empty second part keeps them whole. */
+const quotesFrame = ({ added, noLeave }: Frame, words: string): boolean =>
+  `${words.trim()}\n`.includes(`${RULE}${added}\n`) || words.trim().endsWith(`${RULE}${noLeave}`);
+
+/** What a task gets. `lang`: the display language of the person whose words they are, who reads it in the task. */
+export function orderText(words: string, context: string | undefined, lang: DisplayLang): string {
+  const frame = FRAME[lang];
+  const heading = `${RULE}${frame.added}\n`;
+  // What the context quotes of them is marked as quoted: `orderParts` goes by the last one.
+  const added = context?.trim().replace(FRAME_LINE, '> ');
+  const more = added || (quotesFrame(frame, words) ? frame.nothing : '');
+  return more ? `${saidPart(frame, words)}${heading}${more}` : saidPart(frame, words);
 }
 
 /** An answer to a task's question: the person's words, and that they are no leave for what cannot be taken back. */
-export const answerText = (words: string): string => `${saidPart(words)}${RULE}${NO_LEAVE}`;
+export const answerText = (words: string, lang: DisplayLang): string =>
+  `${saidPart(FRAME[lang], words)}${RULE}${FRAME[lang].noLeave}`;
 
 /** What a task was given: the person's words and what the project added to them, or undefined when it is no order. */
 export function orderParts(text: string): { words: string; added: string } | undefined {
-  const from = `${DELIVERED}\n\n`;
-  if (!text.startsWith(`${from}${SAID}\n`) && !text.startsWith(`${from}${PRESSED}`)) return undefined;
-  const body = text.slice(from.length);
+  const frame = FRAMES.find(({ delivered, said, pressed }) =>
+    [`${said}\n`, pressed].some((next) => text.startsWith(`${delivered}\n\n${next}`)),
+  );
+  if (!frame) return undefined;
+  const { delivered, said, noLeave, nothing } = frame;
+  const heading = `${RULE}${frame.added}\n`;
+  const body = text.slice(delivered.length + 2);
   // By the last of the host's own headings: the person's words may have a rule, or the same heading, in them too.
-  const answers = body.endsWith(`${RULE}${NO_LEAVE}`);
-  const end = body.lastIndexOf(answers ? `${RULE}${NO_LEAVE}` : `${RULE}${ADDED}\n`);
-  const said = end < 0 ? body : body.slice(0, end);
-  const added = end < 0 ? '' : answers ? NO_LEAVE : body.slice(end + RULE.length + ADDED.length + 1);
-  return {
-    words: said.startsWith(`${SAID}\n`) ? said.slice(SAID.length + 1) : said,
-    added: added === NOTHING ? '' : added,
-  };
+  const answers = body.endsWith(`${RULE}${noLeave}`);
+  const end = body.lastIndexOf(answers ? `${RULE}${noLeave}` : heading);
+  const first = end < 0 ? body : body.slice(0, end);
+  const added = end < 0 ? '' : answers ? noLeave : body.slice(end + heading.length);
+  const words = first.startsWith(`${said}\n`) ? first.slice(said.length + 1) : first;
+  return { words, added: added === nothing && quotesFrame(frame, words) ? '' : added };
 }
 
+/**
+ * The parts of what the project's chat sent. `ref`: the number it came with; one of a page, or of anything else that is
+ * no order of the chat, is a person's own message, whatever they copied into it. One of before has none.
+ */
+export const orderOf = (text: string, ref: string | undefined): ReturnType<typeof orderParts> =>
+  ref === undefined || ref.startsWith('o-') ? orderParts(text) : undefined;
+
 /** What the person said in an order; any other text is all of it. */
-export const saidIn = (text: string): string => orderParts(text)?.words ?? text;
+export const saidIn = (text: string, ref?: string): string => orderOf(text, ref)?.words ?? text;
 
 /** What went before, for a new task that goes on with one that cannot be opened again. */
-export function earlierTaskText(task: {
-  title: string;
-  request: string;
-  result: string;
-  links: { url: string }[];
-}): string {
+export function earlierTaskText(
+  task: { title: string; request: string; result: string; links: { url: string }[] },
+  lang: DisplayLang,
+): string {
+  if (lang === 'en') {
+    return [
+      'The earlier task cannot be opened again, so its work goes on in this new one. What is on record of it:',
+      `- Title: ${task.title || task.request}`,
+      `- Request: ${task.request}`,
+      `- Result: ${task.result || 'none on record'}`,
+      ...task.links.map((link) => `- Link: ${link.url}`),
+    ].join('\n');
+  }
   return [
     '앞서 하던 작업을 다시 열 수 없어 새 작업으로 이어 갑니다. 앞 작업의 기록:',
     `- 제목: ${task.title || task.request}`,

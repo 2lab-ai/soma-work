@@ -14,6 +14,7 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
+import type { DisplayLang } from '@soma/common/i18n';
 import { projectDir } from '@soma/process-shared/projects/memory.js';
 import type { SessionTokens } from '../../task-turn/epic-cost';
 
@@ -73,6 +74,8 @@ export interface ChatPost {
   requestId?: string;
   state?: PersonPostState;
   files?: ChatFile[];
+  /** The language its page was in, when that is not Korean: for what is written around it, if they saved none. */
+  lang?: DisplayLang;
   /** Who let this one post in, when its writer may not instruct the project. */
   letInBy?: string;
   /** Why it failed or was refused, for its writer. */
@@ -131,6 +134,8 @@ export interface ChatOrder {
   words: string;
   /** On whose account the task runs. */
   userId: string;
+  /** The language it was written in: that of its page is not known any more when no one is there. */
+  lang?: DisplayLang;
   letInBy?: string;
   how: 'new' | 'again';
   title: string;
@@ -373,7 +378,7 @@ export class ChatStore {
   }
 
   /** A person's words. The same request again is the post that is there. */
-  say(input: Pick<ChatPost, 'text' | 'userId' | 'requestId' | 'files' | 'letInBy'> & { held?: boolean }): {
+  say(input: Pick<ChatPost, 'text' | 'userId' | 'requestId' | 'files' | 'letInBy' | 'lang'> & { held?: boolean }): {
     post: ChatPost;
     made: boolean;
   } {

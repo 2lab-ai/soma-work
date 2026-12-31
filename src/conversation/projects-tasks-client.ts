@@ -274,8 +274,14 @@ async function ppDelete() {
 // ── What stands beside the chat, a tab each. On a narrow page the chat is the first of them ──
 var PP_TABS = ['chat', 'tasks', 'context', 'crons', 'usage', 'people'];
 var PP_WIDE = window.matchMedia ? window.matchMedia('(min-width: 900px)') : { matches: true };
+// The row may be wider than its place, and scrolls: the tab that is chosen is always in sight.
+function ppShowTab() {
+  var on = pjEl('pp-tabs').querySelector('[aria-selected="true"]');
+  if (on && !on.hidden && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
 function ppTab(id, focus) {
   _pp.tab = id;
+  _pp.rowMoved = false;
   // Where the chat has a place of its own, its tab is the tasks'.
   var shown = id === 'chat' && PP_WIDE.matches ? 'tasks' : id;
   pjEl('pp').setAttribute('data-tab', shown);
@@ -286,6 +292,7 @@ function ppTab(id, focus) {
     tabs[i].tabIndex = on ? 0 : -1;
     if (on && focus) tabs[i].focus();
   }
+  ppShowTab();
   pjMeasureClamps();
   if (shown === 'chat' && _ch.follow) chEnd();
 }
@@ -342,7 +349,10 @@ function ppInit() {
   // Once the menu has closed and given the focus back to its button: there the dialog gives it back in turn.
   pjEl('pp-menu').addEventListener('ui-select', function (e) { setTimeout(PJ_ACTS[e.detail.value], 0); });
   pjEl('pp-tabs').addEventListener('keydown', function (e) {
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') ppStep(e.key === 'ArrowLeft' ? -1 : 1);
+    if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    // The row would scroll by itself as well, away from the tab that is chosen.
+    e.preventDefault();
+    ppStep(e.key === 'ArrowLeft' ? -1 : 1);
   });
   ppFromHash();
   window.addEventListener('hashchange', ppFromHash);
@@ -350,6 +360,20 @@ function ppInit() {
   pjEl('pp-del-name').addEventListener('input', function () { pjEl('pp-del-ok').disabled = !ppSameName(); });
   pjEl('pp-del-form').addEventListener('submit', function (e) { e.preventDefault(); ppDelete(); });
   window.addEventListener('resize', pjMeasureClamps);
+  // The counts come after the tab is chosen, each from its own answer, and push it along the row; and the row itself
+  // may get narrower.
+  if (window.ResizeObserver) {
+    // Whoever has scrolled the row themselves is looking for another tab.
+    var grown = new ResizeObserver(function () { if (!_pp.rowMoved) ppShowTab(); });
+    ['wheel', 'touchmove', 'pointerdown'].forEach(function (move) {
+      pjEl('pp-tabs').addEventListener(move, function (e) {
+        // A wheel that only goes up and down does not move the row.
+        if (move !== 'wheel' || e.deltaX || e.shiftKey) _pp.rowMoved = true;
+      }, { passive: true });
+    });
+    grown.observe(pjEl('pp-tabs'));
+    Array.prototype.forEach.call(pjEl('pp-tabs').children, function (tab) { grown.observe(tab); });
+  }
   pjContext().then(crPaint);
   pjLive({
     url: pjUrl(_pp.id),

@@ -7,6 +7,7 @@
  * The project's chat is the real one with the bot's own host (`createChatHost`); the threads are stand-ins: a task it
  * starts or instructs works for `TASK_MS` (6 s) and answers with a line of its own. The chat thinks with `CHAT_MODEL`
  * through the llmux at `ANTHROPIC_BASE_URL`; without it a small script answers, and nothing leaves the machine.
+ * `SOMA_PAGE_LANG=en` (or `ko`): the language the people read; without it, what they chose last on the page.
  *
  * Run from the repo root (it prints `READY {…}` with a sign-in URL and the ids once it listens):
  *   SOMA_CONFIG_DIR=$(mktemp -d) CONVERSATION_VIEWER_PORT=33991 CONVERSATION_VIEWER_TOKEN=tok \
@@ -23,6 +24,7 @@ async function main() {
   useScratchFolder();
   // The English catalogs, as src/index.ts loads them: an en cookie sees the page in English.
   await import('@soma/common/i18n-en');
+  const { parseDisplayLang } = await import('@soma/common/i18n');
   const { SessionRegistry } = await import('../src/session-registry');
   const dashboard = await import('../src/conversation/dashboard');
   const webServer = await import('../src/conversation/web-server');
@@ -52,7 +54,11 @@ async function main() {
     });
   }
 
-  for (const user of [OWNER, OTHER]) userSettingsStore.setUserProjects(user, true);
+  for (const user of [OWNER, OTHER]) {
+    userSettingsStore.setUserProjects(user, true);
+    const lang = parseDisplayLang(process.env.SOMA_PAGE_LANG);
+    if (lang) userSettingsStore.setUserDisplayLanguage(user, lang);
+  }
   const vault = projectVault();
   const make = (input: Parameters<typeof vault.create>[1], owner = OWNER) => {
     const made = vault.create(owner, input);
@@ -518,6 +524,7 @@ async function main() {
       reopen: (at, taskId, by) => reopenProjectTask(at.id, taskId, by),
       leaveFor,
       nameOf: (user) => names[user] ?? user,
+      langOf: (user) => parseDisplayLang(userSettingsStore.getUserSettings(user)?.displayLanguage) ?? undefined,
       // With a real model through llmux or not at all (rules/auth.md).
       account: async () => {
         if (model) await assertLlmuxAnswers();
@@ -554,7 +561,7 @@ async function main() {
       session.title,
     );
     const id = session.conversationId;
-    const first = orderText(session.initialInstruction ?? '', '다른 작업과 파일이 겹치지 않습니다.');
+    const first = orderText(session.initialInstruction ?? '', '다른 작업과 파일이 겹치지 않습니다.', 'ko');
     // Put there as they are: an answer that is recorded is summarised by a model, and these are only an example.
     const turns = (await recorder.getConversation(id))?.turns ?? [];
     const put = (role: 'user' | 'assistant', rawContent: string) =>
@@ -650,6 +657,10 @@ async function main() {
   }
   await chats.boot();
 
+  // The settings the page itself changes, its language among them.
+  const { setSettingsRegistry } = await import('../src/conversation/settings-routes');
+  const { productionSettingsRegistry } = await import('../src/user-settings-registry-production');
+  setSettingsRegistry(productionSettingsRegistry());
   await webServer.startWebServer({ listen: true });
   const signIn = (user: string) =>
     `${base}/auth/sso?token=${encodeURIComponent(issueSlackToken({ slackUserId: user, email: `${user}@example.com`, name: names[user] }))}`;

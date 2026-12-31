@@ -14,7 +14,7 @@
 import { stripEchoedDisplayLangTag, t } from '@soma/common/i18n';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ProjectViewer } from '../projects/access';
-import { orderParts } from '../projects/chat/words';
+import { orderOf } from '../projects/chat/words';
 import { sessionKeyOfTask } from '../projects/lifecycle';
 import { firstLineOf } from '../projects/task';
 import { type Project, type ProjectTask, projectVault } from '../projects/vault';
@@ -183,7 +183,7 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean,
     return { id, at, by: 'host', text: '', compact, ...refOf(turn, viewer) };
   }
   if (turn.origin?.by === 'system') return { id, at, by: 'host', text: firstLineOf(turn.rawContent, HOST_LINE_MAX) };
-  const order = orderParts(turn.rawContent);
+  const order = orderOf(turn.rawContent, turn.clientRef);
   return {
     id,
     at,
@@ -258,7 +258,7 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
   const waiting: NonNullable<TaskStanding['waiting']> = (card.followups?.items ?? []).map(
     ({ clientRef, text, state, files, authorId = session.ownerId }) => ({
       ...(clientRef && authorId === viewer.userId ? { ref: clientRef } : {}),
-      text: orderParts(text)?.words ?? text,
+      text: orderOf(text, clientRef)?.words ?? text,
       ...(files.length ? { files } : {}),
       ...(authorId && authorId !== viewer.userId ? { name: ownerNameOf(authorId) } : {}),
       ...(state === 'failed' || state === 'uncertain' || state === 'paused' ? { state } : {}),
@@ -270,7 +270,7 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
     const { dashboardClientRef: ref, text = '' } = message;
     waiting.push({
       ...(typeof ref === 'string' ? { ref } : {}),
-      text: orderParts(String(text))?.words ?? String(text),
+      text: orderOf(String(text), typeof ref === 'string' ? ref : undefined)?.words ?? String(text),
       state: 'line',
     });
   }

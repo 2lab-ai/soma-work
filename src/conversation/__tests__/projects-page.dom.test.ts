@@ -2570,6 +2570,20 @@ describe('what stands beside the chat', () => {
     expect(at()).toBe('context');
   });
 
+  it('the row scrolls to the tab that is chosen, by a press and by its keys', async () => {
+    await open();
+    const seen: string[] = [];
+    for (const id of ['pp-tab-usage', 'pp-tab-crons', 'pp-tab-context']) {
+      $(`#${id}`).scrollIntoView = () => seen.push(id);
+    }
+    $('#pp-tab-usage').click();
+    // The browser itself does not scroll the row as well.
+    expect(press('#pp-tab-usage', 'ArrowLeft')).toBe(false);
+    expect(press('#pp-tab-crons', 'Enter')).toBe(true);
+    expect(press('#pp-tab-crons', 'ArrowLeft', { altKey: true })).toBe(true);
+    expect(seen).toEqual(['pp-tab-usage', 'pp-tab-crons']);
+  });
+
   it('on a phone the chat is the first tab, and a task, its list and the chat are one press apart (S16)', async () => {
     const narrow = vi.spyOn(dom.window as unknown as { matchMedia: () => object }, 'matchMedia');
     narrow.mockReturnValue({ matches: false, addEventListener: () => {} });
