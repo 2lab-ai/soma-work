@@ -57,6 +57,8 @@ export const REMIND_AFTER_MS = 60_000;
 /** A task that waits for a person, as they are told of it. A permission's own words are read where it is given. */
 export interface Reminder {
   taskId: string;
+  /** The number of what it waits with. */
+  wait: string;
   title: string;
   kind: TaskWait['kind'];
   text?: string;

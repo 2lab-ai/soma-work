@@ -137,7 +137,7 @@ export class TurnTools {
    * not for everyone either, and into a task elsewhere go only the person's words that are for it.
    */
   readonly unnamed = new Set<string>();
-  /** … and those this turn tried in vain: its post is not for everyone, but nothing of the message is there. */
+  /** … and those this turn tried in vain: the words may be there all the same. */
   readonly unmade = new Set<string>();
   /** The tasks it met: only these become links. */
   readonly met = new Set<string>();
@@ -497,7 +497,7 @@ export class TurnTools {
     const given: ActArgs = { ...(args.value ? { value: args.value } : {}), ...(args.id ? { id: args.id } : {}) };
     // What it says is read in the task, and the turn has read what not everyone there may know.
     if (act.tells && args.value) {
-      const quoted = said?.words.includes(args.value.trim()) && !saidPrivate(args.value);
+      const quoted = said?.words.includes(args.value.trim()) && !saidPrivate(said.words);
       const open = found.some(({ task }) => task && desk.readByOthers(project, this.known(), task));
       if (open && !quoted) return refuse(ONLY_QUOTED);
     }
@@ -623,7 +623,7 @@ export class TurnTools {
 
   /** The private tasks the turn knows of, by every name. */
   private known(): string[] {
-    return [...this.about, ...this.unnamed];
+    return [...this.about, ...this.unnamed, ...this.unmade];
   }
 
   private showPost(post: ChatPost) {
@@ -816,8 +816,10 @@ export class TurnTools {
         : { why: 'These are not the person’s words. Copy them exactly from one message of theirs.' };
     }
     const own = { text: part.text, postId: post.id, whole: part.whole };
-    if (saidPrivate(part.text)) {
-      return { why: 'These words say themselves that something is private. Tell the person to write it in that task.' };
+    if (saidPrivate(part.sentence)) {
+      return {
+        why: 'These words, or the sentence they are from, say that something is private. Tell the person to write it in that task.',
+      };
     }
     if (!part.whole) return own;
     // A private task was given of the same message, in this turn or an earlier one: a part of it is for that one.

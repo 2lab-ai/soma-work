@@ -298,7 +298,10 @@ const lettersOf = (text: string): string[] => {
  * The part of what a person wrote that has these words, as they wrote it; undefined when it is not theirs. `cut`: it is,
  * but not in whole sentences or lines, which could turn what it says around ("do not merge" without its end).
  */
-export function partOf(said: string, words: string): { text: string; whole: boolean } | 'cut' | undefined {
+export function partOf(
+  said: string,
+  words: string,
+): { text: string; whole: boolean; sentence: string } | 'cut' | undefined {
   // Compared in one spelling of its letters, given back in theirs.
   const letters = lettersOf(said);
   const all = letters.map((each) => each.normalize('NFC')).join('');
@@ -329,7 +332,8 @@ export function partOf(said: string, words: string): { text: string; whole: bool
         /。$/.test(text) ||
         (/[.!?…]["'”’)\]]*$/.test(text) && /^\s/.test(after) && !SHORT_FORM.test(text));
       if (starts && ends) {
-        return { text: original(index, index + text.length), whole: text === all.trim() };
+        const sentence = sentenceAround(all, index, index + text.length);
+        return { text: original(index, index + text.length), whole: text === all.trim(), sentence };
       }
       cut = true;
     }
@@ -337,9 +341,21 @@ export function partOf(said: string, words: string): { text: string; whole: bool
   return cut ? 'cut' : undefined;
 }
 
+/** The whole of the sentence a part is from. A stop before a small letter may be none: what is said before it counts. */
+function sentenceAround(all: string, from: number, to: number): string {
+  let start = 0;
+  for (const { 0: stop, index } of all.matchAll(/\n|。|[.!?…]["'”’)\]]*\s+(?!\s|\p{Ll})/gu)) {
+    const next = index + stop.length;
+    if (SHORT_FORM.test(all.slice(0, next))) continue;
+    if (next >= to) return all.slice(start, next);
+    if (next <= from) start = next;
+  }
+  return all.slice(start);
+}
+
 /** The stop of a short form ends no sentence. Rather one sentence too long than half of one. */
 const SHORT_FORM =
-  /(^|[\s("'])([A-Za-z]|e\.g|i\.e|etc|vs|cf|al|nr|mr|mrs|ms|dr|st|approx|ca|resp|incl|excl|pp?|fig)\.\s*$/i;
+  /(^|[\s("'])([A-Za-z]|e\.g|i\.e|etc|vs|cf|al|nr|mr|mrs|ms|dr|st|approx|ca|resp|incl|excl|pp?|fig|inc|corp|ltd|llc|jr|sr)\.\s*$/i;
 
 /** Whether there is more than one sentence or line in it: then a part of it can be meant for somebody else. */
 export const severalSentences = (text: string): boolean => /(\n|。|[.!?…]["'”’)\]]*\s)\s*\S/.test(text.trim());

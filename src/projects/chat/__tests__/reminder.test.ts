@@ -17,6 +17,7 @@ registerDisplayCatalog('en', JSON.parse(readFileSync(CATALOG, 'utf8')));
 const OWNER = 'U0OWNER1';
 const asks = (over: Partial<Reminder> = {}): Reminder => ({
   taskId: 'a',
+  wait: 'q1',
   title: 'Paint it',
   kind: 'question',
   text: 'Which colour?',
@@ -83,12 +84,14 @@ describe('it goes', () => {
   let project: Project;
   let told: { userId: string; message: object }[];
   let hidden: string[];
+  /** The waits that are open, of any task. */
+  let open: string[];
   let opened: () => Promise<void>;
   const host = (hears: ChatHostDeps['hears']) =>
     createChatHost({
       hears,
       board: () => ({ tasks: [{ taskId: 'a' }, { taskId: 'b' }] }) as never,
-      live: () => ({}) as never,
+      live: () => ({ session: {}, card: { pendingPermissions: open.map((approvalId) => ({ approvalId })) } }) as never,
       reads: (_project, _user, { taskId }) => !hidden.includes(taskId),
       tell: async (userId, message) => {
         await opened();
@@ -103,6 +106,7 @@ describe('it goes', () => {
     project = test.project(OWNER);
     told = [];
     hidden = [];
+    open = ['q1', 'q2'];
     opened = async () => {};
   });
   afterEach(() => test.close());
@@ -126,5 +130,11 @@ describe('it goes', () => {
     opened = async () => void (hidden = ['a', 'b']);
     await host(() => true).remind(project, OWNER, waits);
     expect(told).toHaveLength(1);
+  });
+
+  it('nor what they have answered by then, though the task goes on and asks the next thing', async () => {
+    opened = async () => void (open = ['q2']);
+    await host(() => true).remind(project, OWNER, [asks()]);
+    expect(told).toEqual([]);
   });
 });
