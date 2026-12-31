@@ -239,4 +239,32 @@ describe('answerPermissionPrompt', () => {
     });
     expect(result).toMatchObject({ ok: false, reason: 'not_found' });
   });
+
+  describe('an answer of the project’s chat for the requester (.prd/50 O13)', () => {
+    const advice = (recommendation: 'approve' | 'deny') => ({ advice: { recommendation, summary: '', risk: '' } });
+    const asProject = (approvalId: string, decision: 'approve' | 'approve_confirmed' | 'deny', said?: string) =>
+      answerPermissionPrompt({ approvalId, actor: 'U_REQ', decision, byProject: said ? { said } : {} });
+
+    it('what the AI recommends it may allow by itself, and the task is told who did', async () => {
+      const id = await seed(advice('approve'));
+      expect((await asProject(id, 'approve')).ok).toBe(true);
+      expect((await storedResponse(id))?.message).toBe('Approved by the project for the user');
+    });
+
+    it('without its yes only on the person’s words, against its no too; never as a second answer nobody gave', async () => {
+      const id = await seed();
+      expect(await asProject(id, 'approve')).toEqual({ ok: false, reason: 'needs_person' });
+      expect((await asProject(id, 'approve', '배포해')).ok).toBe(true);
+      const no = await seed(advice('deny'));
+      expect(await asProject(no, 'approve')).toEqual({ ok: false, reason: 'needs_person' });
+      expect(await asProject(no, 'approve_confirmed', '배포해')).toEqual({ ok: false, reason: 'needs_person' });
+      expect((await asProject(no, 'approve', '배포해')).ok).toBe(true);
+    });
+
+    it('only for the requester', async () => {
+      const id = await seed(advice('approve'));
+      const result = await answerPermissionPrompt({ approvalId: id, actor: 'U_OTHER', decision: 'approve', byProject: {} });
+      expect(result).toMatchObject({ ok: false, reason: 'not_requester' });
+    });
+  });
 });

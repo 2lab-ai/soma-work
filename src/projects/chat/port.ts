@@ -7,7 +7,8 @@ import type { DisplayLang } from '@soma/common/i18n';
 import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
 import type { ProjectBoard, ProjectTaskView } from '../board';
 import type { Project } from '../vault';
-import type { ChatFile, ChatOrder, ChatPost } from './store';
+import type { PermissionCall } from './leave';
+import type { ChatFile, ChatOrder, ChatPost, ChatResult } from './store';
 
 /** What became of an order. `unknown`: no answer in time; it may still arrive, so it is not given again. */
 export type OrderSent =
@@ -27,7 +28,14 @@ export interface TaskWait {
   by?: string;
   /** Its person has a Slack DM of it already, from whoever asked. */
   told?: true;
+  /** A question whose answer the task itself says can, or cannot, be taken back. */
+  reversible?: boolean;
+  /** No call of a tool: whether the task's goal goes on, or its plan may start. */
+  on?: 'goal' | 'plan';
 }
+
+/** What came of the project's answer to a permission. */
+export type PermissionAnswered = { ok: true } | { ok: false; gone?: true; message: string };
 
 /** A task that waits for a person, as they are told of it. A permission's own words are read where it is given. */
 export interface Reminder {
@@ -51,6 +59,18 @@ export interface ChatHost {
   /** It runs, waits in a line, or goes on by itself: its goal's next step, a retry, a restart. */
   goesOn(taskId: string): boolean;
   waitsFor(taskId: string): TaskWait | undefined;
+  /** What the permission a task waits for would run, for the one it is asked of. */
+  callOf(taskId: string, approvalId: string, userId: string): Promise<(PermissionCall & { tool: string }) | undefined>;
+  /** Answer it for that person: as the project, which its record says. `said`: their words it rests on. */
+  permit(
+    taskId: string,
+    approvalId: string,
+    userId: string,
+    decision: 'approve' | 'deny',
+    said?: string,
+  ): Promise<PermissionAnswered>;
+  /** The files and pages a task has sent, the newest first. */
+  madeBy(taskId: string): ChatResult[];
   /** The task's last whole answer. Throws when it cannot be read. */
   lastAnswer(taskId: string): Promise<{ text: string; clipped: boolean } | undefined>;
   /** What was last said to it, by whom, the newest last. Throws when it cannot be read. */

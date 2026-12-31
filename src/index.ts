@@ -1480,6 +1480,7 @@ async function start() {
           stillFits,
         }),
       queuedSend: (sessionKey, clientRef) => slackHandler.queuedSend(sessionKey, clientRef),
+      answerPermission: (args) => answerPermissionPrompt({ ...args, sessions: claudeHandler.getSessionRegistry() }),
       tell: (userId, { text, blocks }) =>
         runWithDisplayLang(userSettingsStore.getUserDisplayLanguage(userId), async () => {
           const channel = await slackHandler.getSlackApi().openDmChannel(userId);

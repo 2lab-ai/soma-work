@@ -3,12 +3,15 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseDisplayLang } from '@soma/common/i18n';
+import { redactMemoryText } from '@soma/common/logger';
 import { clampEffortToSupported, EFFORT_LEVELS } from 'soma-lib';
+import { irreversibleAction } from 'somalib/permission/irreversible';
 import { isAdminUser } from '../../admin-utils';
 import { runHostToolTurn } from '../../agent-runtime/host-tool-turn';
 import { assertLlmuxAnswers } from '../../auth/llmux-reachable';
 import { buildQueryEnv } from '../../auth/query-env-builder';
 import { userTenantKey } from '../../auth/user-tenant-key';
+import { getArtifactStore } from '../../conversation/artifacts';
 import {
   cardGoesOn,
   liveCardOf,
@@ -17,6 +20,7 @@ import {
   rememberDashboardLaunch,
 } from '../../conversation/dashboard';
 import { offeredNewTaskModels } from '../../conversation/new-task-provider';
+import { permissionPromptDetail } from '../../conversation/permission-prompts';
 import { boardsOnce } from '../../conversation/project-views';
 import { getConversation } from '../../conversation/recorder';
 import { getProjectUrl } from '../../conversation/web-server';
@@ -26,6 +30,13 @@ import { isEnvironmentUser } from '../../env-users';
 import { getInstructionApprovals } from '../../instruction-approval';
 import { Logger } from '../../logger';
 import { hostPricing } from '../../metrics/host-pricing-catalog';
+import {
+  type AnswerPermissionPromptArgs,
+  loadPermissionPrompt,
+  type PermissionPromptAnswer,
+  type PermissionPromptTarget,
+  promptBelongsToThread,
+} from '../../permission-prompt-response';
 import { allowedEffortsFor } from '../../session/effort-menu';
 import type { chainEndOf } from '../../task-turn/thread-handover';
 import type { ConversationSession } from '../../types';
@@ -89,12 +100,71 @@ export const hears = (userId: string): boolean =>
   !isEnvironmentUser(userId) && userSettingsStore.getUserSettings(userId)?.notification?.slackDm !== false;
 
 /** What only the bot's entry has. */
-export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend' | 'tell'>;
+export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend' | 'tell'> & {
+  answerPermission(args: Omit<AnswerPermissionPromptArgs, 'sessions'>): Promise<PermissionPromptAnswer>;
+};
+
+/** The pending call, for the one it was raised for. */
+async function pendingCall(sessionKey: string, approvalId: string, userId: string) {
+  const thread = threadOfCard(sessionKey);
+  const pending = thread && (await loadPermissionPrompt(approvalId));
+  return pending && promptBelongsToThread(pending, thread) && pending.user === userId ? pending : undefined;
+}
+function threadOfCard(sessionKey: string): PermissionPromptTarget | undefined {
+  const session = liveCardOf(sessionKey)?.session;
+  return session?.channelId
+    ? { channel: session.channelId, ...(session.threadTs ? { threadTs: session.threadTs } : {}) }
+    : undefined;
+}
+
+/** What it would run, without the secrets in it: a model reads it. */
+export const callOf: ChatHostDeps['callOf'] = async (sessionKey, approvalId, userId) => {
+  const pending = await pendingCall(sessionKey, approvalId, userId);
+  if (!pending) return undefined;
+  const { input, truncated, toolName, advice } = permissionPromptDetail(approvalId, pending);
+  const irreversible = irreversibleAction(toolName, pending.input)?.id;
+  return {
+    tool: toolName,
+    input: redactMemoryText(input),
+    ...(truncated ? { truncated: true as const } : {}),
+    ...(irreversible ? { irreversible } : {}),
+    ...(advice ? { advice: advice.recommendation } : {}),
+  };
+};
+
+const PERMIT_REFUSED = {
+  not_found: 'It is not open any more.',
+  already_answered: 'Somebody has answered it already.',
+  not_requester: 'Only the person it is asked of answers it.',
+  needs_person: 'Only a press of the person answers this one: the page shows it to them.',
+  confirm_required: 'The bot advised against this call: only a press of the person answers it.',
+} as const;
+
+const permitBy =
+  (answer: ChatWiring['answerPermission']): ChatHostDeps['permit'] =>
+  async (sessionKey, approvalId, userId, decision, said) => {
+    const thread = threadOfCard(sessionKey);
+    if (!thread) return { ok: false, gone: true, message: PERMIT_REFUSED.not_found };
+    const done = await answer({
+      approvalId,
+      actor: userId,
+      decision,
+      thread,
+      byProject: said ? { said } : {},
+    });
+    if (done.ok) return { ok: true };
+    const gone = done.reason === 'not_found' || done.reason === 'already_answered';
+    return { ok: false, message: PERMIT_REFUSED[done.reason], ...(gone ? { gone: true as const } : {}) };
+  };
 
 export function startProjectChats(wiring: ChatWiring): ProjectChats {
   const cwd = path.join(DATA_DIR, 'project-chat-cwd');
+  const { answerPermission, ...parts } = wiring;
   const host = createChatHost({
-    ...wiring,
+    ...parts,
+    callOf,
+    permit: permitBy(answerPermission),
+    sentFrom: (conversationId) => getArtifactStore().list(conversationId),
     board: (project) => boardsOnce()(project),
     live: (taskId) => {
       const key = sessionKeyOfTask(taskId);

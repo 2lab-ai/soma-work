@@ -21,6 +21,7 @@ import { isAtHome, isPrivate, seesPost } from './access';
 import { fileBlock, keepChatFile, readChatFile } from './files';
 import { OrderDesk, type OrderGiven } from './orders';
 import type { ChatFileData, ChatHost, Reminder, TaskWait } from './port';
+import { decidedSince, requestText } from './requests';
 import {
   type ChatEvent,
   type ChatFile,
@@ -31,8 +32,10 @@ import {
   type ChatSuggestion,
   type ChatTurn,
   isSaid,
+  isWait,
   newChatId,
   type TurnEnd,
+  waitId,
 } from './store';
 import { TurnTools } from './tools';
 import { CHAT_PROMPT, messageText, NOTHING_NEW, postsText, reportText, withTaskLinks } from './words';
@@ -42,6 +45,8 @@ const logger = new Logger('ProjectChat');
 /** Starting points, not measurements (.prd/51 §3). */
 export const NEWS_QUIET_MS = 8_000;
 export const NEWS_WAIT_MAX_MS = 30_000;
+/** A task stands still until its request is answered: that is looked at sooner, and without the ends of others. */
+export const WAIT_QUIET_MS = 1_500;
 export const LOOK_AGAIN_MS = 30_000;
 /** Whoever is at the page answers there: only what waits longer than this is told in Slack. */
 export const REMIND_AFTER_MS = 60_000;
@@ -62,10 +67,6 @@ const NO_IDEA = '이 제안은 여기서 시작할 수 없습니다. 채팅에 �
 
 /** The end of a task's turn, by the turn: the same end has the same number however often it is told. */
 export const endId = (taskId: string, turnAt: number): string => `${taskId}:${turnAt}`;
-
-/** A task's wait, by what it waits with: another question of the same task has another number. */
-const waitId = (taskId: string, wait: TaskWait): string => `${taskId}:${wait.id}`;
-const isWait = ({ kind }: ChatEvent): boolean => kind === 'question' || kind === 'permission';
 
 /** The turn of a task the bot went down in. */
 const cutEvent = (taskId: string, { since, at, request }: TaskCut): Omit<ChatEvent, 'state' | 'postId'> => ({
@@ -433,9 +434,9 @@ export class ProjectChats {
       const people = new Map<string, Reminder[]>();
       const due: string[] = [];
       for (const event of chat.read().events) {
-        const wait = isWait(event) && event.remindedAt === undefined ? this.host.waitsFor(event.taskId) : undefined;
+        const wait = event.remindedAt === undefined ? this.openWait(event) : undefined;
         const task = tasks.get(event.taskId);
-        if (!wait || wait.told || !task || event.id !== waitId(event.taskId, wait)) continue;
+        if (!wait || wait.told || !task) continue;
         // The project was put away with it: bringing it back asks nobody.
         if (event.at <= (chat.read().shutAt ?? 0)) continue;
         // It may have asked before the chat was there to see it.
@@ -458,6 +459,33 @@ export class ProjectChats {
     } catch (error) {
       logger.error('What waits in a project was not looked for', { projectId, error });
     }
+  }
+
+  /** What the event tells of is still open, and the project has not answered it a moment ago. */
+  private openWait(event: ChatEvent): TaskWait | undefined {
+    const wait = isWait(event) ? this.host.waitsFor(event.taskId) : undefined;
+    if (!wait || event.id !== waitId(event.taskId, wait)) return undefined;
+    const { decided } = event;
+    // An answer that went out and changed nothing for so long is none.
+    return decided?.state === 'done' && this.now() - decided.at < REMIND_AFTER_MS ? undefined : wait;
+  }
+
+  /**
+   * The requests that are for people to answer now, by task: the project has looked at them and left them, or it has not
+   * come to it for so long that they are shown all the same.
+   */
+  requests(projectId: string): Map<string, TaskWait> {
+    const open = new Map<string, TaskWait>();
+    const { chat } = this.of(projectId);
+    if (!chat.exists()) return open;
+    const { events, turn } = chat.read();
+    for (const event of events) {
+      const wait = this.openWait(event);
+      if (!wait || turn?.eventIds.includes(event.id)) continue;
+      const late = this.now() - (wait.at ?? event.at) >= REMIND_AFTER_MS;
+      if (event.state !== 'pending' || late) open.set(event.taskId, wait);
+    }
+    return open;
   }
 
   /** The pages hear that something changed. What a listener throws is not the chat's end. */
@@ -503,7 +531,9 @@ export class ProjectChats {
       void this.run(project, this.begin(chat, 'person', first.userId, batch, []));
       return;
     }
-    const news = this.newsToTell(project, chat);
+    const all = this.newsToTell(project, chat);
+    const waits = all.filter(isWait);
+    const news = waits.length ? waits : all;
     if (!news.length) {
       live.readySince = undefined;
       return;
@@ -512,7 +542,7 @@ export class ProjectChats {
     live.readySince ??= now;
     // From when the last of them came to rest, not from when its turn ended: a goal's next step may only be starting.
     const latest = Math.max(live.readySince, ...news.map((event) => event.at));
-    const at = Math.max(Math.min(latest + NEWS_QUIET_MS, live.readySince + NEWS_WAIT_MAX_MS), live.notBefore ?? 0);
+    const at = Math.max(Math.min(latest + (waits.length ? WAIT_QUIET_MS : NEWS_QUIET_MS), live.readySince + NEWS_WAIT_MAX_MS), live.notBefore ?? 0);
     if (at > now) {
       live.timer = setTimeout(() => this.poke(projectId), at - now);
       live.timer.unref?.();
@@ -544,8 +574,9 @@ export class ProjectChats {
       if (isWait(event)) {
         const wait = this.host.waitsFor(event.taskId);
         const open = wait?.kind === event.kind;
-        if (!open) over.push(event.id);
-        return open;
+        const answered = event.decided?.state === 'done';
+        if (!open || answered) over.push(event.id);
+        return open && !answered;
       }
       return !this.host.goesOn(event.taskId);
     });
@@ -612,6 +643,7 @@ export class ProjectChats {
 
     const given = chat.ordersFor(turn.id, runId, turn.postIds);
     for (const order of given) tools.recall(order);
+    if (turn.tries > 1) for (const id of decidedSince(chat, turn.at)) tools.decided.add(id);
 
     let result: Awaited<ReturnType<ChatHost['think']>>;
     try {
@@ -619,7 +651,7 @@ export class ProjectChats {
       const content = [
         { type: 'text' as const, text: this.earlier(project, chat, turn, tools) },
         ...(turn.kind === 'person'
-          ? this.message(project, posts, given)
+          ? this.message(project, posts, given, await this.asksOf(project, turn.userId, tools))
           : [{ type: 'text' as const, text: await this.news(project, chat, events, given, tools) }]),
       ];
       live.growing = { text: '', userId: turn.userId };
@@ -660,14 +692,17 @@ export class ProjectChats {
     const said = result.text.trim();
     // Nothing said and nothing given or shown is no answer to a person: they can ask again.
     const empty = turn.kind === 'person' && result.end === 'done' && !said;
-    const failed = result.end === 'failed' || (empty && !tools.refs.length && !tools.suggestions.length);
+    const { events } = chat.read();
+    const decided = events.flatMap((event) => (tools.decided.has(event.id) && event.decided ? [event.decided] : []));
+    const did = tools.refs.length + tools.suggestions.length + tools.results.length + decided.length > 0;
+    const failed = result.end === 'failed' || (empty && !did);
     if (failed) logger.warn('A turn of a project’s chat failed', { projectId: project.id, error: result.error });
     // A failed turn says something only when it gave something to a task: whoever asked must know that.
-    const mute = failed && !tools.refs.length;
+    const mute = failed && !tools.refs.length && !decided.length;
     const failures = turn.kind === 'report' ? (mute ? live.failures + 1 : 0) : live.failures;
     const bare = failures >= TRIES_MAX;
     live.failures = bare ? 0 : failures;
-    const silent = turn.kind === 'report' && said === NOTHING_NEW && !tools.refs.length && !tools.suggestions.length;
+    const silent = turn.kind === 'report' && said === NOTHING_NEW && !did;
     const text = silent || said === NOTHING_NEW ? '' : withTaskLinks(said, project.id, tools.met);
     const about = [...tools.about, ...tools.unnamed];
     const shown = [
@@ -688,6 +723,8 @@ export class ProjectChats {
       text,
       ...(shown.length ? { tasks: shown } : {}),
       ...(tools.suggestions.length ? { suggestions: tools.suggestions } : {}),
+      ...(decided.length ? { decided } : {}),
+      ...(tools.results.length ? { results: tools.results } : {}),
       ...(cut ? { cut } : {}),
       ...(about.length ? { about } : {}),
     };
@@ -743,12 +780,31 @@ export class ProjectChats {
     return postsText(posts);
   }
 
-  private message(project: Project, posts: readonly ChatPost[], given: readonly ChatOrder[]): HostTurnBlock[] {
+  /** What tasks that others see too ask this person now. A private one is met only when they speak of it. */
+  private async asksOf(project: Project, userId: string, tools: TurnTools): Promise<object[]> {
+    const asks = this.host.board(project).tasks.filter((task) => {
+      const wait = !isPrivate(task) || isAtHome(project, task) ? this.host.waitsFor(task.taskId) : undefined;
+      return !!wait && (wait.by ?? task.ownerId ?? project.ownerId) === userId;
+    });
+    return Promise.all(
+      asks.map(async (task) => {
+        tools.meet(task);
+        return { task: task.taskId, title: task.title || task.request, ...(await tools.request(task)) };
+      }),
+    );
+  }
+
+  private message(
+    project: Project,
+    posts: readonly ChatPost[],
+    given: readonly ChatOrder[],
+    requests: readonly object[],
+  ): HostTurnBlock[] {
     const named = posts.map((post) => ({ post, name: this.host.nameOf(post.userId) }));
     const files = posts
       .flatMap((post) => post.files ?? [])
       .map((file) => fileBlock(readChatFile(this.dataDir, project.id, file)));
-    return [...files, { type: 'text', text: messageText(named, given, this.now()) }];
+    return [...files, { type: 'text', text: messageText(named, given, this.now(), requests) }];
   }
 
   private async news(
@@ -781,6 +837,8 @@ export class ProjectChats {
           title: task?.title || task?.request || event.taskId,
           kind: event.kind,
           ...(event.detail || wait ? { detail: wait?.text ?? event.detail } : {}),
+          ...(task && isWait(event) ? { request: await tools.request(task) } : {}),
+          ...(task ? { results: tools.resultsOf(task) } : {}),
           answer,
           ...(order?.state === 'sent' ? { askedFor: order.words } : {}),
         };

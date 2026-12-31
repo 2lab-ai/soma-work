@@ -56,6 +56,34 @@ export interface ChatSuggestion {
   startedThreadKey?: string;
 }
 
+/** What a task made that the project shows under its post: a link of the task's, or one of its artifacts. */
+export interface ChatResult {
+  taskId: string;
+  kind: 'pr' | 'issue' | 'doc' | 'link' | 'image' | 'audio' | 'video' | 'html' | 'markdown' | 'pdf' | 'text' | 'file';
+  title: string;
+  /** Where a link leads. */
+  url?: string;
+  /** The stored file, and the conversation it is kept with. */
+  artifact?: { id: string; conversationId: string };
+}
+
+/** A request of a task that the project answered, on nobody's press. */
+export interface ChatDecision {
+  taskId: string;
+  kind: 'question' | 'permission';
+  /** What was asked, one line. Of a permission only the tool's name: whoever sees the task may read it. */
+  what: string;
+  /** The answer it gave, one line; `approve` or `deny` to a permission. */
+  answer: string;
+  /** Why, in the project's words. */
+  because: string;
+  /** The person's own words it rests on, and their post. None: it was the project's to decide. */
+  said?: { postId: string; words: string; at: number };
+  at: number;
+  /** `begun`: written before it goes. `lost`: it went nowhere, somebody else had answered by then. */
+  state: 'begun' | 'done' | 'lost';
+}
+
 /**
  * `held` waits for the project's owner to let it in · `queued` waits for its turn · `running` · `answered` · `failed`
  * can be sent again · `refused` by the owner · `dropped`: the project was archived before its turn.
@@ -84,6 +112,9 @@ export interface ChatPost {
   answers?: string[];
   tasks?: ChatTaskRef[];
   suggestions?: ChatSuggestion[];
+  /** The requests the project answered in this turn. */
+  decided?: ChatDecision[];
+  results?: ChatResult[];
   /** It stopped before its end: a person stopped it, a limit was reached, or the model failed. */
   cut?: 'stopped' | 'limit' | 'failed';
   /** The tasks whose content went into it. On a person's post: into its answer. Who may not see one does not see it. */
@@ -107,6 +138,8 @@ export interface ChatEvent {
   by?: string;
   /** When its person was told in Slack that it waits. */
   remindedAt?: number;
+  /** A wait: what the project answered. */
+  decided?: ChatDecision;
 }
 
 /** A task by the numbers it has and had, and the thread it runs in (`ProjectTaskView`). */
@@ -160,6 +193,8 @@ export interface ChatOrder {
   threadKey?: string;
   /** The project gave it by itself, with no new word of a person. */
   own?: true;
+  /** `words` are the project's own: its answer to a question of the task. */
+  decided?: true;
   /**
    * `begun`: written before anything is sent. `sent`: the task took it. `refused`: it went nowhere, and the model was
    * told so. One left at `begun` by a bot that died is finished by the host (`unsettledOrders`).
@@ -201,6 +236,10 @@ export interface ChatState {
   /** The part of it that went into turns about private tasks: only who sees them all is told of that. */
   hidden?: ChatUsage;
 }
+
+/** A task's wait, by what it waits with: another question of the same task has another number. */
+export const waitId = (taskId: string, wait: { id: string }): string => `${taskId}:${wait.id}`;
+export const isWait = ({ kind }: Pick<ChatEvent, 'kind'>): boolean => kind === 'question' || kind === 'permission';
 
 const isPending = (event: ChatEvent): boolean => event.state === 'pending';
 const isBegun = (order: ChatOrder): boolean => order.state === 'begun';
@@ -528,6 +567,54 @@ export class ChatStore {
     });
   }
 
+  /**
+   * The project answers a request: written down before the answer goes, and again with what came of it. `event`: the wait
+   * as it is seen now, for one that was not noted yet.
+   */
+  decide(event: Omit<ChatEvent, 'state' | 'postId'>, decided: ChatDecision): void {
+    this.change((next) => {
+      let known = next.events.find((each) => each.id === event.id);
+      if (!known) {
+        known = { ...event, state: 'pending' };
+        next.events.push(known);
+      }
+      known.decided = decided;
+    });
+  }
+
+  /** How many requests the project answered by itself since a person last wrote, not on words of theirs. */
+  ownDecisions(): number {
+    const { posts, events } = this.read();
+    const since = lastWritten(posts)?.at ?? 0;
+    return events.filter(({ decided }) => decided && !decided.said && decided.at >= since).length;
+  }
+
+  /**
+   * What this person wrote here that went to the task, as an instruction or as the ground of an answer the project gave
+   * it: only what was said to a task says anything about it. The newest first.
+   */
+  saidTo(task: TaskNumbers, userId: string): { postId: string; words: string; at: number }[] {
+    const { orders, events } = this.read();
+    const names = new Set([task.taskId, ...(task.earlier ?? [])]);
+    return [
+      ...orders
+        .filter((order) => order.state !== 'refused' && !order.decided && order.userId === userId)
+        .filter((order) => isOrderOf(order, task) && !!order.words.trim())
+        .map(({ rootPostId, words, at }) => ({ postId: rootPostId, words, at: this.post(rootPostId)?.at ?? at })),
+      ...events.flatMap(({ taskId, decided }) => {
+        const post = names.has(taskId) && decided?.said ? this.post(decided.said.postId) : undefined;
+        return post?.userId === userId && post.by === 'person' ? [{ postId: post.id, words: post.text, at: post.at }] : [];
+      }),
+    ].sort((a, b) => b.at - a.at);
+  }
+
+  /** What this person wrote after a moment, the oldest first. */
+  saidSince(userId: string, at: number): string[] {
+    return this.read()
+      .posts.filter((post) => post.by === 'person' && post.userId === userId && post.at > at)
+      .map((post) => post.text);
+  }
+
   /** What there is no longer a reason to tell: a question that was answered. */
   dropEvents(ids: readonly string[]): void {
     if (!this.pending().some((event) => ids.includes(event.id))) return;
@@ -618,9 +705,7 @@ export class ChatStore {
   /** How many orders the project gave by itself since a person last wrote. */
   ownOrders(): number {
     const { posts, orders } = this.read();
-    const since = [...posts]
-      .reverse()
-      .find((post) => post.by === 'person' && post.state !== 'held' && post.state !== 'refused');
+    const since = lastWritten(posts);
     return orders.filter((order) => order.own && order.state !== 'refused' && order.at >= (since?.at ?? 0)).length;
   }
 
@@ -653,6 +738,10 @@ export class ChatStore {
     });
   }
 }
+
+/** The last words of a person that count. */
+const lastWritten = (posts: readonly ChatPost[]): ChatPost | undefined =>
+  [...posts].reverse().find((post) => post.by === 'person' && post.state !== 'held' && post.state !== 'refused');
 
 /** The settled ones over the limit go, the oldest first; what is open stays however many there are. */
 function settledCut<T>(all: T[], settled: (each: T) => boolean): T[] {

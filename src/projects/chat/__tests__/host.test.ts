@@ -91,6 +91,9 @@ beforeEach(() => {
       input.onAccepted();
     },
     queuedSend: () => false,
+    callOf: async () => undefined,
+    permit: async () => ({ ok: true }),
+    sentFrom: () => [],
     reopen: async (_project, taskId) => ({ ok: true, taskId }),
     leaveFor: () => undefined,
     nameOf: (userId) => `name of ${userId}`,

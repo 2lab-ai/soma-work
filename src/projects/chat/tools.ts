@@ -13,11 +13,14 @@ import { byNumber, type ProjectTaskView, type TaskGroup, type TaskNote } from '.
 import type { Project } from '../vault';
 import { projectVault } from '../vault';
 import { isAtHome, isPrivate, seesPost, seesTask } from './access';
+import { deedsOfQuestion } from './leave';
 import { NEW_TASKS_PER_TURN, type OrderDesk, type OrderInput } from './orders';
 import type { ChatHost } from './port';
+import { answerRequest, groundOf, requestText } from './requests';
 import {
   type ChatOrder,
   type ChatPost,
+  type ChatResult,
   type ChatStore,
   type ChatSuggestion,
   type ChatTaskRef,
@@ -35,10 +38,7 @@ const TITLE_MAX = 80;
 const CONTEXT_MAX = 6_000;
 const ANSWER_MAX = 8_000;
 const LISTED_MAX = 60;
-
-/** A question whose answer cannot be taken back is answered where it was asked. Rather one too many than one too few. */
-const CANNOT_BE_UNDONE =
-  /머지|병합|푸시|올[려리릴]|배포|릴리[즈스]|출시|게시|발행|운영|삭제|지울|지우|폐기|초기화|덮어|되돌릴 수 없|롤백|결제|송금|환불|발송|보낼|보내|권한|merg|push|deploy|releas|publish|ship|delet|remov|drop|destroy|wipe|reset|overwrit|force|roll ?back|irrevers|pay|refund|send|\bprod|\bmain\b/i;
+const RESULTS_MAX = 8;
 
 export interface TurnScope {
   project: Project;
@@ -64,8 +64,8 @@ const reply = (value: unknown): Answer => ({ text: JSON.stringify(value) });
 const refuse = (why: string): Answer => ({ text: JSON.stringify({ ok: false, why }), isError: true });
 
 const STATES: Record<TaskNote | TaskGroup, string> = {
-  question: 'waits for a person’s answer to its question',
-  permission: 'waits for a person’s permission, given only in the task',
+  question: 'waits for an answer to its question',
+  permission: 'waits for a permission',
   failed: 'stopped with an error',
   interrupted: 'cut off: the bot went down in the middle of its work, and nobody took it up again',
   queued: 'waits for its turn in its person’s line',
@@ -75,6 +75,9 @@ const STATES: Record<TaskNote | TaskGroup, string> = {
   resting: 'resting: finished what it was asked, can take more',
   done: 'over: closed or merged, can be taken up again',
 };
+
+const sameResult = (a: ChatResult, b: ChatResult): boolean =>
+  a.taskId === b.taskId && a.url === b.url && a.artifact?.id === b.artifact?.id;
 
 /** Where the words of an order come from, and on whose account it runs. */
 type Root = Pick<OrderInput, 'rootPostId' | 'words' | 'userId' | 'lang' | 'letInBy' | 'files' | 'own'>;
@@ -91,6 +94,9 @@ export class TurnTools {
   readonly met = new Set<string>();
   readonly refs: ChatTaskRef[] = [];
   readonly suggestions: ChatSuggestion[] = [];
+  /** The requests it answered, by their waits (`ChatEvent.id`). */
+  readonly decided = new Set<string>();
+  readonly results: ChatResult[] = [];
   /** It ran into a limit of the host's. */
   limited = false;
 
@@ -183,11 +189,12 @@ export class TurnTools {
         return `could not be read. Tell the person so; do not guess.`;
       }
     };
-    const wait = host.waitsFor(taskId);
+    const wait = await this.request(task);
     return reply({
       ok: true,
       ...this.short(task),
-      ...(wait ? { waitsFor: { kind: wait.kind, text: wait.text } } : {}),
+      ...(wait ? { waitsFor: wait } : {}),
+      results: this.resultsOf(task),
       lastAnswer: await part('answer', async () => {
         const answer = await host.lastAnswer(taskId);
         return answer ? answer.text.slice(0, ANSWER_MAX) : 'none yet';
@@ -197,6 +204,73 @@ export class TurnTools {
       ),
       link: host.linkOf(project, taskId),
     });
+  }
+
+  // ── What tasks made, and what they ask ──
+
+  /** What the task asks now, whose it is to answer, and with what it could be. */
+  request(task: ProjectTaskView): ReturnType<typeof requestText> {
+    return requestText(this.scope, task);
+  }
+
+  private madeBy(task: ProjectTaskView): ChatResult[] {
+    const { taskId } = task;
+    const links = task.links.map(({ kind, url, label }): ChatResult => ({ taskId, kind, title: label || url, url }));
+    return [...links, ...this.scope.host.madeBy(taskId)];
+  }
+
+  /** The names by which `show_results` takes them. */
+  resultsOf(task: ProjectTaskView): object[] {
+    return this.madeBy(task).map(({ kind, title, url, artifact }) => ({ id: artifact?.id ?? url, kind, title }));
+  }
+
+  private showResults(items: readonly { task: string; id: string; title?: string }[]): Answer {
+    const { chat } = this.scope;
+    const unknown: string[] = [];
+    for (const { task: number, id, title } of items) {
+      const task = this.task(number);
+      if (!task) return refuse(NO_TASK);
+      this.meet(task);
+      const made = this.madeBy(task).find(({ artifact, url }) => (artifact?.id ?? url) === id);
+      if (!made) {
+        unknown.push(id);
+        continue;
+      }
+      const result = title?.trim() ? { ...made, title: title.trim().slice(0, TITLE_MAX) } : made;
+      if (!this.results.some((known) => sameResult(known, made))) this.results.push(result);
+    }
+    const before = chat.read().posts.flatMap((post) => post.results ?? []);
+    const again = this.results.filter((each) => before.some((known) => sameResult(known, each))).map(({ title }) => title);
+    return reply({
+      ok: true,
+      shown: this.results.length,
+      ...(unknown.length ? { notFound: unknown, note: '`read_task` names what the task has made.' } : {}),
+      ...(again.length ? { shownEarlierToo: again } : {}),
+    });
+  }
+
+  private async answerRequest(args: {
+    task: string;
+    answer: string;
+    because: string;
+    their_words?: string;
+  }): Promise<Answer> {
+    const task = this.task(args.task);
+    if (!task) return refuse(NO_TASK);
+    this.meet(task);
+    const { ok, why, limited, eventId } = await answerRequest(this.scope, task, this.read(), {
+      answer: args.answer,
+      because: args.because,
+      ...(args.their_words ? { theirWords: args.their_words } : {}),
+    });
+    this.limited ||= limited === true;
+    if (ok && eventId) this.decided.add(eventId);
+    return ok ? reply({ ok: true, note: 'The page shows under your post what you answered and why.' }) : refuse(why ?? '');
+  }
+
+  /** The private tasks the turn knows of, by every name. */
+  private read(): string[] {
+    return [...this.about, ...this.unnamed];
   }
 
   private showPost(post: ChatPost) {
@@ -285,6 +359,8 @@ export class TurnTools {
     answers?: string;
     /** The person's own words that are for this task, for one that others read too. */
     words?: string;
+    /** They allow what the question asks. */
+    leave?: string;
     /** … which is the whole message, and nothing in it is for a private task. */
     allOfIt?: boolean;
   }): Promise<Answer> {
@@ -293,7 +369,7 @@ export class TurnTools {
     const root = this.root(input.afterTask);
     if (typeof root === 'string') return refuse(root);
     // The turn has read what not everyone there may know: nothing the model writes goes, only what the person wrote here.
-    const read = [...this.about, ...this.unnamed];
+    const read = this.read();
     const alone = !!task && !!said && desk.readByOthers(project, read, task);
     if (alone) {
       const part = this.ownWords(said, input);
@@ -318,6 +394,7 @@ export class TurnTools {
       ...(input.context && !alone ? { context: this.nameless(input.context) } : {}),
       ...(task ? { task } : {}),
       ...(answers ? { answers } : {}),
+      ...(input.leave ? { leave: input.leave } : {}),
     });
     if (given.about) {
       const known = byNumber(host.board(project)).has(given.about);
@@ -381,10 +458,13 @@ export class TurnTools {
     if (task.taskId.startsWith('line:')) return refuse('It has not started yet: it waits in its person’s line.');
     const wait = this.scope.host.waitsFor(task.taskId);
     if (wait?.kind === 'permission') {
-      return refuse(`It waits for a permission, which only a person gives, in the task: ${link}. Nothing was sent.`);
+      return refuse(`It waits for a permission: ${link}. Nothing was sent. See \`read_task\`, and use \`answer_request\`.`);
     }
-    if (wait)
-      return refuse('It waits for an answer to its question. If the person has answered it here, use `pass_answer`.');
+    if (wait) {
+      return refuse(
+        'It waits for an answer to its question. If the person has answered it here, use `pass_answer`, else `answer_request`.',
+      );
+    }
     return this.give({
       task,
       title: task.title || task.request,
@@ -406,14 +486,22 @@ export class TurnTools {
     const wait = host.waitsFor(taskId);
     const link = host.linkOf(project, taskId);
     if (!wait) return refuse('It asks nothing now. Use `instruct_task`.');
-    if (wait.kind === 'permission' || CANNOT_BE_UNDONE.test(wait.text)) {
-      return refuse(`This is answered only in the task, by a person: ${link}. Nothing was sent.`);
+    if (wait.kind === 'permission') {
+      return refuse(`It waits for a permission: ${link}. Nothing was sent. Use \`answer_request\`.`);
     }
     if (wait.at !== undefined && wait.at > said.at) {
       return refuse('It asked this after the person wrote. Tell them what it asks now; they have not answered that.');
     }
+    const deeds = deedsOfQuestion(wait.text, wait.reversible);
+    const asked = wait.by ?? task.ownerId ?? project.ownerId;
+    const ground = deeds.length
+      ? groundOf(this.scope, task, { wait, asked, deeds }, words?.trim() || said.words)
+      : undefined;
+    if (ground && 'why' in ground) {
+      return refuse(`This cannot be taken back, so its person says it in so many words, or presses: ${link}. ${ground.why}`);
+    }
     const own = { ...(words ? { words } : {}), ...(allOfIt ? { allOfIt } : {}) };
-    return this.give({ task, title: task.title || task.request, answers: wait.id, ...own });
+    return this.give({ task, title: task.title || task.request, answers: wait.id, ...(ground ? { leave: ground.words } : {}), ...own });
   }
 
   private suggest(items: { title: string; context: string; task?: string; after_task?: string }[]): Answer {
@@ -523,7 +611,7 @@ export class TurnTools {
       ),
       define(
         'read_task',
-        'One task: its state, its last whole answer, what was last said to it and by whom, what it waits for.',
+        'One task: its state, its last whole answer, what was last said to it and by whom, what it waits for and whose that is to answer, and what it made.',
         { task: z.string() },
         ({ task }) => this.readTask(task),
       ),
@@ -557,6 +645,40 @@ export class TurnTools {
         'Send what the person wrote here, word for word, as the answer to the question a task asks now.',
         { task: z.string(), words, all_of_it: allOfIt },
         ({ task, words: part, all_of_it }) => this.passAnswer(task, part, all_of_it),
+      ),
+      define(
+        'answer_request',
+        'Answer for its person what a task waits for: a question, or the permission for a call. `read_task` says whose it is. Of the project’s own to answer you say yes or no yourself; any other only when the person’s own words say it already.',
+        {
+          task: z.string(),
+          answer: z
+            .string()
+            .max(2_000)
+            .describe('A question: the answer, one of its choices word for word where one fits. A permission: `approve` or `deny`.'),
+          because: z.string().min(1).max(300).describe('Why, one line in the language of the person, who reads it.'),
+          their_words: z
+            .string()
+            .optional()
+            .describe('The person’s sentence that says it, copied exactly. Leave it out when the answer is your own judgment.'),
+        },
+        (args) => this.answerRequest(args),
+      ),
+      define(
+        'show_results',
+        'Show under your post what tasks made: a pull request, a page, a picture, a file. Only what the person would want to open now, the thing itself and not its by-products; most posts need none, few need more than three.',
+        {
+          items: z
+            .array(
+              z.object({
+                task: z.string(),
+                id: z.string().describe('As `read_task` or the news names it.'),
+                title: z.string().optional().describe('What it is, in a few words, where its own name does not say it.'),
+              }),
+            )
+            .min(1)
+            .max(RESULTS_MAX),
+        },
+        ({ items }) => this.showResults(items),
       ),
       define(
         'suggest_tasks',

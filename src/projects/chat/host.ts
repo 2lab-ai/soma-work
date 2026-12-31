@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { clampEffortToSupported } from 'soma-lib';
 import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
 import type { DashboardNewTaskProvider, KanbanSession } from '../../conversation/dashboard';
+import type { SessionArtifact } from '../../conversation/artifacts';
 import { type NewTaskContext, NewTaskError } from '../../conversation/new-task';
 import type { DashboardPermissionRequest } from '../../conversation/permission-prompts';
 import { isPrivateTask } from '../../conversation/task-visibility';
@@ -20,7 +21,7 @@ import { type Project, type ProjectTask, projectVault } from '../vault';
 import type { ProjectOrderSend } from './order-route';
 import { type ChatFileData, type ChatHost, fitsWait, type OrderSent, type TaskWait } from './port';
 import { reminderMessage } from './reminder';
-import type { ChatOrder } from './store';
+import type { ChatOrder, ChatResult } from './store';
 import { saidIn } from './words';
 
 const logger = new Logger('ProjectChatHost');
@@ -28,6 +29,8 @@ const logger = new Logger('ProjectChatHost');
 /** How long a task has to take a message. Its turn may first have to be made ready. */
 const TAKE_MS = 60_000;
 const SAID_SHOWN = 6;
+/** Of what a task has sent, each in its last version. */
+const MADE_SHOWN = 30;
 const SAID_MAX = 2_000;
 
 type Card = Pick<KanbanSession, 'pendingPermissions' | 'pendingGoalDecision'>;
@@ -42,6 +45,17 @@ export interface ChatHostDeps {
   live(taskId: string): { key: string; session: LiveSession; card: Card } | undefined;
   /** `cardGoesOn`, by the session's key. */
   goesOn(sessionKey: string): boolean;
+  /** The call a pending permission of this session is about, when it is there and asked of this person. */
+  callOf(sessionKey: string, approvalId: string, userId: string): ReturnType<ChatHost['callOf']>;
+  permit(
+    sessionKey: string,
+    approvalId: string,
+    userId: string,
+    decision: 'approve' | 'deny',
+    said?: string,
+  ): ReturnType<ChatHost['permit']>;
+  /** What was sent from this conversation, the newest first. */
+  sentFrom(conversationId: string): readonly SessionArtifact[];
   /** The task that runs in this thread, once it has a card. */
   taskAt(sessionKey: string): string | undefined;
   readWorkLog: ReadWorkLog;
@@ -120,9 +134,10 @@ export function waitOf({ session, card }: { session: LiveSession; card: Card }):
       id: goal.decisionId,
       text: 'whether its goal goes on after so many turns',
       told: true,
+      on: 'goal',
     };
   if (session.taskPlan?.state === 'awaiting' && session.activityState !== 'working') {
-    return { kind: 'permission', id: `plan:${session.taskPlan.revision}`, text: 'whether its plan may start' };
+    return { kind: 'permission', id: `plan:${session.taskPlan.revision}`, text: 'whether its plan may start', on: 'plan' };
   }
   const { pendingChoice, pendingQuestion, questionTurnId } = session.actionPanel ?? {};
   const question = pendingQuestion ?? pendingChoice?.question;
@@ -132,7 +147,13 @@ export function waitOf({ session, card }: { session: LiveSession; card: Card }):
   // By the turn that asked: the same words asked again are another question.
   const id =
     pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(questionText(question)).digest('hex');
-  return { kind: 'question', id, text, ...(pendingChoice ? { at: pendingChoice.createdAt } : {}), ...by };
+  const all = question.type === 'user_choices' ? question.questions : [question];
+  const reversible = all.some((each) => each.reversible === false)
+    ? { reversible: false }
+    : all.every((each) => each.reversible === true)
+      ? { reversible: true }
+      : {};
+  return { kind: 'question', id, text, ...(pendingChoice ? { at: pendingChoice.createdAt } : {}), ...reversible, ...by };
 }
 
 /** The channel, model and effort of a new task: the project's own where the person can use them, else their own. */
@@ -178,6 +199,29 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     waitsFor: (taskId) => {
       const live = deps.live(taskId);
       return live && waitOf(live);
+    },
+    callOf: async (taskId, approvalId, userId) => {
+      const live = deps.live(taskId);
+      return live && deps.callOf(live.key, approvalId, userId);
+    },
+    permit: async (taskId, approvalId, userId, decision, said) => {
+      const live = deps.live(taskId);
+      if (!live) return { ok: false, gone: true, message: 'The task is closed.' };
+      return deps.permit(live.key, approvalId, userId, decision, said);
+    },
+    madeBy: (taskId) => {
+      const conversationId = conversationOf(taskId);
+      if (!conversationId) return [];
+      const seen = new Set<string>();
+      return deps
+        .sentFrom(conversationId)
+        .filter(({ key, id }) => !seen.has(key ?? id) && !!seen.add(key ?? id))
+        .slice(0, MADE_SHOWN)
+        .flatMap(({ id, kind, name, title, url, stored }): ChatResult[] => {
+          const about = { taskId, kind, title: title || name };
+          if (stored) return [{ ...about, artifact: { id, conversationId } }];
+          return url ? [{ ...about, url }] : [];
+        });
     },
     lastAnswer: async (taskId) => {
       const conversationId = conversationOf(taskId);

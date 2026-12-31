@@ -16,7 +16,7 @@ import { type Project, projectVault } from '../vault';
 import { isPrivate, type Room, readersSee } from './access';
 import { type ChatFileData, type ChatHost, fitsWait, type OrderSent } from './port';
 import { type ChatOrder, type ChatStore, isOrderOf } from './store';
-import { answerText, earlierTaskText, orderText, sameWords } from './words';
+import { answerText, decidedText, earlierTaskText, orderText, sameWords } from './words';
 
 const logger = new Logger('ProjectChatOrders');
 
@@ -45,6 +45,10 @@ export interface OrderInput {
   task?: ProjectTaskView;
   /** The question it answers: then the person's words go, and nothing the project adds. */
   answers?: string;
+  /** The person's words by which they allow what the question asks, as the host found them. */
+  leave?: string;
+  /** `words` are the project's own answer. */
+  decided?: true;
   own?: true;
 }
 
@@ -132,7 +136,7 @@ export class OrderDesk {
   }
 
   private async once(project: Project, input: OrderInput, known = input.context): Promise<OrderGiven> {
-    const { task, context, answers, about: read, part, ...given } = input;
+    const { task, context, answers, about: read, part, leave, ...given } = input;
     const target = task ? task.taskId : `new:${sameWords(input.title)}`;
     const ofPart = part && !answers ? [input.words.replace(/\s+/g, ' ')] : [];
     const key = createHash('sha256')
@@ -149,7 +153,9 @@ export class OrderDesk {
       lang,
       key,
       how: task ? 'again' : 'new',
-      text: answers ? answerText(input.words, lang) : orderText(input.words, context, lang),
+      text: !answers
+        ? orderText(input.words, context, lang)
+        : (input.decided ? decidedText : answerText)(input.words, lang, leave),
       ...(task ? { taskId: task.taskId } : {}),
       ...(answers ? { answers } : {}),
       ...(about.length ? { about } : {}),
