@@ -28,7 +28,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemoteClaudeProcess } from '../../agent-runtime/remote/remote-claude-process';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import { WAITING_CHANNEL_TOKEN_TTL_MS } from '../hub';
-import { deferredChannel } from '../turn-channel';
+import { deferredChannel, splitTurnChannel } from '../turn-channel';
 
 const OWNER = 'U0NODEOWNR10';
 const CLI_VERSION = '2.1.321';
@@ -455,6 +455,36 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     expect(second.exits).toMatchObject([{ cleared: true }]);
     expect(second.mirrored).toEqual(['seal']); // nobody writes any more: its copy stays complete
     expect(cliPid('second')).toBeUndefined();
+  });
+
+  it('a turn stopped while the node still gets its CLI: the stop is there at once, no CLI starts, the next turn goes on', async () => {
+    await startNode(60_000);
+    const fetched = holdNextFetch();
+    const stop = new AbortController();
+    const ref = { sessionKey: 'work:C1676:thread', sdkVersion: SDK_VERSION, cliVersion: CLI_VERSION };
+    const channel = deferredChannel(main.services.hub.openChannel(credentials.nodeId, { ...ref, turnId: 'fetching' }));
+    const split = splitTurnChannel(channel);
+    const stopped = new RemoteClaudeProcess({
+      channel: split.stdio,
+      spawn: { cwd: folderFor('fetching'), args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'fetching' },
+      abort: stop.signal,
+    });
+    const exits: unknown[] = [];
+    stopped.on('error', () => undefined);
+    stopped.on('exit', (...args) => exits.push(args));
+    await waitFor(() => fetched.begun && channel.neverOpened === false, 15_000, 'the node to have the spawn');
+    stop.abort(); // the SDK's own signal would come two seconds later
+    let answered = false;
+    split.onTurnFrame((frame) => (answered ||= frame.ch === 'rpc' && frame.type === 'fail'));
+    split.sendTurnFrame({ ch: 'rpc', type: 'call', id: 1, method: 'processes', token: 't'.repeat(43), params: {} });
+    await waitFor(() => answered, 5_000, 'the node to have the stop, sent before that call');
+    fetched.release();
+    await waitFor(() => exits.length === 1, 15_000, 'the turn over');
+    expect(stopped.exitConfirmed).toBe(true);
+    expect(cliPid('fetching')).toBeUndefined();
+    const next = await startEchoTurn('next', 'thread');
+    next.input('line-1');
+    await waitFor(() => next.stdout().includes('line-1\n'), 15_000, 'the next turn to answer');
   });
 
   it('… and ends at once where it was stopped, so that nothing of it is ever sent; the next turn goes on', async () => {

@@ -1720,6 +1720,7 @@ export class ClaudeHandler implements TurnSteeringPort {
           session.pendingRewind = pendingRewind;
           session.rewindRedo = rewindRedo;
         }
+        if (nodeUploads && !session.nodeUploads) session.nodeUploads = nodeUploads;
         const over = () => new NodeTurnUnavailableError(nodeTurnNotStartedText(why), { whole: true });
         if (tries >= NODE_TURN_TRIES) throw over();
         this.logger.info('A turn did not start on its node — it asks again', { sessionKey, why, tries });
@@ -1734,7 +1735,6 @@ export class ClaudeHandler implements TurnSteeringPort {
         // Placed elsewhere meanwhile (a card before its first turn there may go to the main host with the next message):
         // these words were made for that node.
         if (session.nodePlacement?.nodeId !== nodeId) throw over();
-        if (nodeUploads) session.nodeUploads = nodeUploads;
         run.nodeAskedBefore = true;
       }
     }

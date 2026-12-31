@@ -95,6 +95,7 @@ import {
   RECONNECT_SOON_MS,
   RECONNECT_SOON_STEP_MS,
   reconnectDelay,
+  refusedByMainHost,
 } from './backoff';
 import { checkNodeCheckout, type NodeCheckoutTarget, protectedLinkTargets } from './checkout';
 import type { CliCache } from './cli-cache';
@@ -1559,9 +1560,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     });
     socket.on('error', (error) => {
       lastError = error.message;
-      // Its own answers before the upgrade (too many handshakes, registration off); a proxy in front of a main host that
-      // is away says 502, 504 or 52x.
-      if (/^Unexpected server response: (4\d\d|503)$/.test(error.message)) turnedAway = true;
+      if (refusedByMainHost(error.message)) turnedAway = true;
     });
     socket.on('close', (code) => {
       if (code === 1013) turnedAway = true; // `busy`: too many handshakes, told after the upgrade.

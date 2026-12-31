@@ -292,13 +292,14 @@ describe('a turn that did not start on its node', () => {
     for (const nodePlacement of [undefined, { nodeId: 'node_b', workDir: '/w/s2', placedBy: OWNER }]) {
       asked = [];
       tries('lost', 'opens');
-      const session = card({}, false);
+      const session = card({ nodeUploads: UPLOADS }, false);
       const turn = runTurn(session);
       await pass(100);
       session.nodePlacement = nodePlacement;
       await pass(5_000);
       expect(turn.error).toBeInstanceOf(NodeTurnUnavailableError);
       expect(asked).toHaveLength(1);
+      expect(session.nodeUploads).toEqual(UPLOADS); // not taken: nothing of the turn ran
     }
   });
 

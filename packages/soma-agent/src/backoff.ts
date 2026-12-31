@@ -29,3 +29,13 @@ export function reconnectDelay(attempt: number, options: BackoffOptions = {}): n
   const half = ceiling / 2;
   return Math.round(half + Math.min(Math.max(random(), 0), 1) * half);
 }
+
+/**
+ * Whether an upgrade that failed with `message` (`ws`: `Unexpected server response: <status>`) was turned away by the main
+ * host itself: too many handshakes or stopping (503), registration off or a wrong address (4xx). A proxy in front of a
+ * main host that is away answers 502, 504 or 52x: nobody was there to refuse, and none of those is in here.
+ */
+export function refusedByMainHost(message: string): boolean {
+  const status = Number(/^Unexpected server response: (\d{3})$/.exec(message)?.[1]);
+  return status === 503 || (status >= 400 && status < 500);
+}

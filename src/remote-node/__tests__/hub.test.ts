@@ -527,10 +527,8 @@ describe('channel tokens (C2 · C3)', () => {
       await vi.waitFor(() => expect(told).toEqual(['spawn'])); // and the node has said nothing
       expect(channel.neverOpened).not.toBe(true);
       if (stopped) {
-        abort.abort(); // the SDK lets the CLI end first …
-        expect(turn.killed).toBe(false);
-        turn.kill('SIGTERM');
-        await vi.waitFor(() => expect(told).toEqual(['spawn', 'kill'])); // … and its signal goes behind the spawn
+        abort.abort();
+        await vi.waitFor(() => expect(told).toEqual(['spawn', 'kill'])); // behind the spawn, which is gone
       }
       data.terminate();
       const end = await closed;

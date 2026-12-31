@@ -14,7 +14,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type { ChannelClose, FrameChannel } from '@soma/remote-node/channel';
-import type { SpawnFrame } from '@soma/remote-node/frames';
+import { type SpawnFrame, toWireData } from '@soma/remote-node/frames';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createTrackedClaudeProcessSpawner,
@@ -275,12 +275,34 @@ describe('a SIGKILL deadline that runs out before the channel opened (P1 ①, re
       await nothingGoesOut(turn);
     });
 
-    it('once the channel is open the abort leaves the turn to the SDK, which lets the CLI end first', async () => {
+    // Bot review of #1768 at 5a08289f: the SDK's own signal comes two seconds later, and the CLI could start in between.
+    it('once the channel is open, and nothing was heard of the CLI: the stop goes right behind the spawn', async () => {
       const abort = new AbortController();
       const turn = waiting(abort.signal);
       const { main, node } = channelPair();
       turn.open(main);
       await vi.waitFor(() => expect(node.received.some((f) => f.type === 'spawn')).toBe(true));
+      abort.abort();
+      await vi.waitFor(() => expect(node.received.map((f) => f.type)).toEqual(['spawn', 'kill']));
+      expect(turn.exits).toEqual([]); // the node has the spawn: its answer is awaited
+      node.send({ type: 'exit', code: null, signal: null, cleared: true });
+      await vi.waitFor(() => expect(turn.exits).toEqual([[null, null]]));
+      expect(turn.child.exitConfirmed).toBe(true);
+      expect(turn.child.kill('SIGTERM')).toBe(false); // the SDK's own, two seconds later: nobody is left to hear it
+      expect(node.received.map((f) => f.type)).toEqual(['spawn', 'kill']);
+    });
+
+    it.each([
+      'stdout',
+      'stderr',
+    ] as const)('once the CLI has said something (%s) the abort leaves it to the SDK, which lets it end first', async (type) => {
+      const abort = new AbortController();
+      const turn = waiting(abort.signal);
+      const { main, node } = channelPair();
+      turn.open(main);
+      await vi.waitFor(() => expect(node.received.some((f) => f.type === 'spawn')).toBe(true));
+      node.send({ type, data: toWireData(Buffer.from('ready')) });
+      await new Promise((resolve) => setTimeout(resolve, 20));
       abort.abort();
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(turn.exits).toEqual([]);

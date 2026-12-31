@@ -98,6 +98,8 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
   private exited = false;
   private errored = false;
   private stdoutPaused = false;
+  /** The CLI has said something: it runs. */
+  private heard = false;
   /** Detach the abort listeners; called once the process has exited. */
   private readonly releaseSignals: Array<() => void> = [];
   private confirmed = false;
@@ -176,10 +178,12 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
 
     this.onAbort(options.signal, () => this.kill('SIGTERM'));
     this.onAbort(options.abort, () => {
-      // A plain channel (an agent before 0.6.0, with no turn link) says `neverOpened` only until its connection is there:
-      // the spawn leaves with it, so from then on the turn may have run, whether the node has said anything or not. It
-      // is stopped behind its spawn, and never asked again.
-      if (this.channel.neverOpened === true) this.kill('SIGTERM');
+      // Never opened: nothing has left, and the turn ends here. That is over in the step in which the spawn is written to
+      // the connection: with a turn link at the node's first message, with a plain channel (an agent before 0.6.0) as
+      // soon as the connection is there. From then on the node may have the spawn, so the stop goes behind it. While the
+      // CLI has said nothing it goes now: the node does not start a CLI whose stop is there before it runs. One that has
+      // is the SDK's to end, which gives it two seconds to finish by itself.
+      if (this.channel.neverOpened === true || !this.heard) this.kill('SIGTERM');
     });
   }
 
@@ -244,6 +248,7 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
     if (this.exited) return;
     switch (frame.type) {
       case 'stdout':
+        this.heard = true;
         if (!this.stdout.push(fromWireData(frame.data)) && !this.stdoutPaused) {
           this.stdoutPaused = true;
           this.channel.send({ type: 'flow', state: 'pause' });
@@ -253,6 +258,7 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
         }
         return;
       case 'stderr': {
+        this.heard = true;
         const text = this.stderrDecoder.write(fromWireData(frame.data));
         if (text) this.onStderr?.(text);
         return;
