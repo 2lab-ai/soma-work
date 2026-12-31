@@ -345,8 +345,8 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
   };
 
   /** The listeners learn `reason` (unless they already know the channel is over), and the link ends now. */
-  const fail = (reason: string, extra: Pick<ChannelClose, 'neverOpened' | 'lost'> = {}) => {
-    closeListenersWith({ initiatedLocally: true, reason, ...extra });
+  const fail = (reason: string, extra: Pick<ChannelClose, 'lost'> = {}) => {
+    closeListenersWith({ initiatedLocally: true, reason, ...(everReady ? {} : { neverOpened: true }), ...extra });
     finish(reason);
   };
 
@@ -429,9 +429,10 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
       fail(`protocol: ${reason}`);
       return;
     }
-    // Before the first resume exchange nothing was written either way: nothing of the turn crossed.
+    // Before the first resume exchange nothing was written either way: nothing of the turn crossed. A network that went
+    // is still one: the turn may be run again.
     if (!everReady) {
-      fail(reason, { neverOpened: true });
+      fail(reason, info?.lost ? { lost: true } : {});
       return;
     }
     if (stalledSeq === undefined && head < kept.length) stalledSeq = (kept[head] as Kept).seq;

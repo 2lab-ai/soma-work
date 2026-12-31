@@ -19,10 +19,10 @@
  *   ran, and judges a `spawned` one exactly as the executor judges a turn's end — the one judgment in
  *   `@soma/remote-node/turn-end`: the CLI's session members, every same-user process holding the turn marker
  *   wherever it went (a child that called setsid included), and the descendants the executor had noted (`noted`: the
- *   agent has them of its own turns, and writes them into a record that outlives its turn); SIGTERM, the grace, SIGKILL to the set read again, and a
- *   confirmation that reads the whole set again. A recorded pid now held by another process means the CLI's session is
- *   gone (a pid is not reused while it names a session): the session is not read, the marker still is. A lookup that
- *   fails keeps the record for next time.
+ *   agent has them of its own turns, and writes them into a record that outlives its turn); SIGTERM, the grace, SIGKILL
+ *   to the set read again, and a confirmation that reads the whole set again. A recorded pid now held by another process
+ *   means the CLI's session is gone (a pid is not reused while it names a session): the session is not read, the marker
+ *   still is. A lookup that fails keeps the record for next time.
  *
  * The same folder holds the one-agent lock (`agent.lock`): two agents on one agent home would sweep each other's CLIs.
  */

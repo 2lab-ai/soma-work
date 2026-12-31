@@ -326,8 +326,32 @@ describe('the resumable turn link (RN-10b)', () => {
     const pair = linkPair();
     main.attach(pair.a);
     pair.cut();
-    expect(seen.closes).toEqual([{ initiatedLocally: true, reason: 'socket closed (1006)', neverOpened: true }]);
+    // The network went: the turn may be run again.
+    const lost = { initiatedLocally: true, reason: 'socket closed (1006)', neverOpened: true, lost: true };
+    expect(seen.closes).toEqual([lost]);
     expect(main.neverOpened).toBe(true);
+
+    // … a close on purpose is none.
+    const refused = createTurnLink();
+    const seenRefused = watch(refused);
+    const second = linkPair();
+    refused.attach(second.a);
+    second.b.close('server stopping');
+    await settle();
+    expect(seenRefused.closes).toEqual([{ initiatedLocally: true, reason: 'server stopping', neverOpened: true }]);
+  });
+
+  it('… as one that breaks the protocol there does: nothing crossed, and it is not run again', async () => {
+    const main = createTurnLink();
+    const seen = watch(main);
+    main.send({ type: 'stdin-end' });
+    const pair = linkPair();
+    main.attach(pair.a);
+    pair.b.send('{"type":"resume","lastSeenSeq":7}');
+    await settle();
+    expect(seen.closes).toEqual([
+      { initiatedLocally: true, reason: expect.stringMatching(/^protocol: /), neverOpened: true },
+    ]);
   });
 
   it('a link closed on a message it could not read fails the turn (it would only come again)', async () => {

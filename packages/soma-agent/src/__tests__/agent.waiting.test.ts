@@ -156,7 +156,7 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
     held.release();
   });
 
-  it('a turn the node cannot keep on disk gets no data connection — its one-time token is never used', async () => {
+  it('a turn the node cannot keep on disk gets no data connection, and the main side hears it at once', async () => {
     h.start();
     await h.main.waitFor('hello');
     fs.chmodSync(h.paths.run, 0o500);
@@ -170,6 +170,8 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
         5_000,
         'the node to refuse the turn',
       );
+      const told = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-w8', 2_000);
+      expect(told).toMatchObject({ cleared: true });
       await new Promise((r) => setTimeout(r, 500));
       expect(h.main.count('channel')).toBe(0);
     } finally {

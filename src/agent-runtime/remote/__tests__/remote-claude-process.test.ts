@@ -271,6 +271,7 @@ describe('RemoteClaudeProcess', () => {
     const refused = newProcess();
     refused.close({ initiatedLocally: false, reason: 'node revoked', neverOpened: true });
     expect(isNodeConnectionLost(refused.errors[0].message)).toBe(false);
+    expect(refused.errors[0].message).toBe('the turn did not start on its node (node revoked)');
   });
 
   it('a channel that closes after the exit is not an error', () => {

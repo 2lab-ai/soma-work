@@ -162,8 +162,10 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
       // certain and the session is not held (review round 1 of #1549). Any other close leaves it to the node.
       if (info.neverOpened === true) this.confirmed = true;
       // The SDK hands on only this message: a lost connection says so in the words the turn's retry reads.
-      const what = info.lost ? NODE_CONNECTION_LOST_TEXT : 'the remote channel closed before the CLI exited';
-      this.fail(`${what} (${info.reason})`);
+      const closed = info.neverOpened
+        ? 'the turn did not start on its node'
+        : 'the remote channel closed before the CLI exited';
+      this.fail(`${info.lost ? NODE_CONNECTION_LOST_TEXT : closed} (${info.reason})`);
     });
     this.channel.send({
       type: 'spawn',

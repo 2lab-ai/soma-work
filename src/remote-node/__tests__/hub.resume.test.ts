@@ -552,6 +552,26 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
   });
 });
 
+// Bot review of #1768 at 11a25af0 (P1): the connection goes after the node's dial, before its first message.
+it.each([
+  ['its socket is cut', (socket: WebSocket) => socket.terminate()],
+  ['the control connection goes', (_socket: WebSocket, peer: Peer) => peer.socket.terminate()],
+])('a turn whose node has dialled, and %s: a lost connection, on which nothing went out', async (_what, cut) => {
+  const node = addNode();
+  const peer = await online(node);
+  const opening = main.services.hub.openChannel(node.id, TURN);
+  const open = await peer.next('open-channel');
+  const channel = deferredChannel(opening);
+  const closes: ChannelClose[] = [];
+  channel.onClose((info) => closes.push(info));
+  channel.send({ type: 'stdin-end' });
+  const socket = await dialSocket(open.channelId, open.token);
+  await opening;
+  cut(socket, peer);
+  await waitFor(() => closes.length === 1);
+  expect(closes[0]).toMatchObject({ neverOpened: true, lost: true });
+});
+
 // Bot review of #1768 at 4596113a (P1): the node has dialled, and its first message is on its way.
 describe('a turn stopped between the node’s dial and its first message', () => {
   it.each([

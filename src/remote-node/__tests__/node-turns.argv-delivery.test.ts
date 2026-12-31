@@ -18,10 +18,11 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../../agent-runtime/claude-code/build-stream-options';
 import { createInternalMcpServer } from '../../internal-mcp-servers';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
+import { StreamExecutor } from '../../slack/pipeline/stream-executor';
 import type { ConversationSession } from '../../types';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import { GitCredentials } from '../git-credentials';
-import type { ChannelRequest } from '../hub';
+import { type ChannelRequest, EARLIER_TURN_REASON, HubRefusedError } from '../hub';
 import { createNodeTurns } from '../node-turns';
 import { TurnTokens } from '../turn-tokens';
 
@@ -42,7 +43,12 @@ const TRACKER = { command: 'node', args: ['/main/app/tracker.js'], env: { TRACKE
 const SLACK_TOKEN = 'xoxb-argv-delivery-test-0001';
 
 let dataDir: string;
-let opened: Array<{ node: RecordingChannel; open: () => void; request: ChannelRequest }>;
+let opened: Array<{
+  node: RecordingChannel;
+  open: () => void;
+  fail: (error: Error) => void;
+  request: ChannelRequest;
+}>;
 /** The node dials a turn's channel only when the test says so (`open`), as one where an earlier turn still ends. */
 let holdChannels: boolean;
 
@@ -64,9 +70,9 @@ function nodeTurns() {
     hub: {
       openChannel: (_nodeId: string, request: ChannelRequest): Promise<FrameChannel> => {
         const { main, node } = channelPair();
-        return new Promise((resolve) => {
+        return new Promise((resolve, reject) => {
           const open = () => resolve(main);
-          opened.push({ node, open, request });
+          opened.push({ node, open, fail: reject, request });
           if (!holdChannels) open();
         });
       },
@@ -189,6 +195,29 @@ describe('a stop while the node has not opened the turn’s channel', () => {
     turn.open(); // the node dials after all
     await waitFor(() => turn.node.isClosed, 'the channel closed unused');
     expect(turn.node.received).toEqual([]);
+  });
+});
+
+// Bot review of #1768 at 11a25af0 — what the retry reads is what the SDK makes of the port's error.
+describe('a channel that does not open, through the SDK', () => {
+  it.each([
+    ['the earlier run has not ended', new HubRefusedError(`not opened: ${EARLIER_TURN_REASON}`), false],
+    ['the connection went', new HubRefusedError('not opened: control connection lost', { lost: true }), true],
+  ])('%s: the words arrive, and the retry of a passing fault goes by them', async (_what, refusal, retried) => {
+    holdChannels = true;
+    const { options } = await nodeTurnOptions();
+    const q = query({ prompt: 'hello', options });
+    const ended = q.next().then(
+      () => new Error('a message came'),
+      (error: Error) => error,
+    );
+    (await waitFor(() => opened[0], 'the turn’s channel to be asked for')).fail(refusal);
+    const error = await ended;
+    expect(error.message).toContain(refusal.message);
+    const executor = new StreamExecutor({} as never) as unknown as {
+      isRecoverableClaudeSdkError(error: unknown): boolean;
+    };
+    expect(executor.isRecoverableClaudeSdkError(error)).toBe(retried);
   });
 });
 

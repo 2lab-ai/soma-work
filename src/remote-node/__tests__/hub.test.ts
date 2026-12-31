@@ -11,6 +11,7 @@
  */
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -459,7 +460,69 @@ describe('channel tokens (C2 · C3)', () => {
     expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
   });
 
-  // Bot review of #1768 at 114d0a2c: a turn may wait 20 s for its node, and be stopped meanwhile.
+  it('of an agent that lets a turn wait lives as long as it waits, and runs out as what it is: not a lost connection', async () => {
+    await main.close();
+    const hub = { channelTokenTtlMs: 200, waitingChannelTokenTtlMs: 1_000, pingIntervalMs: 60_000 };
+    main = await startRoutesServer({ dataDir, hub });
+    const node = addNode();
+    const peer = await login(node, { agentVersion: '0.7.1' });
+    await peer.next('pong');
+    const { promise, frame } = await asked(peer, node);
+    const closed = new Promise((resolve) => deferredChannel(promise).onClose(resolve));
+    let settledEarly = false;
+    promise.catch(() => {
+      settledEarly = true;
+    });
+    const late = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'late' });
+    const { channelId, token } = (await peer.next('open-channel')) as OpenChannelFrame;
+    await new Promise((r) => setTimeout(r, 600));
+    expect(settledEarly).toBe(false);
+    expect(await dialStatus(channelId, { authorization: `Bearer ${token}` })).toBe(101);
+    await late;
+    await expect(promise).rejects.toMatchObject({ lost: false, message: expect.stringContaining('send it again') });
+    expect(await closed).not.toHaveProperty('lost');
+    expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
+  });
+
+  it('is given up at once when the node says that it will not open the turn', async () => {
+    const node = addNode();
+    const peer = await login(node, { agentVersion: '0.7.1' });
+    await peer.next('pong');
+    const { promise, frame } = await asked(peer, node);
+    const other = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'another' });
+    let otherEnded = false;
+    other.catch(() => {
+      otherEnded = true;
+    });
+    await peer.next('open-channel');
+    peer.send({ type: 'turn-ended', sessionKey: TURN.sessionKey, turnId: TURN.turnId, cleared: true });
+    await expect(promise).rejects.toMatchObject({ lost: true });
+    expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
+    expect(otherEnded).toBe(false);
+  });
+
+  it('spent on a connection that ends before it is one: not opened, and lost', async () => {
+    const node = addNode();
+    const peer = await login(node);
+    await peer.next('pong');
+    const { promise, frame } = await asked(peer, node);
+    const status = await new Promise((resolve, reject) => {
+      const headers = {
+        Authorization: `Bearer ${frame.token}`,
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Key': Buffer.alloc(16).toString('base64'),
+        'Sec-WebSocket-Version': '99', // no such version: the server ends it after the token was taken
+      };
+      http
+        .get(`${main.url}/agent/channel/${frame.channelId}`, { headers }, (res) => resolve(res.resume().statusCode))
+        .on('error', reject);
+    });
+    expect(status).toBe(400);
+    await expect(promise).rejects.toMatchObject({ lost: true });
+  });
+
+  // Bot review of #1768 at 114d0a2c: a turn may wait for its node, and be stopped meanwhile.
   it('is void once nobody waits for its channel, and its turn no longer counts', async () => {
     const node = addNode();
     const peer = await accepted(node);

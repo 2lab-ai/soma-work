@@ -159,10 +159,10 @@ export interface AgentTiming {
   readonly resumeRetryMs: number;
   /**
    * How long a turn waits for the CLI of an earlier turn of its session to end before its data connection is dialled;
-   * past it, it is not. Well inside the life of its token on the main side (30 s).
+   * past it, it is not. A little inside the life of its token on the main side (`WAITING_CHANNEL_TOKEN_TTL_MS`).
    */
   readonly earlierTurnWaitMs: number;
-  /** How often it looks meanwhile. */
+  /** How often it looks meanwhile: this at first, ten times as long after a minute and a half. */
   readonly earlierTurnLookMs: number;
 }
 
@@ -179,7 +179,7 @@ export const DEFAULT_AGENT_TIMING: AgentTiming = {
   resumeWindowMs: RESUME_WINDOW_MS,
   resumeAnswerMs: RESUME_ANSWER_TIMEOUT_MS,
   resumeRetryMs: RESUME_RETRY_MS,
-  earlierTurnWaitMs: 20_000,
+  earlierTurnWaitMs: 10 * 60_000,
   earlierTurnLookMs: 100,
 };
 
@@ -745,16 +745,17 @@ export function startAgent(options: AgentOptions): RunningAgent {
     // The CLI of an earlier turn of the session may still run here: that one ends first. A main host that was killed and is
     // back resumes the session at once, and has the cut turn ended only now (its `resume-turn` is answered
     // `resume-refused`). Or a turn ended without a sign that its processes are gone: the next sweep comes now, for all that
-    // wait. Until then nothing of this turn is here. What the main side sends for it waits there, a turn stopped meanwhile
-    // ends there, and a token that is not used in time ends the turn there as one whose connection was lost, which the
-    // main side runs again.
+    // wait. Until then nothing of this turn is here. What the main side sends for it waits there, and a turn stopped
+    // meanwhile ends there.
     const from = accepted;
     const since = performance.now();
     let sweepsBefore: number | undefined;
     for (;;) {
       const left = leftOfSession(frame.sessionKey);
+      const waited = performance.now() - since;
       // Asked first: a look that comes late (this process was held up) opens nothing with a token about to expire either.
-      if (performance.now() - since >= timing.earlierTurnWaitMs) {
+      // Not told: the token runs out right after, and the main side says why to the person.
+      if (waited >= timing.earlierTurnWaitMs) {
         log(`channel ${frame.channelId}: an earlier turn of its session has not ended here in time; not opening it`);
         return;
       }
@@ -764,7 +765,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
         sweepsBefore ??= sweeps;
         if (sweeps === sweepsBefore) retrySweep();
       }
-      await new Promise((resolve) => setTimeout(resolve, timing.earlierTurnLookMs));
+      const pause = timing.earlierTurnLookMs * Math.min(10, 1 + waited / 10_000);
+      await new Promise((resolve) => setTimeout(resolve, pause));
       if (finishing || accepted !== from) return; // Its token went with that connection.
     }
     if (!comesBeforeUpdate(frame)) return;
@@ -778,6 +780,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
       ledger.prepare({ runId, sessionKey: frame.sessionKey, turnId: frame.turnId, channelId: frame.channelId });
     } catch (error) {
       log(`channel ${frame.channelId}: cannot keep the turn on disk (${(error as Error).message}); not opening it`);
+      // Said at once: the main side would wait for it as long as its token lives.
+      reportTurnEnded({ sessionKey: frame.sessionKey, turnId: frame.turnId }, true);
       return;
     }
     // C4: the data connection first — the one-time token is used now, the CLI is fetched after.

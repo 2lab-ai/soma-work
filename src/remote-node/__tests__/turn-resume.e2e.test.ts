@@ -24,10 +24,10 @@ import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS } from '@soma/soma-agent/backoff
 import type { NodeCredentials } from '@soma/soma-agent/credentials';
 import { agentPaths } from '@soma/soma-agent/paths';
 import { registerNode } from '@soma/soma-agent/register';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemoteClaudeProcess } from '../../agent-runtime/remote/remote-claude-process';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
-import { CHANNEL_TOKEN_TTL_MS } from '../hub';
+import { WAITING_CHANNEL_TOKEN_TTL_MS } from '../hub';
 import { deferredChannel } from '../turn-channel';
 
 const OWNER = 'U0NODEOWNR10';
@@ -196,14 +196,22 @@ interface MainTurn {
 }
 
 /** The main host anew, before the node has come: a channel token is good for this long there. */
-async function mainWithTokensFor(channelTokenTtlMs: number): Promise<void> {
+async function mainWithTokensFor(waitingChannelTokenTtlMs: number): Promise<void> {
   await main.close();
   main = await startRoutesServer({
     dataDir: path.join(root, 'main-data'),
-    hub: { resumeWindowMs: HUB_WINDOW_MS, channelTokenTtlMs },
+    // (An agent that dials at once or not at all gets 300 ms.)
+    hub: { resumeWindowMs: HUB_WINDOW_MS, channelTokenTtlMs: 300, waitingChannelTokenTtlMs },
     onTurnCleared: (_sessionKey, turnId) => cleared.push(turnId),
   });
   proxy.target(Number(new URL(main.url).port));
+}
+
+/** A folder of the node's a CLI can start in. */
+function folderFor(turnId: string): string {
+  const folder = path.join(credentials.workRoot, turnId);
+  fs.mkdirSync(folder, { recursive: true });
+  return folder;
 }
 
 /** `folder`: one the node is to make itself. */
@@ -229,8 +237,7 @@ async function startEchoTurn(turnId: string, thread = turnId, folder?: string): 
     if (frame.type === 'error') errors.push(frame.message);
   });
   channel.onClose((info) => closes.push(info));
-  const cwd = path.join(credentials.workRoot, folder ?? turnId);
-  if (!folder) fs.mkdirSync(cwd, { recursive: true });
+  const cwd = folder ? path.join(credentials.workRoot, folder) : folderFor(turnId);
   channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId, mirror: { held: [] } });
   return {
     channel,
@@ -379,7 +386,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     }
   });
 
-  it('an earlier turn of the session that does not end: the later one does not come to the node, and is run again', async () => {
+  it('an earlier turn of the session that does not end: the later one does not come to the node, and says so', async () => {
     await mainWithTokensFor(5_000);
     await startNode(60_000, { earlierTurnWaitMs: 500 });
     const first = await startEchoTurn('first', 'thread');
@@ -387,14 +394,29 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
     const second = await startEchoTurn('second', 'thread');
     await waitFor(() => second.closes.length === 1, 15_000, 'the second turn over');
-    // `lost`: the main side runs it again by itself; `neverOpened`: nothing of it is held, its conversation copy is whole.
-    expect(second.closes[0]).toMatchObject({ lost: true, neverOpened: true });
+    // Not `lost`: the retry of a lost connection would send the text of a restart, and wait as long again.
+    expect(second.closes[0]).toEqual({ initiatedLocally: false, neverOpened: true, reason: expect.any(String) });
+    expect(second.closes[0].reason).toContain('has not ended on the node. Nothing of this request ran: send it again');
     expect(agentLog.filter((l) => l.includes('an earlier turn of its session has not ended here'))).toHaveLength(1);
     expect(cliPid('second')).toBeUndefined();
     first.input('line-2');
     await waitFor(() => first.stdout().includes('line-2\n'), 15_000, 'the first turn going on');
     // The settings both ship with: the node gives up, or dials, while the token is still good.
-    expect(DEFAULT_AGENT_TIMING.earlierTurnWaitMs).toBeLessThanOrEqual(CHANNEL_TOKEN_TTL_MS - 10_000);
+    expect(DEFAULT_AGENT_TIMING.earlierTurnWaitMs).toBeLessThanOrEqual(WAITING_CHANNEL_TOKEN_TTL_MS - 10_000);
+  });
+
+  it('one that ends late: the later turn has waited, and goes on with what it was asked', async () => {
+    await mainWithTokensFor(30_000);
+    await startNode(60_000);
+    const first = await startEchoTurn('first', 'thread');
+    first.input('line-1');
+    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    const second = await startEchoTurn('second', 'thread');
+    second.input('line-2');
+    await new Promise((r) => setTimeout(r, 1_500)); // longer than a token of an agent that does not wait
+    expect(second.closes).toEqual([]);
+    first.channel.send({ type: 'stdin-end' });
+    await waitFor(() => second.stdout().includes('line-2\n'), 15_000, 'the second turn to answer');
   });
 
   it('… nor does it when the earlier one ended, but the look that sees it comes too late', async () => {
@@ -407,7 +429,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     await new Promise((r) => setTimeout(r, 300)); // it waits
     first.channel.send({ type: 'stdin-end' });
     await waitFor(() => second.closes.length === 1, 15_000, 'the second turn over');
-    expect(second.closes[0]).toMatchObject({ lost: true, neverOpened: true });
+    expect(second.closes[0]).toMatchObject({ neverOpened: true });
     expect(first.exits).toMatchObject([{ cleared: true }]);
     expect(cliPid('second')).toBeUndefined();
   });
@@ -417,10 +439,17 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     const first = await startEchoTurn('first', 'thread');
     first.input('line-1');
     await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    const fetched = holdNextFetch();
     const second = await startEchoTurn('second', 'thread');
     await new Promise((r) => setTimeout(r, 300)); // it waits
     second.channel.send({ type: 'kill', signal: 'SIGTERM' });
+    // The node answers a call that comes too early: then it has the kill before it, too, and its CLI is not here yet.
+    let answered = false;
+    second.channel.onFrame((frame) => (answered ||= 'ch' in frame && frame.ch === 'rpc' && frame.type === 'fail'));
+    second.channel.send({ ch: 'rpc', type: 'call', id: 1, method: 'processes', token: 't'.repeat(43), params: {} });
     first.channel.send({ type: 'stdin-end' });
+    await waitFor(() => fetched.begun && answered, 15_000, 'the node to have the kill');
+    fetched.release();
     await waitFor(() => second.closes.length === 1, 15_000, 'the second turn over');
     expect(second.errors.join()).toContain('the main side ended the turn before its CLI started');
     expect(second.exits).toMatchObject([{ cleared: true }]);
@@ -441,7 +470,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     channel.onClose(() => unwanted.abort('closed')); // as in `node-turns.ts`: the node finds its token void when it dials
     const second = new RemoteClaudeProcess({
       channel,
-      spawn: { cwd: credentials.workRoot, args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'second' },
+      spawn: { cwd: folderFor('second'), args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'second' },
       abort: stop.signal,
     });
     const exits: unknown[] = [];
@@ -466,7 +495,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     const channel = deferredChannel(opening);
     const stopped = new RemoteClaudeProcess({
       channel,
-      spawn: { cwd: credentials.workRoot, args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'stopped' },
+      spawn: { cwd: folderFor('stopped'), args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'stopped' },
       abort: stop.signal,
     });
     const exits: unknown[] = [];
@@ -485,11 +514,9 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
   it('a stop while the connection of a running CLI is gone goes to the node, as before', async () => {
     await startNode(60_000);
     const ref = { sessionKey: 'work:C1676:running', sdkVersion: SDK_VERSION, cliVersion: CLI_VERSION };
-    const cwd = path.join(credentials.workRoot, 'running');
-    fs.mkdirSync(cwd, { recursive: true });
     const running = new RemoteClaudeProcess({
       channel: deferredChannel(main.services.hub.openChannel(credentials.nodeId, { ...ref, turnId: 'running' })),
-      spawn: { cwd, args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'running' },
+      spawn: { cwd: folderFor('running'), args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'running' },
     });
     const exits: unknown[] = [];
     running.on('exit', (...args) => exits.push(args));
@@ -580,9 +607,11 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     const first = await startEchoTurn('first', 'thread');
     first.input('line-1');
     await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    const dials = vi.spyOn(main.services.hub, 'claimChannel');
     const second = await startEchoTurn('second', 'thread', 'to-make');
     second.input('line-2');
     await new Promise((r) => setTimeout(r, 1_000));
+    expect(dials).not.toHaveBeenCalled();
     expect(second.channel.neverOpened).toBe(true);
     expect(fs.existsSync(path.join(credentials.workRoot, 'to-make'))).toBe(false);
     expect(second.mirrored).toEqual([]);
@@ -641,7 +670,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
 
     const held = await startEchoTurn('held', 'thread');
     await waitFor(() => held.closes.length === 1, 15_000, 'the next turn over');
-    expect(held.closes[0]).toMatchObject({ lost: true, neverOpened: true });
+    expect(held.closes[0]).toMatchObject({ neverOpened: true });
     expect(cliPid('held')).toBeUndefined();
 
     findMarked = async () => [];

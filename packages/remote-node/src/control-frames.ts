@@ -531,6 +531,12 @@ export const NODE_UPDATE_AGENT_VERSION = '0.5.0';
  * keep the plain channel (a drop ends the turn, as before).
  */
 export const NODE_RESUME_AGENT_VERSION = '0.6.0';
+/**
+ * The first agent version that lets a turn wait for the CLI of an earlier turn of its session before it dials the data
+ * connection (#1768): its channel token lives as long as it waits. A turn it cannot keep on its disk it answers with
+ * `turn-ended`, so nobody waits for that one. An older agent dials at once, or not at all.
+ */
+export const NODE_WAITS_AGENT_VERSION = '0.7.1';
 
 /** `[major, minor, patch, prerelease?]` of a release version, or null when `text` is not one. */
 function releaseOf(text: string): [number, number, number, boolean] | null {
