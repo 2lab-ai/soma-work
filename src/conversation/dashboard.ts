@@ -2278,11 +2278,13 @@ async function inTurn<T>(number: string, run: () => Promise<T>): Promise<T> {
 }
 
 /** Taken out of a line by a person. An answer that is kept for a request sent again does not know of it. */
-function refuseIfTakenOut(key: string, ref: string): void {
+function takenOut(key: string, ref: string): boolean {
   const row = _followupHandler?.view(key)?.items.find((each) => each.message.dashboardClientRef === ref);
-  if (row?.state === 'cancelled' || getActiveUserTaskQueue()?.queue.tookOut(key, ref)) {
-    throw new InstructionRefusedError(409, '대기열에서 뺀 지시라 다시 보내지 않았습니다');
-  }
+  return row?.state === 'cancelled' || getActiveUserTaskQueue()?.queue.tookOut(key, ref) === true;
+}
+
+function refuseIfTakenOut(key: string, ref: string): void {
+  if (takenOut(key, ref)) throw new InstructionRefusedError(409, '대기열에서 뺀 지시라 다시 보내지 않았습니다');
 }
 
 /** What became of an instruction that has arrived before under this number, or undefined: it is new. */
@@ -4060,9 +4062,13 @@ export function turnOf(sessionKey: string): number | undefined {
 export function heldSendsOf(
   sessionKey: string,
   userId: string,
-): { ref: string; state: 'asked' | 'approved' | 'refused' | 'lost' | 'answered'; decidedAt?: number }[] {
-  const held = userId ? (_instructionApprovals?.sendsOf?.(sessionKey, userId) ?? []) : [];
-  if (!held.length) return held;
+): { ref: string; state: 'asked' | 'approved' | 'refused' | 'lost' | 'cancelled' | 'answered'; decidedAt?: number }[] {
+  const asked = userId ? (_instructionApprovals?.sendsOf?.(sessionKey, userId) ?? []) : [];
+  if (!asked.length) return asked;
+  // Held a second time under the same number: what waits now counts, else what was said last.
+  const byRef = new Map<string, (typeof asked)[number]>();
+  for (const each of asked) if (byRef.get(each.ref)?.state !== 'asked') byRef.set(each.ref, each);
+  const held = [...byRef.values()];
   // Let in, and then nothing kept it, or a command took it and answered in the thread.
   const stages = new Map(instructionStagesOf(sessionKey).map(({ ref, stage }) => [ref, stage]));
   const cameTo = { refused: 'lost', answered: 'answered' } as const;
@@ -4071,6 +4077,7 @@ export function heldSendsOf(
     const stage = hasAnswered(session, { ref: each.ref, by: userId }) ? 'answered' : stages.get(each.ref);
     if (each.state !== 'approved') return each;
     if (stage === 'refused' || stage === 'answered') return { ...each, state: cameTo[stage] };
+    if (takenOut(sessionKey, each.ref)) return { ...each, state: 'cancelled' };
     // It still runs, a command that Slack keeps waiting for one: on its way as at the moment of the yes.
     return instructionUnderWay(sessionKey, each.ref) ? { ...each, decidedAt: Date.now() } : each;
   });

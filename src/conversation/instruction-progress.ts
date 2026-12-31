@@ -95,7 +95,9 @@ function changed(sessionKey: string): void {
 
 /** The records of the instructions somebody waits for, kept also when a session's few records have no room for them. */
 const followed = new Map<string, { rec?: Rec; by: number }>();
-const recordOf = (key: string): Rec | undefined => byRef.get(key) ?? followed.get(key)?.rec;
+/** Those whose run goes on, by the same key: newer ones on the card do not make its end unheard. */
+const running = new Map<string, Rec>();
+const recordOf = (key: string): Rec | undefined => byRef.get(key) ?? running.get(key) ?? followed.get(key)?.rec;
 
 /** Follow `ref` until `end`: where it is, whatever else is sent to the session meanwhile. */
 export function followInstruction(
@@ -140,6 +142,12 @@ function put(rec: Rec): void {
   const key = keyOf(rec.sessionKey, rec.ref);
   const entry = followed.get(key);
   if (entry) entry.rec = rec;
+  const goesOn = rec.epoch !== undefined && (rec.stage === 'starting' || rec.stage === 'delivered');
+  const left = running.has(key) && !byRef.has(key);
+  if (goesOn) running.set(key, rec);
+  else running.delete(key);
+  // It has left the card, and all is well with it: nobody has to look at it again.
+  if (left && rec.stage !== 'not-delivered') return;
   byRef.delete(key); // re-insert: the newest write is last in line for eviction
   byRef.set(key, rec);
   const refs = (bySession.get(rec.sessionKey) ?? []).filter((r) => r !== rec.ref);
@@ -202,9 +210,8 @@ export function noteInstructionReachedModel(
 ): void {
   if (!sessionKey) return;
   const shown = (bySession.get(sessionKey) ?? []).map((ref) => byRef.get(keyOf(sessionKey, ref)));
-  const waitedFor = [...followed.values()].map(({ rec }) => (rec?.sessionKey === sessionKey ? rec : undefined));
-  for (const cur of [...shown, ...waitedFor]) {
-    if (!cur || cur.stage !== 'starting' || cur.epoch === undefined) continue;
+  for (const cur of [...shown, ...running.values()]) {
+    if (cur?.sessionKey !== sessionKey || cur.stage !== 'starting' || cur.epoch === undefined) continue;
     if (run.turnEpoch !== cur.epoch && run.replayEpoch !== cur.epoch) continue;
     put({ ...cur, stage: 'delivered', at: now });
     return;
@@ -253,5 +260,6 @@ export function resetInstructionProgressForTests(): void {
   bySession.clear();
   followed.clear();
   underWay.clear();
+  running.clear();
   listener = undefined;
 }

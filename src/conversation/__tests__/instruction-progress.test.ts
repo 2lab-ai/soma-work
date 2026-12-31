@@ -169,6 +169,14 @@ describe('instruction-progress', () => {
     waits.end();
   });
 
+  it('nobody waits any more, and newer ones came: that it was not delivered is still seen on the card', () => {
+    followInstruction('k', REF).end();
+    noteInstructionStage('k', REF, 'starting', 100, 1);
+    for (let n = 0; n < 6; n += 1) noteInstructionStage('k', `pj-00c${n}`, 'answered', 110 + n);
+    noteInstructionRunEnded('k', REF, 1, 200);
+    expect(instructionProgressOf('k')).toMatchObject({ ref: REF, stage: 'not-delivered' });
+  });
+
   it('is under way while its run goes on, whatever comes of it', async () => {
     let fail: (error: Error) => void = () => {};
     const run = whileUnderWay('k', REF, () => new Promise<void>((_resolve, reject) => (fail = reject)));

@@ -289,9 +289,31 @@ describe('SlackHandler — a project’s task', () => {
       expect(session.actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
     });
 
-    it('that its turn has had is over, however the turn ends', async () => {
+    it('that the model never had, because its turn broke before that, is asked for again', async () => {
       session.actionPanel = open();
       turn.mockRejectedValueOnce(new Error('the model is away'));
+      await handler.handleMessage(answer('1', '900.024'), say).catch(() => undefined);
+      expect(session.actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
+    });
+
+    it('is not asked for in a task that took the place of its own meanwhile', async () => {
+      session.actionPanel = open();
+      const later = { ...session, taskId: 'task_b', actionPanel: {} as Record<string, unknown> };
+      vi.spyOn(inner, 'applySafeguardGate').mockImplementation(async () => {
+        session = later;
+        return { result: 'safe' };
+      });
+      await handler.handleMessage(answer('1', '900.025'), say);
+      expect(later.actionPanel).toEqual({});
+    });
+
+    it('that its turn has had is over, however the turn ends', async () => {
+      session.actionPanel = open();
+      turn.mockImplementationOnce(async () => {
+        const { turnEpoch } = inner.followupDispatcher.snapshot(KEY);
+        inner.onFollowupTurnReachedModel({ sessionKey: KEY, turnEpoch });
+        throw new Error('the model is away');
+      });
       await handler.handleMessage(answer('1', '900.023'), say).catch(() => undefined);
       expect(turn).toHaveBeenCalledTimes(1);
       expect(session.actionPanel.pendingQuestion).toBeUndefined();

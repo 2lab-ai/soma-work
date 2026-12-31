@@ -17,12 +17,12 @@ function setup() {
     contextWindowManager: { cleanupWithReaction: vi.fn(async () => {}) },
     reactionManager: { getOriginalMessage: vi.fn(), getCurrentReaction: vi.fn(), cleanup: vi.fn() },
   };
-  const run = () =>
+  const run = (text = 'new') =>
     new NewHandler(deps as never).execute({
       user: 'U1',
       channel: 'C1',
       threadTs: '171.100',
-      text: 'new',
+      text,
       say: vi.fn(),
     } as never);
   return { deps, run, replace: () => (session = { taskId: 'task_b', ownerId: 'U1' }) };
@@ -41,5 +41,20 @@ describe('NewHandler', () => {
     expect(await run()).toEqual({ handled: true });
     expect(deps.claudeHandler.resetSessionContext).not.toHaveBeenCalled();
     expect(deps.slackApi.postSystemMessage.mock.calls.flat().join()).toContain('전달하지 않았습니다');
+  });
+
+  it('a turn that started in the same task meanwhile is not reset under its feet', async () => {
+    const { deps, run } = setup();
+    deps.contextWindowManager.cleanupWithReaction.mockImplementation(
+      async () => void deps.requestCoordinator.isRequestActive.mockReturnValue(true),
+    );
+    await run();
+    expect(deps.claudeHandler.resetSessionContext).not.toHaveBeenCalled();
+  });
+
+  it('what follows `new` does not go to a task that came while it was confirmed', async () => {
+    const { deps, run, replace } = setup();
+    deps.slackApi.postSystemMessage.mockImplementationOnce(async () => void replace());
+    expect(await run('new goal X')).toEqual({ handled: true });
   });
 });

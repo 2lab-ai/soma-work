@@ -499,6 +499,10 @@ interface NodeRequestHold {
  */
 interface TakenQuestion {
   giveBack?: () => void;
+  /** A turn began with the answer … */
+  started?: true;
+  /** … and broke before the model had it. */
+  unread?: boolean;
 }
 
 export class SlackHandler {
@@ -2346,8 +2350,9 @@ export class SlackHandler {
       await this.admitMessage(event, say, hasSlackMessage, userTaskAdmitted, nodeHold, taken);
     } finally {
       // Nothing kept the answer (a halted thread, a directory that is gone, a stop before its turn): it is asked again.
-      taken.giveBack?.();
+      if (!taken.started || taken.unread) taken.giveBack?.();
       this.takenQuestions.delete(`${event.channel}:${event.ts}`);
+      if (!this.takenQuestions.size) this.readRuns.clear();
       this.letGoNodeRequest(nodeHold);
     }
   }
@@ -2438,6 +2443,12 @@ export class SlackHandler {
         taken.giveBack = this.takeHeldQuestion(event);
         this.takenQuestions.set(`${event.channel}:${event.ts}`, taken);
         event = { ...event, questionAnswer: true };
+      }
+      if (userTaskAdmitted) {
+        const key = `${event.channel}:${event.ts}`;
+        taken.giveBack = this.questionsInLine.get(key);
+        this.questionsInLine.delete(key);
+        if (taken.giveBack) this.takenQuestions.set(key, taken);
       }
       if (after !== undefined) event = { ...event, meantFor: { ...event.meantFor, turn: this.standsAt(event) } };
     }
@@ -2642,6 +2653,7 @@ export class SlackHandler {
       // Durably stored, like a follow-up behind a busy slot: a host waiting for the receipt hears it now.
       // #1466 — a dashboard send's chat says it waits in the person's task queue.
       noteInstructionStage(sessionKey, event.dashboardClientRef, 'queued');
+      if (taken.giveBack) this.questionsInLine.set(`${event.channel}:${event.ts}`, taken.giveBack);
       this.noteTurnAccepted(event.channel, event.ts);
       return;
     }
@@ -2719,6 +2731,12 @@ export class SlackHandler {
     }
 
     const report = await started.run.settled;
+    if (taken.giveBack) {
+      const run = report?.outcome as { result?: string; reason?: string } | undefined;
+      const read = this.readRuns.delete(`${sessionKey}:${started.run.turnEpoch}`);
+      // Broken off before the model had the answer, and no retry carries it on: nobody has it.
+      taken.unread = !read && run?.result === 'error' && !/auto-retry/.test(run.reason ?? '');
+    }
     // #1466 — the run ended: a dashboard send still starting never reached the model (an error, a stop).
     noteInstructionRunEnded(sessionKey, event.dashboardClientRef, started.run.turnEpoch);
     // Review round 3 of #1571 — the request's own run is over: a hold still on it ends (`started` — it ran; `taken` — it
@@ -3846,7 +3864,7 @@ export class SlackHandler {
       // The opening reaches the model now: the goal has had its first turn.
       this.markGoalOpeningStarted(event, channel, originalThreadTs);
       // The message is taken: its turn runs now (a host waiting on it — `onTurnAccepted` — hears so).
-      this.noteTurnAccepted(event.channel, event.ts);
+      this.noteTurnAccepted(event.channel, event.ts, 'turn');
 
       agentSession = this.createAgentSession(sessionResult, wrappedSay, {
         channel: activeChannel,
@@ -4417,12 +4435,17 @@ export class SlackHandler {
 
   /** The questions held answers have closed on their way in, by the answer's message. */
   private readonly takenQuestions = new Map<string, TakenQuestion>();
+  /** … and those whose answer waits in its writer's own line: refused when it comes back from there, it is asked again. */
+  private readonly questionsInLine = new Map<string, () => void>();
+  /** The runs whose words the model has had, by slot and turn, while somebody has to know. */
+  private readonly readRuns = new Set<string>();
 
   /** The message `channel:ts` was taken (see {@link onTurnAccepted}): its waiter, once. Never throws. */
-  private noteTurnAccepted(channel: string, ts: string): void {
+  private noteTurnAccepted(channel: string, ts: string, by: 'line' | 'turn' = 'line'): void {
     const key = `${channel}:${ts}`;
     const taken = this.takenQuestions.get(key);
-    if (taken) taken.giveBack = undefined;
+    if (taken && by === 'line') taken.giveBack = undefined;
+    else if (taken) taken.started = true;
     const waiter = this.turnAcceptanceWaiters?.get(key);
     if (!waiter) return;
     this.turnAcceptanceWaiters?.delete(key);
@@ -5002,16 +5025,24 @@ export class SlackHandler {
    */
   private takeHeldQuestion(event: MessageEvent): () => void {
     const key = this.resolveFollowupSessionKey(event);
-    const panel = this.sessionOfEvent(event)?.actionPanel;
+    const session = this.sessionOfEvent(event);
+    const panel = session?.actionPanel;
     if (!key || !panel) return () => {};
     const { waitingForChoice, pendingQuestion, pendingChoice, choiceMessageTs, choiceMessageLink, choiceBlocks } =
       panel;
     const was = { waitingForChoice, pendingQuestion, pendingChoice, choiceMessageTs, choiceMessageLink, choiceBlocks };
     this.recordTypedAnswer(key, this.isFollowupTurnBusy(key) ? 'working' : 'idle');
     return () => {
-      const now = this.sessionOfEvent(event)?.actionPanel;
-      // Another one may be asked by now.
-      if (!now || now.waitingForChoice || now.pendingQuestion || now.pendingChoice) return;
+      const now = session?.actionPanel;
+      // Another task may be there by now, or another question.
+      if (
+        !now ||
+        this.sessionOfEvent(event) !== session ||
+        now.waitingForChoice ||
+        now.pendingQuestion ||
+        now.pendingChoice
+      )
+        return;
       Object.assign(now, was);
       this.claudeHandler.setActivityStateByKey?.(key, 'waiting');
       this.claudeHandler.broadcastSessionUpdate?.();
@@ -8562,6 +8593,9 @@ export class SlackHandler {
     // #1466 — a dashboard send whose run this is (its epoch, or the run a post-compact replay runs in): the model has it.
     // Recorded under the slot's key (handleMessage's), which differs from the executor's while a migration is bound.
     noteInstructionReachedModel(this.boundFollowupSlot(sessionKey) ?? sessionKey, { turnEpoch, replayEpoch });
+    if (this.takenQuestions.size && turnEpoch !== undefined) {
+      this.readRuns.add(`${this.boundFollowupSlot(sessionKey) ?? sessionKey}:${turnEpoch}`);
+    }
     // The task goes on: what the last process left without an answer is taken up.
     forgetCut(this.taskIdOf(sessionKey));
     const dispatcher = this.followupDispatcher;

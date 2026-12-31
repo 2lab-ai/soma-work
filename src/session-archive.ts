@@ -167,6 +167,8 @@ export interface ArchivedSession {
    * next turn then fails in the CLI). A node card's restore also asks its mirror to hold it.
    */
   contextAnchor?: string;
+  /** The commands that were taken: sent again after a revival, they run no second time. */
+  answeredSends?: unknown;
   /** Incident ownership: a revived incident session must stay restricted. */
   incidentRequest?: SessionIncidentRequest;
   /** #1531 — a card placed on a node stays placed when revived (never moved to the main host). Kept as it was. */
@@ -280,6 +282,7 @@ function sessionToArchive(
     agents: session.agents ? JSON.parse(JSON.stringify(session.agents)) : undefined,
     sessionWorkingDir: session.sessionWorkingDir,
     contextAnchor: session.contextAnchor,
+    answeredSends: session.answeredSends,
     incidentRequest: session.incidentRequest ? JSON.parse(JSON.stringify(session.incidentRequest)) : undefined,
     // #1531 — as the session holds it (a damaged one too: the options builder refuses it rather than run it here).
     nodePlacement: session.nodePlacement === undefined ? undefined : JSON.parse(JSON.stringify(session.nodePlacement)),

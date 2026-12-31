@@ -621,6 +621,22 @@ describe('a task of a project, read beside its chat', () => {
       expect((await read()).body.held).toContainEqual(expect.objectContaining({ ref: 'pj-0066', state: 'approved' }));
       turns.pop();
       decided = Date.now();
+      // Held again under the same number: what waits now is what counts.
+      dashboard.setDashboardInstructionApprovals({
+        pendingFor: () => [],
+        allows: () => true,
+        sendsOf: () => ['approved', 'asked'].map((state) => ({ ref: 'pj-0067', state, decidedAt: 1 })),
+      } as never);
+      expect((await read()).body.held).toEqual([expect.objectContaining({ ref: 'pj-0067', state: 'asked' })]);
+      dashboard.setDashboardInstructionApprovals({
+        pendingFor: () => [],
+        allows: () => true,
+        sendsOf: () => [...states].map(([ref, state]) => ({ ref, state, decidedAt: decided })),
+      } as never);
+      const item = { id: 'w', state: 'cancelled', message: { text: 'Go on', dashboardClientRef: 'pj-0066' } };
+      dashboard.setDashboardFollowupHandler({ view: () => ({ items: [item], turnEpoch: 1 }) } as never);
+      expect((await read()).body.held).toContainEqual(expect.objectContaining({ ref: 'pj-0066', state: 'cancelled' }));
+      dashboard.setDashboardFollowupHandler(null);
       // One that nothing kept says so at once.
       const progress = await import('../instruction-progress');
       progress.noteInstructionStage(KEY, 'pj-0066', 'refused');
