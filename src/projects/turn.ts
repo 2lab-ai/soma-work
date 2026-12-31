@@ -12,7 +12,7 @@ import { getSandboxAllowUnavailable } from '../config';
 import { isEnvironmentUser } from '../env-users';
 import { Logger } from '../logger';
 import { isSafePathSegment } from '../path-utils';
-import { projectPromptOf } from './prompt';
+import { GIT_IN_SANDBOX, projectPromptOf } from './prompt';
 import { type Membership, type Project, projectVault } from './vault';
 
 const logger = new Logger('ProjectTurn');
@@ -118,7 +118,8 @@ export function mayInstructProjectTask(taskId: string | undefined, userId: strin
 /** What the turn's prompt says of the project; a memory that cannot be read stops the turn, it is never an empty one. */
 export function projectPromptOfTurn(turn: ProjectTurn): { userRevision: string; text: string } {
   try {
-    return projectPromptOf(projectVault(), turn.project);
+    const { userRevision, text } = projectPromptOf(projectVault(), turn.project);
+    return { userRevision, text: `${GIT_IN_SANDBOX}\n\n${text}` };
   } catch (error) {
     logger.error('A project’s memory cannot be read — its turn does not start', { projectId: turn.project.id, error });
     throw new ProjectTurnRefusedError(projectRefusal('unreadable'));

@@ -86,6 +86,7 @@ import {
   wsAuthDeadline,
 } from './dashboard';
 import { sameOrigin } from './dictation-routes';
+import { sendToPage } from './page-socket';
 import { chatView, registerProjectChatRoutes, replyView } from './project-chat';
 import { registerProjectCronRoutes, removeCrons, takeBackCrons } from './project-crons';
 import { conversationOfTask, readableTask, registerProjectTaskRoute, rewoundOf, standingOf } from './project-task';
@@ -792,7 +793,7 @@ export function registerProjectsRoutes(
         last: undefined,
         send: (message) => {
           try {
-            socket.send(JSON.stringify(message));
+            sendToPage(socket, JSON.stringify(message));
           } catch {
             /* closed */
           }

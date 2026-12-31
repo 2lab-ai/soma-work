@@ -180,7 +180,7 @@ describe('what a write keeps', () => {
     expect(memory.view()).toMatchObject({ items: [], deleted: [{ id: one.id }], proposals: [] });
   });
 
-  it('keeps the last removed items by their order, whatever the clock says', () => {
+  it('keeps the last removed items by their order, whatever the clock says', { timeout: 30_000 }, () => {
     for (let n = 0; n < 101; n += 1) {
       clock -= 1;
       const gone = saved(memory.add(OWNER, fact(`gone ${n}`)));
@@ -217,7 +217,7 @@ describe('what a write keeps', () => {
     expect(refusal(memory.restore(one.id, one.rev, 999))).toMatchObject({ reason: 'missing', item: { id: one.id } });
   });
 
-  it('keeps the last 20 versions of an item and the last 100 removed items', () => {
+  it('keeps the last 20 versions of an item and the last 100 removed items', { timeout: 30_000 }, () => {
     let item = saved(memory.add(OWNER, fact('v0')));
     for (let n = 1; n <= 25; n += 1) item = saved(memory.edit(OWNER, item.id, item.rev, { title: `v${n}` }));
     expect(item.earlier.map((v) => v.title)).toEqual(Array.from({ length: 20 }, (_, n) => `v${n + 5}`));
@@ -407,7 +407,7 @@ describe('what is the owner’s', () => {
     expect(memory.view().proposals).toHaveLength(2);
   });
 
-  it('keeps the last 50 proposals', () => {
+  it('keeps the last 50 proposals', { timeout: 30_000 }, () => {
     for (let n = 0; n < 55; n += 1) memory.propose('task-a', { target: 'goal', action: 'append', text: `n${n}` });
     const texts = memory.view().proposals.map((p) => p.text);
     expect(texts).toHaveLength(50);

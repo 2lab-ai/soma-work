@@ -48,5 +48,8 @@ describe('McpConfigBuilder — cron context isAdmin', () => {
     };
     expect(await contextOf({ cronProjectId: 'p-1' })).toMatchObject({ user: 'U_PLAIN', projectId: 'p-1' });
     expect(await contextOf({})).not.toHaveProperty('projectId');
+    // Someone let into the one task: the project's work, and no say over its jobs.
+    expect(await contextOf({ projectTask: true })).toMatchObject({ projectTask: true });
+    expect(await contextOf({ projectTask: true })).not.toHaveProperty('projectId');
   });
 });

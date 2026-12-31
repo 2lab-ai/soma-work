@@ -720,6 +720,7 @@ export class McpConfigBuilder {
       // without being forgeable from the model side.
       isAdmin: isAdminUser(slackContext.user),
       ...(slackContext.cronProjectId ? { projectId: slackContext.cronProjectId } : {}),
+      ...(slackContext.projectTask ? { projectTask: true } : {}),
     };
 
     return {

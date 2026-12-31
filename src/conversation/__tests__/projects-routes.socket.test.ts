@@ -29,6 +29,18 @@ vi.mock('../viewer', () => ({
 }));
 vi.mock('../../session-archive', () => ({ getArchiveStore: () => ({ listRecent: () => [] }) }));
 
+const pageSocket = vi.hoisted(() => ({ sent: [] as string[] }));
+vi.mock('../page-socket', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../page-socket')>();
+  return {
+    ...real,
+    sendToPage: (...args: Parameters<typeof real.sendToPage>) => {
+      pageSocket.sent.push(args[1]);
+      real.sendToPage(...args);
+    },
+  };
+});
+
 const OWNER = 'U0OWNER1';
 const OTHER = 'U0OTHER1';
 const ADMIN = 'U0ADMIN1';
@@ -157,6 +169,8 @@ describe('the project pages’ socket', () => {
     const answer = await inject({ method: 'GET', url: base, headers: owner });
     expect(page.messages[0]).toMatchObject({ type: 'view', view: JSON.parse(answer.body) });
     expect(page.messages[0].view.tasks).toMatchObject([{ taskId: 'task_1', sessionKey: KEY }]);
+    // By the way that cuts off a page which does not read (page-socket.ts).
+    expect(pageSocket.sent.map((message) => JSON.parse(message).view)).toContainEqual(page.messages[0].view);
   });
 
   it('the list, without an id', async () => {
