@@ -2883,6 +2883,32 @@ describe('a task’s request comes to the project first (O13)', () => {
     expect(pressed).toEqual([{ taskId: 'a', userId: OWNER, decision: 'approve', said: '진행해' }]);
   });
 
+  it('a “go on” is read with what was suggested, and whether that has started already', async () => {
+    script = async ({ call }) => {
+      await call('suggest_tasks', {
+        items: [
+          { title: 'Look at the contrast', context: 'x' },
+          { title: 'Write it down', context: 'y' },
+        ],
+      });
+      return 'Two ideas.';
+    };
+    await say('what could be next?');
+    await chats.start(project, last().suggestions?.[0].id ?? '', OWNER);
+    wantsTo('a', { input: 'gh pr merge 12', irreversible: 'pr-merge' });
+    script = () => NOTHING_NEW;
+    chats.look();
+    await settle(WAIT_QUIET_MS + 1);
+    script = async ({ call }) => {
+      await call('answer_request', { task: 'a', answer: 'approve', because: 'x', their_words: '진행해' });
+      return 'ok';
+    };
+    await say('진행해');
+    const before = JSON.stringify(readings[readings.length - 1].earlier);
+    expect(before).toContain('suggested “Look at the contrast”, which has started already');
+    expect(before).toContain('suggests “Write it down”, shown with a button to start it');
+  });
+
   it('what they ordered is done also where the bot itself advises against it; to say no is always open', async () => {
     await gave('폴더 정리해. data는 삭제해.');
     wantsTo('a', { input: 'rm -rf data', irreversible: 'rm-recursive', advice: 'deny' });
@@ -2895,7 +2921,7 @@ describe('a task’s request comes to the project first (O13)', () => {
     await hears({ answer: 'approve', their_words: 'data는 삭제해.' });
     expect(pressed).toEqual([{ taskId: 'a', userId: OWNER, decision: 'approve', said: 'data는 삭제해.' }]);
     // They have not seen the call: whoever reads what they meant has, and that the bot advises against it.
-    expect(readings[readings.length - 1].operations[1].what).toMatch(/rm -rf data[^]*advises against/);
+    expect(readings[readings.length - 1].operations[1].what).toMatch(/rm -rf data[\s\S]*advises against/);
     wantsTo('a', { input: 'rm -rf other', irreversible: 'rm-recursive' });
     await hears({ answer: 'deny' });
     expect(pressed[1]).toEqual({ taskId: 'a', userId: OWNER, decision: 'deny' });

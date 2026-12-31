@@ -991,8 +991,14 @@ export class TurnTools {
         const offered = (post.acts ?? []).flatMap((each) =>
           each.state === 'open' ? [`[asks whether to do this: ${offerText(each)}]`] : [],
         );
+        // One that has started waits for no word any more.
+        const ideas = (post.suggestions ?? []).map(({ title, state }) =>
+          state === 'open'
+            ? `[suggests “${title}”, shown with a button to start it]`
+            : `[suggested “${title}”, which has started already]`,
+        );
         const text = post.by === 'project' ? post.text : ownWords(post.text).text;
-        return { by, text: [text.trim().slice(0, READ_BACK_MAX), ...asked, ...offered].join('\n') } as const;
+        return { by, text: [text.trim().slice(0, READ_BACK_MAX), ...ideas, ...asked, ...offered].join('\n') } as const;
       });
     const cards = said.at === undefined ? [] : this.cardsShown(said.at);
     const shown = cards.map(({ task, wait }) =>
