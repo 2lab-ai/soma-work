@@ -196,7 +196,6 @@ export interface ActionPanelState {
 
 // .prd/40 §1 — the goal model lives in `@soma/slack/goal/model`; this is its re-export for the composition root.
 import type { SessionGoal } from '@soma/slack/goal/model';
-import type { UndeliveredRequest } from '@soma/slack/pipeline/types';
 
 export type {
   GoalCompletedVia,
@@ -659,16 +658,8 @@ export interface ConversationSession {
    * line of the error behind it. Recorded where the retry is armed; persisted
    * and cleared together with `pendingRetryAt`, so a retry re-armed after a
    * restart (#351) still reads "HH:MM 자동 재개 · 시도 n/3".
-   *
-   * `undelivered`: the requests that never reached the CLI, oldest first — the retry brings them, one turn each. They
-   * are never shown: who reads the retry off a session takes the three fields above only.
    */
-  pendingRetryDetail?: {
-    attempt?: number;
-    maxAttempts?: number;
-    reason?: string;
-    undelivered?: UndeliveredRequest[];
-  };
+  pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
   /**
    * The error the last turn ended on, until a turn completes or the
    * conversation is reset (`/new`, `/renew`): its first line (secrets masked,

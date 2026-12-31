@@ -83,7 +83,6 @@ export class V1QueryAdapter implements IAgentSession {
   private _abortController: AbortController;
   private _lastResult?: ReturnType<typeof mapToExecuteResult>;
   private _lastRetryAfterMs?: number;
-  private _lastUndelivered?: { readonly text: string; readonly firstTurn: boolean };
   /**
    * 마지막으로 정착한 턴의 `execute()` 성공 여부 — 로컬 실행 결과이지 결과 타입의
    * 일부가 아니다 (AgentTurnResult는 이 파일 소유가 아니므로 필드를 늘리지 않는다).
@@ -200,14 +199,6 @@ export class V1QueryAdapter implements IAgentSession {
   /** 마지막 실행에서 recoverable error로 인한 retry delay (ms) */
   getRetryAfterMs(): number | undefined {
     return this._lastRetryAfterMs;
-  }
-
-  /**
-   * With {@link getRetryAfterMs}: the text of the failed turn when nothing of it reached the CLI (`undelivered`), and
-   * whether it was the dispatch's own (`firstTurn`) or a continuation's.
-   */
-  getUndelivered(): { readonly text: string; readonly firstTurn: boolean } | undefined {
-    return this._lastUndelivered;
   }
 
   /**
@@ -380,8 +371,6 @@ export class V1QueryAdapter implements IAgentSession {
 
       if (!executeResult.success && !executeResult.turnCollector) {
         this._lastRetryAfterMs = (executeResult as any).retryAfterMs;
-        this._lastUndelivered =
-          (executeResult as any).undelivered === true ? { text, firstTurn: options.isFirstDispatchTurn } : undefined;
         if (!executeResult.handled) {
           throw new Error('StreamExecutor returned success=false');
         }

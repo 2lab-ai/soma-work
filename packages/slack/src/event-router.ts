@@ -380,8 +380,8 @@ export const HOST_ONLY_EVENT_FIELDS = [
  * when the card fell back to main, review round 2 of #1571) and (#1665) `cronRunsOnNode` (a cron job opted into the
  * node: its fire's new card follows the owner's default run location), `cronLetInBy` (who let a cron job work in a
  * project that is not its owner's), `projectLetInBy` (the same for what someone wrote in a project's chat) and (#1584)
- * `cronJobId` (the cron job whose work a turn does) and `cardWake` (the host's word that a card's own work goes on) and
- * (#1768) `undelivered` (the request an error auto-retry brings, with who said it). A Slack event never carries them; one that did is not trusted (review R1).
+ * `cronJobId` (the cron job whose work a turn does) and `cardWake` (the host's word that a card's own work goes on). A
+ * Slack event never carries them; one that did is not trusted (review R1).
  */
 export const HOST_ONLY_ROUTE_FIELDS = [
   'adminModeInstruction',
@@ -393,7 +393,6 @@ export const HOST_ONLY_ROUTE_FIELDS = [
   'projectLetInBy',
   'cronJobId',
   'cardWake',
-  'undelivered',
 ] as const;
 
 /** The event without the host-only fields (the same object when it has none). */

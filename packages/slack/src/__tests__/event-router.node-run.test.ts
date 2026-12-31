@@ -42,12 +42,6 @@ describe('withoutHostOnlyFields — nodeRun', () => {
     expect(clean.routeContext).not.toHaveProperty('projectLetInBy');
   });
 
-  it('drops a Slack event’s request of a retry (undelivered)', () => {
-    const routeContext = { autoResume: true, undelivered: { text: 'x', user: 'U2' } };
-    const event = { user: 'U1', channel: 'C1', ts: '1.1', text: 'hi', routeContext };
-    expect((withoutHostOnlyFields(event) as Record<string, any>).routeContext).toEqual({ autoResume: true });
-  });
-
   it('drops a Slack event’s claim that a project’s owner let a cron job in (cronLetInBy)', () => {
     const event = { user: 'U1', channel: 'C1', ts: '1.1', text: 'hi', routeContext: { cronLetInBy: 'U2' } };
     expect((withoutHostOnlyFields(event) as Record<string, any>).routeContext).not.toHaveProperty('cronLetInBy');

@@ -26,9 +26,6 @@ type Card = Pick<ConversationSession, 'ownerId' | 'cronJob' | 'cronWork' | 'goal
 export function cronJobOfTurn(event: Turn, card: Card | undefined): string | undefined {
   const route = event.routeContext;
   if (route?.cronJobId) return route.cronJobId;
-  // A request that did not reach its turn is brought again (#1768): it says itself whose work it is. The card's last
-  // turn may have been another one.
-  if (route?.undelivered) return undefined;
   if (event.synthetic && route?.cronFire) return event.cron?.jobId || undefined;
   if (!card || event.user !== card.ownerId) return undefined;
   const { cronWork: work, goal } = card;

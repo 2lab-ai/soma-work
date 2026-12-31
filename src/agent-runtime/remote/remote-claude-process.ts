@@ -29,7 +29,7 @@ import { EventEmitter } from 'node:events';
 import { Readable, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import type { SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
-import { NODE_CONNECTION_LOST_TEXT, NODE_TURN_UNDELIVERED_TEXT } from '@soma/common/node-connection';
+import { NODE_CONNECTION_LOST_TEXT } from '@soma/common/node-connection';
 import type { FrameChannel } from '@soma/remote-node/channel';
 import {
   type Frame,
@@ -162,8 +162,7 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
       // certain and the session is not held (review round 1 of #1549). Any other close leaves it to the node.
       if (info.neverOpened === true) this.confirmed = true;
       // The SDK hands on only this message: a lost connection says so in the words the turn's retry reads.
-      const lost = info.neverOpened === true ? NODE_TURN_UNDELIVERED_TEXT : NODE_CONNECTION_LOST_TEXT;
-      const what = info.lost ? lost : 'the remote channel closed before the CLI exited';
+      const what = info.lost ? NODE_CONNECTION_LOST_TEXT : 'the remote channel closed before the CLI exited';
       this.fail(`${what} (${info.reason})`);
     });
     this.channel.send({

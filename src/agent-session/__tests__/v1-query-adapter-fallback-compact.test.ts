@@ -95,19 +95,5 @@ describe('V1QueryAdapter — auto fallback compact retry', () => {
     await expect(adapter.start('hello')).rejects.toThrow('StreamExecutor returned success=false');
     expect(execute).toHaveBeenCalledTimes(1);
     expect(adapter.getRetryAfterMs()).toBe(30_000);
-    expect(adapter.getUndelivered()).toBeUndefined();
-  });
-
-  it('says which text of a failed turn never reached the CLI: the dispatch’s own, or a continuation’s', async () => {
-    const lost = { success: false, messageCount: 0, retryAfterMs: 30_000, undelivered: true, handled: false };
-    const execute = vi.fn().mockResolvedValue(lost);
-    const adapter = new V1QueryAdapter({ streamExecutor: { execute } as any, executeParams });
-    await expect(adapter.start('hello')).rejects.toThrow();
-    expect(adapter.getUndelivered()).toEqual({ text: 'hello', firstTurn: true });
-    await expect(adapter.continue('go on')).rejects.toThrow();
-    expect(adapter.getUndelivered()).toEqual({ text: 'go on', firstTurn: false });
-    execute.mockResolvedValue({ ...lost, undelivered: false });
-    await expect(adapter.continue('and on')).rejects.toThrow();
-    expect(adapter.getUndelivered()).toBeUndefined();
   });
 });

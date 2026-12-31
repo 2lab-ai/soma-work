@@ -5,7 +5,7 @@
  */
 import { getEventListeners } from 'node:events';
 import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
-import { isNodeConnectionLost, isNodeTurnUndelivered } from '@soma/common/node-connection';
+import { isNodeConnectionLost } from '@soma/common/node-connection';
 import type { ChannelClose, FrameChannel } from '@soma/remote-node/channel';
 import type { Frame } from '@soma/remote-node/frames';
 import { describe, expect, it, vi } from 'vitest';
@@ -267,12 +267,6 @@ describe('RemoteClaudeProcess', () => {
     const unreached = newProcess();
     unreached.close({ initiatedLocally: false, reason: 'channel token expired unused', lost: true, neverOpened: true });
     expect(isNodeConnectionLost(unreached.errors[0].message)).toBe(true);
-    // … and brings its request itself. After the open it may have been delivered; a reason that says so proves nothing.
-    expect(isNodeTurnUndelivered(unreached.errors[0].message)).toBe(true);
-    expect(isNodeTurnUndelivered(words)).toBe(false);
-    const claimed = newProcess();
-    claimed.close({ initiatedLocally: true, reason: unreached.errors[0].message, lost: true });
-    expect(isNodeTurnUndelivered(claimed.errors[0].message)).toBe(false);
     // Refused on purpose before it opened (a cap, a revoked node): not run again by itself.
     const refused = newProcess();
     refused.close({ initiatedLocally: false, reason: 'node revoked', neverOpened: true });
