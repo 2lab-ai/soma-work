@@ -739,13 +739,6 @@ export class ChatStore {
     ].sort((a, b) => b.at - a.at);
   }
 
-  /** What this person wrote after a moment, the oldest first. */
-  saidSince(userId: string, at: number): string[] {
-    return this.read()
-      .posts.filter((post) => post.by === 'person' && post.userId === userId && post.at > at)
-      .map((post) => post.text);
-  }
-
   /** What there is no longer a reason to tell: a question that was answered. */
   dropEvents(ids: readonly string[]): void {
     if (!this.pending().some((event) => ids.includes(event.id))) return;
