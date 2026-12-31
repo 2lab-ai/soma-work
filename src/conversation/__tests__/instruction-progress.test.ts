@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  followInstruction,
   instructionProgressOf,
   instructionStagesOf,
+  instructionUnderWay,
   noteInstructionReachedModel,
   noteInstructionRunEnded,
   noteInstructionStage,
   resetInstructionProgressForTests,
   setInstructionProgressListener,
+  whileUnderWay,
 } from '../instruction-progress';
 
 // Z 2026-11-26 (#1466): where an instruction sent from the dashboard really is — the stages the server itself passes
@@ -145,6 +148,34 @@ describe('instruction-progress', () => {
     noteInstructionReachedModel('k', { turnEpoch: 2 }, 140);
     noteInstructionReachedModel('k', { turnEpoch: 2 }, 150); // already delivered
     expect(heard.mock.calls).toEqual([['k'], ['k'], ['k']]);
+  });
+
+  it('who waits for one hears of its end, also when newer ones have taken its place on the card', () => {
+    const waits = followInstruction('k', REF);
+    noteInstructionStage('k', REF, 'starting', 100, 1);
+    for (let n = 0; n < 6; n += 1) noteInstructionStage('k', `pj-00a${n}`, 'followup', 110 + n);
+    expect(instructionStagesOf('k').some(({ ref }) => ref === REF)).toBe(false);
+    noteInstructionRunEnded('k', REF, 1, 200);
+    expect(waits.stage()).toBe('not-delivered');
+    waits.end();
+  });
+
+  it('… and that the model has it', () => {
+    const waits = followInstruction('k', REF);
+    noteInstructionStage('k', REF, 'starting', 100, 1);
+    for (let n = 0; n < 6; n += 1) noteInstructionStage('k', `pj-00b${n}`, 'followup', 110 + n);
+    noteInstructionReachedModel('k', { turnEpoch: 1 }, 200);
+    expect(waits.stage()).toBe('delivered');
+    waits.end();
+  });
+
+  it('is under way while its run goes on, whatever comes of it', async () => {
+    let fail: (error: Error) => void = () => {};
+    const run = whileUnderWay('k', REF, () => new Promise<void>((_resolve, reject) => (fail = reject)));
+    expect([instructionUnderWay('k', REF), instructionUnderWay('other', REF)]).toEqual([true, false]);
+    fail(new Error('no'));
+    await expect(run).rejects.toThrow('no');
+    expect(instructionUnderWay('k', REF)).toBe(false);
   });
 
   it('a listener that throws never breaks the turn', () => {

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setInstructionApprovals } from '../../../instruction-approval';
+import { ChoiceActionHandler } from '../choice-action-handler';
 import { FormActionHandler } from '../form-action-handler';
 
 /**
@@ -21,7 +22,7 @@ function setup(allowed: boolean) {
     actionPanel: {
       waitingForChoice: true,
       choiceMessageTs: 'q-ts',
-      pendingChoice: { kind: 'single', turnId: 't1' },
+      pendingChoice: { kind: 'single', turnId: 't1', choiceTs: 'q-ts' },
       pendingQuestion: { type: 'user_choice', question: 'Q?', choices: [{ id: '1', label: 'A' }] },
     },
   };
@@ -38,10 +39,12 @@ function setup(allowed: boolean) {
     getSessionRegistry: () => ({ persistAndBroadcast: vi.fn() }),
   };
   const messageHandler = vi.fn().mockResolvedValue(undefined);
+  const choiceHandler = new ChoiceActionHandler({ slackApi, claudeHandler, messageHandler } as any, {} as any);
+  vi.spyOn(choiceHandler, 'refuseAnswered').mockResolvedValue(false);
   const handler = new FormActionHandler(
     { slackApi, claudeHandler, messageHandler, threadPanel } as any,
     { get: () => undefined, set() {}, delete() {} } as any,
-    { refuseAnswered: async () => false } as any,
+    choiceHandler,
   );
   return { handler, slackApi, threadPanel, claudeHandler, messageHandler, session };
 }
@@ -81,6 +84,17 @@ describe('FormActionHandler — someone else’s typed answer waits for the owne
       expect.any(Function),
     );
     expect(slackApi.postEphemeral).toHaveBeenCalledWith('C123', 'U_OTHER', expect.stringContaining('승인'));
+  });
+
+  it('it goes with the question it is for, and not once another one is asked', async () => {
+    const { handler, messageHandler, session } = setup(false);
+    const { body, view } = submit('single');
+    await handler.handleCustomInputSubmit(body, view);
+    expect(messageHandler.mock.calls[0][0]).toMatchObject({ meantFor: { question: expect.stringMatching(/^t1:/) } });
+    session.actionPanel.pendingChoice.turnId = 't2';
+    session.actionPanel.choiceMessageTs = 'q2-ts';
+    await handler.handleCustomInputSubmit(body, view);
+    expect(messageHandler).toHaveBeenCalledTimes(1);
   });
 
   it('a form’s typed answer from someone else is refused', async () => {

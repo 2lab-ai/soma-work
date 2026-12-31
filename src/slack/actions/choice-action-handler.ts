@@ -170,8 +170,8 @@ export class ChoiceActionHandler {
     return !approvals.allows({ sessionKey, session, senderId: userId, ...(adminMode ? { adminMode: true } : {}) });
   }
 
-  /** A single choice from someone else: handed to the message gate (it holds it), the question untouched. */
-  private async holdChoiceForOwner(args: {
+  /** A single answer from someone else, picked or typed: handed to the message gate (it holds it), the question untouched. */
+  async holdChoiceForOwner(args: {
     userId: string;
     channel: string;
     threadTs?: string;

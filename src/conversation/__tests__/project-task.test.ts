@@ -574,6 +574,17 @@ describe('a task of a project, read beside its chat', () => {
       dashboard.setDashboardFollowupHandler(null);
     });
 
+    it('that was taken out after it had gone in: the answer that is kept for its request is no answer any more', async () => {
+      const request = { clientRef: 'pj-0056', requestId: 'pj-0056aa' };
+      expect(await send(request)).toEqual([200, { ok: true }]);
+      expect(await send(request)).toEqual([200, { ok: true }]);
+      const item = { id: 'w', state: 'cancelled', message: { text: 'Go on', dashboardClientRef: 'pj-0056' } };
+      dashboard.setDashboardFollowupHandler({ view: () => ({ items: [item], turnEpoch: 1 }) } as never);
+      expect(await send(request)).toEqual([409, { error: expect.stringContaining('뺀 지시') }]);
+      expect(taken).toHaveBeenCalledTimes(1);
+      dashboard.setDashboardFollowupHandler(null);
+    });
+
     it('again, long after its answer was lost: it is not given twice', async () => {
       ask('a', { clientRef: 'pj-0022' });
       expect(await send({ clientRef: 'pj-0022', requestId: 'pj-0022aa' })).toEqual([200, { ok: true, recorded: true }]);
@@ -594,6 +605,12 @@ describe('a task of a project, read beside its chat', () => {
       expect(await send({ clientRef: 'pj-0066' })).toEqual([200, { ok: true, pendingApproval: true }]);
       expect(taken).not.toHaveBeenCalled();
       decided -= 10 * 60_000;
+      const { whileUnderWay } = await import('../instruction-progress');
+      await whileUnderWay(KEY, 'pj-0066', async () => {
+        expect(await send({ clientRef: 'pj-0066' })).toEqual([200, { ok: true, pendingApproval: true }]);
+        expect((await read()).body.held).toContainEqual(expect.objectContaining({ ref: 'pj-0066', state: 'approved' }));
+      });
+      expect(taken).not.toHaveBeenCalled();
       await send({ clientRef: 'pj-0066' });
       expect(taken).toHaveBeenCalledTimes(1);
       await send({ clientRef: 'pj-0044' });

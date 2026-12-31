@@ -1820,6 +1820,46 @@ describe('a task beside the chat', () => {
     expect(all('[data-act="tsNext"]')).toHaveLength(1);
   });
 
+  it('a next step that was refused is not put into what is being written', async () => {
+    await openOne({ posts: [said('b', { next: [{ label: 'Merge it', command: 'Merge the pull request' }] })] });
+    $('[data-act="tsNext"]').click();
+    await flush();
+    type('#ts-composer', 'And the title');
+    await last().answer(409, { error: 'something newer' });
+    expect($('#ts-composer').value).toBe('And the title');
+    expect($('#ts-note').textContent).toContain('something newer');
+    expect(posts().join()).not.toContain('Merge the pull request');
+  });
+
+  it('a token that is refused twice leaves the send as it was, to go again under its number', async () => {
+    await openOne({ posts: [] });
+    await write('Go on');
+    await last().lose();
+    $('[data-act="tsResend"]').click();
+    await flush();
+    await last().answer(403, { error: 'Invalid CSRF token' });
+    await last().answer(403, { error: 'Invalid CSRF token' });
+    expect($('#ts-composer').value).toBe('');
+    $('[data-act="tsResend"]').click();
+    await flush();
+    expect(new Set(writes.map(({ body }) => body.requestId)).size).toBe(1);
+  });
+
+  it('a task that is opened again shows what another window has written there since', async () => {
+    await open(viewOf([task('t1', 'running'), task('t2', 'running')]), memoryOf(), {
+      talks: { t1: { posts: [] }, t2: { posts: [] } },
+    });
+    for (const id of ['t1', 't2']) {
+      click(`.pt-title[data-task="${id}"]`);
+      await flush();
+    }
+    const key = `soma-project-task:U0OWNER:${ID}:t1`;
+    localStorage.setItem(key, JSON.stringify({ text: 'from there', sending: [], again: null }));
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    expect($('#ts-composer').value).toBe('from there');
+  });
+
   it('a next step that goes again after a reload is still of the answer it was offered by', async () => {
     await openOne({ posts: [said('b', { next: [{ label: 'Merge it', command: 'Merge' }] })] });
     $('[data-act="tsNext"]').click();

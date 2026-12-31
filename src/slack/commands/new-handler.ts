@@ -32,7 +32,17 @@ export class NewHandler implements CommandHandler {
     }
 
     // Cleanup emojis before resetting session (prevents duplicate emojis)
+    const session = this.deps.claudeHandler.getSession(channel, threadTs);
     await this.cleanupEmojisBeforeReset(sessionKey);
+    // While Slack took its time the task may have closed and another one started here: that one keeps its context.
+    if (this.deps.claudeHandler.getSession(channel, threadTs) !== session) {
+      await this.deps.slackApi.postSystemMessage(
+        channel,
+        '_그사이 이 스레드에서 다른 작업이 시작되어 전달하지 않았습니다_',
+        { threadTs },
+      );
+      return { handled: true };
+    }
 
     // Reset session context
     const wasReset = this.deps.claudeHandler.resetSessionContext(channel, threadTs);

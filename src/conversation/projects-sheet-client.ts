@@ -221,13 +221,15 @@ function tsMove(to) {
   if (_ts.at === to) return;
   var box = pjEl('ts-composer');
   _ts.moving = true;
-  if (_ts.at) _ts.drafts[_ts.at] = { text: box.value || '', files: box.files || [] };
+  if (_ts.at) _ts.drafts[_ts.at] = { text: box.value || '', files: box.files || [], stored: _ts.me && tsStored(_ts.at).text === (box.value || '') };
   if (box.clear) box.clear();
   _ts.at = to;
   if (to) tsInherit(ppTask(to));
   // What was on its way is asked for in any case: a draft of before this person was known has none of it.
   var stored = to ? tsKept(to) : null;
   var kept = to ? _ts.drafts[to] || stored : null;
+  // It was stored when this window left it: what is there now was written in another one since.
+  if (kept && kept.stored) kept.text = stored.text;
   box.value = (kept && kept.text) || '';
   if (kept && kept.files && kept.files.length && box.addFiles) box.addFiles(kept.files);
   _ts.moving = false;
@@ -426,16 +428,26 @@ async function tsPost(taskId, key, item) {
     tsLoad(taskId);
     return;
   }
-  if (r.status && r.status < 500 && r.status !== 401 && r.status !== 408 && r.status !== 429) { tsGiveBack(taskId, item, r.error); return; }
+  // The page's own token was refused: that says nothing of a first try whose answer was lost.
+  var door = r.status === 403 && /CSRF/i.test(String(r.error));
+  if (r.status && r.status < 500 && r.status !== 401 && r.status !== 408 && r.status !== 429 && !door) { tsGiveBack(taskId, item, r.error); return; }
   item.state = 'failed';
-  item.error = r.error;
+  item.error = door ? '로그인을 확인하지 못했습니다. 잠시 뒤 다시 보내 주세요' : r.error;
   if (_ts.at === taskId) tsPaint();
 }
 // Refused, so nothing was said: the words go back to be changed. Files that find no room beside the ones that are there by
 // now keep them where they are, to be sent again.
 function tsGiveBack(taskId, item, why) {
-  // What the answer offered can be chosen again.
-  if (item.from) delete _ts.pressed[item.from];
+  // What the answer offered can be chosen again there. It is no writing of theirs: in the field it would go with the
+  // next words, without a look at what has been said since.
+  if (item.from) {
+    delete _ts.pressed[item.from];
+    tsDrop(taskId, item);
+    if (_ts.at === taskId) tsNote('fail', why);
+    else pjToast({ title: '작업에 보내지 못했습니다', description: why, tone: 'error', duration: 12000 });
+    tsPaint();
+    return;
+  }
   var box = pjEl('ts-composer');
   var draft = _ts.at === taskId ? { text: box.value, files: box.files || [] } : _ts.drafts[taskId] || tsStored(taskId);
   var files = item.files.concat(draft.files || []);

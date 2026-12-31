@@ -493,7 +493,10 @@ interface NodeRequestHold {
   id?: string;
 }
 
-/** The question a held answer closed as it went in, and how it is asked again when nothing kept the answer. */
+/**
+ * The question a held answer closed as it went in, and how it is asked again when nothing kept the answer: neither a
+ * line nor a turn (`noteTurnAccepted`).
+ */
 interface TakenQuestion {
   giveBack?: () => void;
 }
@@ -2341,11 +2344,10 @@ export class SlackHandler {
     const taken: TakenQuestion = {};
     try {
       await this.admitMessage(event, say, hasSlackMessage, userTaskAdmitted, nodeHold, taken);
-    } catch (error) {
-      // Nothing kept the answer: its question is asked again.
-      if (error instanceof AnswerNotKeptError) taken.giveBack?.();
-      throw error;
     } finally {
+      // Nothing kept the answer (a halted thread, a directory that is gone, a stop before its turn): it is asked again.
+      taken.giveBack?.();
+      this.takenQuestions.delete(`${event.channel}:${event.ts}`);
       this.letGoNodeRequest(nodeHold);
     }
   }
@@ -2434,6 +2436,7 @@ export class SlackHandler {
       // the answer, whatever it says: "help" is no command there.
       if (!userTaskAdmitted && event.meantFor.question !== undefined && event.questionAnswer !== true) {
         taken.giveBack = this.takeHeldQuestion(event);
+        this.takenQuestions.set(`${event.channel}:${event.ts}`, taken);
         event = { ...event, questionAnswer: true };
       }
       if (after !== undefined) event = { ...event, meantFor: { ...event.meantFor, turn: this.standsAt(event) } };
@@ -3046,6 +3049,7 @@ export class SlackHandler {
             { threadTs: originalThreadTs },
           ),
         );
+        noteInstructionStage(this.resolveFollowupSessionKey(event), event.dashboardClientRef, 'not-delivered');
         return { result: 'blocked', reason: `stop refused: ${detail}` };
       }
       const followUpPrompt = trimmedText.slice(1).trim();
@@ -3073,6 +3077,8 @@ export class SlackHandler {
         // The freeze already happened inside `abortSession`, BEFORE the abort
         // (`beforeAbort`) — there is deliberately no second freeze here: two
         // owners of the same transition is how the two drift apart.
+        // It is done, whatever ran: sent again after a lost answer, it would stop a turn that has started since.
+        this.noteAnswered(event);
         return { result: 'blocked', reason: 'explicit user abort' };
       }
     }
@@ -4409,9 +4415,14 @@ export class SlackHandler {
 
   private turnAcceptanceWaiters?: Map<string, () => void>;
 
+  /** The questions held answers have closed on their way in, by the answer's message. */
+  private readonly takenQuestions = new Map<string, TakenQuestion>();
+
   /** The message `channel:ts` was taken (see {@link onTurnAccepted}): its waiter, once. Never throws. */
   private noteTurnAccepted(channel: string, ts: string): void {
     const key = `${channel}:${ts}`;
+    const taken = this.takenQuestions.get(key);
+    if (taken) taken.giveBack = undefined;
     const waiter = this.turnAcceptanceWaiters?.get(key);
     if (!waiter) return;
     this.turnAcceptanceWaiters?.delete(key);

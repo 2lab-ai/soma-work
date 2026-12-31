@@ -238,6 +238,13 @@ describe('SlackHandler — a project’s task', () => {
     });
   });
 
+  it('a stop from the page is done once: sent again under its number it stops nothing that has started since', async () => {
+    resetInstructionProgressForTests();
+    await handler.handleMessage(message({ text: '!', dashboardClientRef: 'pj-0a1b2d' }), say);
+    expect(instructionProgressOf(KEY)).toMatchObject({ ref: 'pj-0a1b2d', stage: 'answered' });
+    expect(session.answeredSends).toEqual([expect.objectContaining({ ref: 'pj-0a1b2d' })]);
+  });
+
   describe('an answer that was held for the owner’s word', () => {
     const open = () => ({
       waitingForChoice: true,
@@ -266,6 +273,28 @@ describe('SlackHandler — a project’s task', () => {
       vi.spyOn(inner.followupDispatcher, 'runInitial').mockReturnValue({ status: 'failed', detail: 'disk' });
       await expect(handler.handleMessage(answer('1', '900.021'), say)).rejects.toThrow();
       expect(session.actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
+    });
+
+    it.each([
+      ['the thread is halted', () => vi.spyOn(inner, 'applySafeguardGate').mockResolvedValue({ result: 'safe' })],
+      [
+        'its directory is another one by now',
+        () => vi.spyOn(inner, 'resolveDispatchWorkingDirectory').mockReturnValue({ ok: false, reason: 'it is gone' }),
+      ],
+    ])('is refused before any turn (%s): its question is open again', async (_name, refuse) => {
+      session.actionPanel = open();
+      refuse();
+      await handler.handleMessage(answer('1', '900.022'), say);
+      expect(turn).not.toHaveBeenCalled();
+      expect(session.actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
+    });
+
+    it('that its turn has had is over, however the turn ends', async () => {
+      session.actionPanel = open();
+      turn.mockRejectedValueOnce(new Error('the model is away'));
+      await handler.handleMessage(answer('1', '900.023'), say).catch(() => undefined);
+      expect(turn).toHaveBeenCalledTimes(1);
+      expect(session.actionPanel.pendingQuestion).toBeUndefined();
     });
   });
 

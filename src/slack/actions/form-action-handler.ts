@@ -133,23 +133,20 @@ export class FormActionHandler {
       const approvals = getInstructionApprovals();
       if (approvals && session && userId && !approvals.allows({ sessionKey, session, senderId: userId })) {
         if (type === 'single' && channel) {
-          await this.ctx.messageHandler(
-            {
-              user: userId,
-              channel,
-              thread_ts: this.resolveSessionThreadTs(sessionKey, threadTs),
-              ts: String(Date.now() / 1000),
-              text: inputValue,
-            },
-            this.createSayFn(channel),
-          );
-          await this.ctx.slackApi
-            .postEphemeral(
-              channel,
-              userId,
-              '⏳ 이 작업의 소유자가 승인하면 답이 전달됩니다 — 소유자에게 승인을 요청했습니다.',
-            )
-            .catch(() => undefined);
+          // Another question may be open by now: the words are for the one the card shows, or for none.
+          if (classifyClick(this.ctx.claudeHandler, { sessionKey, payloadTurnId: turnId, messageTs }) === 'stale') {
+            if (messageTs) await markClickAsStale(this.ctx.slackApi, this.logger, channel, messageTs, sessionKey);
+            return;
+          }
+          await this.choiceHandler.holdChoiceForOwner({
+            userId,
+            channel,
+            threadTs: this.resolveSessionThreadTs(sessionKey, threadTs),
+            ts: String(Date.now() / 1000),
+            text: inputValue,
+            tellClicker: true,
+            session,
+          });
         } else if (channel) {
           await this.ctx.slackApi
             .postEphemeral(

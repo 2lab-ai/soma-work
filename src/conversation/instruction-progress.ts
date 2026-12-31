@@ -93,8 +93,9 @@ function changed(sessionKey: string): void {
   }
 }
 
-/** The stages of the instructions somebody waits for, kept also when the few records of a session have no room for them. */
-const followed = new Map<string, { stage?: InstructionStage; by: number }>();
+/** The records of the instructions somebody waits for, kept also when a session's few records have no room for them. */
+const followed = new Map<string, { rec?: Rec; by: number }>();
+const recordOf = (key: string): Rec | undefined => byRef.get(key) ?? followed.get(key)?.rec;
 
 /** Follow `ref` until `end`: where it is, whatever else is sent to the session meanwhile. */
 export function followInstruction(
@@ -106,7 +107,7 @@ export function followInstruction(
   entry.by += 1;
   followed.set(key, entry);
   return {
-    stage: () => entry.stage,
+    stage: () => entry.rec?.stage,
     end() {
       entry.by -= 1;
       if (entry.by === 0) followed.delete(key);
@@ -114,10 +115,31 @@ export function followInstruction(
   };
 }
 
+/** The instructions whose run is under way, a command's too, which has no stage until it has answered. */
+const underWay = new Map<string, number>();
+
+export function instructionUnderWay(sessionKey: string, ref: string): boolean {
+  return underWay.has(keyOf(sessionKey, ref));
+}
+
+/** While `run` goes on, the instruction is under way. No ref, nothing to know it by. */
+export async function whileUnderWay<T>(sessionKey: string, ref: unknown, run: () => Promise<T>): Promise<T> {
+  if (!isClientRef(ref)) return run();
+  const key = keyOf(sessionKey, ref);
+  underWay.set(key, (underWay.get(key) ?? 0) + 1);
+  try {
+    return await run();
+  } finally {
+    const left = (underWay.get(key) ?? 1) - 1;
+    if (left > 0) underWay.set(key, left);
+    else underWay.delete(key);
+  }
+}
+
 function put(rec: Rec): void {
   const key = keyOf(rec.sessionKey, rec.ref);
   const entry = followed.get(key);
-  if (entry) entry.stage = rec.stage;
+  if (entry) entry.rec = rec;
   byRef.delete(key); // re-insert: the newest write is last in line for eviction
   byRef.set(key, rec);
   const refs = (bySession.get(rec.sessionKey) ?? []).filter((r) => r !== rec.ref);
@@ -149,7 +171,7 @@ export function noteInstructionStage(
   epoch?: number,
 ): void {
   if (!sessionKey || !isClientRef(ref)) return;
-  const cur = byRef.get(keyOf(sessionKey, ref));
+  const cur = recordOf(keyOf(sessionKey, ref));
   if (cur && RANK[stage] <= RANK[cur.stage]) return;
   put({ ref, sessionKey, stage, at: now, ...(stage === 'starting' && epoch !== undefined ? { epoch } : {}) });
 }
@@ -157,9 +179,11 @@ export function noteInstructionStage(
 /** The instruction `ref` is on its way again: what became of its last try is no answer to this one. */
 export function forgetInstructionRefusal(sessionKey: string, ref: string): void {
   const key = keyOf(sessionKey, ref);
-  const stage = byRef.get(key)?.stage;
+  const stage = recordOf(key)?.stage;
   if (stage !== 'refused' && stage !== 'not-delivered') return;
   byRef.delete(key);
+  const entry = followed.get(key);
+  if (entry) entry.rec = undefined;
   bySession.set(
     sessionKey,
     (bySession.get(sessionKey) ?? []).filter((each) => each !== ref),
@@ -177,8 +201,9 @@ export function noteInstructionReachedModel(
   now: number = Date.now(),
 ): void {
   if (!sessionKey) return;
-  for (const ref of bySession.get(sessionKey) ?? []) {
-    const cur = byRef.get(keyOf(sessionKey, ref));
+  const shown = (bySession.get(sessionKey) ?? []).map((ref) => byRef.get(keyOf(sessionKey, ref)));
+  const waitedFor = [...followed.values()].map(({ rec }) => (rec?.sessionKey === sessionKey ? rec : undefined));
+  for (const cur of [...shown, ...waitedFor]) {
     if (!cur || cur.stage !== 'starting' || cur.epoch === undefined) continue;
     if (run.turnEpoch !== cur.epoch && run.replayEpoch !== cur.epoch) continue;
     put({ ...cur, stage: 'delivered', at: now });
@@ -197,7 +222,7 @@ export function noteInstructionRunEnded(
   now: number = Date.now(),
 ): void {
   if (!sessionKey || !isClientRef(ref)) return;
-  const cur = byRef.get(keyOf(sessionKey, ref));
+  const cur = recordOf(keyOf(sessionKey, ref));
   if (!cur || cur.epoch !== epoch) return;
   if (cur.stage === 'starting') put({ ...cur, stage: 'not-delivered', at: now });
   else if (cur.stage === 'delivered') put({ ...cur, stage: 'done', at: now });
@@ -227,5 +252,6 @@ export function resetInstructionProgressForTests(): void {
   byRef.clear();
   bySession.clear();
   followed.clear();
+  underWay.clear();
   listener = undefined;
 }
