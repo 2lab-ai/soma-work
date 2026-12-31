@@ -405,7 +405,10 @@ async function main() {
   const { createChatHost } = await import('../src/projects/chat/host');
   const { ProjectChats } = await import('../src/projects/chat/service');
   const { projectChatChanged, setProjectChats } = await import('../src/projects/chat/active');
-  const { leaveFor, tellProjectChat } = await import('../src/projects/chat/wire');
+  const { callOf, leaveFor, tellProjectChat } = await import('../src/projects/chat/wire');
+  const { getArtifactStore } = await import('../src/conversation/artifacts');
+  const { setOutsideSessions, takeIn, takeOut, tasksOutside } = await import('../src/projects/outside');
+  setOutsideSessions(() => registry.getAllSessions());
   const { runHostToolTurn } = await import('../src/agent-runtime/host-tool-turn');
   const { calculateTokenCost } = await import('../src/metrics/model-registry');
   const { assertLlmuxAnswers } = await import('../src/auth/llmux-reachable');
@@ -479,14 +482,39 @@ async function main() {
       await pause();
     };
     const last = content.map((block) => (block.type === 'text' ? block.text : '')).slice(-1)[0] ?? '';
+    const first = async (name: string, args: Record<string, unknown>, title = ''): Promise<string | undefined> => {
+      const said = await tools.find((tool) => tool.name === name)?.run(args);
+      const found: { id: string; title: string }[] = JSON.parse(said?.text ?? '{}').tasks ?? [];
+      return (found.find((each) => each.title.includes(title)) ?? found[0])?.id;
+    };
+    const act = (act: string, id: string | undefined, because: string, more = {}) =>
+      use('act_on_tasks', { act, tasks: id ? [id] : [], because, ...more });
     await use('list_tasks', { words: '' });
-    let text = '지금은 결제 단계 합치기가 진행 중이고, 나머지는 쉬고 있습니다.';
-    if (last.includes('<task-news>')) text = '**끝난 것**\n- 맡긴 작업이 끝났습니다. 아래에서 결과를 볼 수 있습니다.';
-    else if (/해\s?줘|고쳐|만들/.test(last)) {
+    let text =
+      '지금은 결제 단계 합치기가 진행 중이고, 나머지는 쉬고 있습니다.\n<next>요약 카드 PR을 머지하고 배포해</next>';
+    const cards = await first('list_tasks', {}, '할부');
+    if (last.includes('<task-news>')) {
+      const asked = /"yours to answer/.test(last) && /"taskId": "([^"]+)"/.exec(last)?.[1];
+      if (asked)
+        await use('answer_request', { task: asked, answer: '같이 쓴다', because: '목표가 단계를 줄이는 것입니다.' });
+      text = /"kind": "done"/.test(last)
+        ? '**끝난 것**\n- 맡긴 작업이 끝났습니다. 아래에서 결과를 볼 수 있습니다.'
+        : 'NOTHING_NEW';
+    } else if (/모아서|추가해/.test(last)) {
+      await act('take_in', await first('find_tasks_outside', { private_too: true }), '영수증도 결제 화면의 일입니다.');
+      text = '프로젝트 밖에 있던 영수증 작업을 찾아 넣었습니다.\n<next>영수증 작업도 같은 말투로 고쳐 줘</next>';
+    } else if (/정리할 만한/.test(last)) {
+      await act('close', cards, '조사가 끝났고 결과는 문서에 있습니다.');
+      await act('take_in', await first('find_tasks_outside', { private_too: true }), '영수증도 결제 화면의 일입니다.');
+      text = '둘을 정리하면 좋겠습니다.';
+    } else if (/이름|제목/.test(last)) {
+      await act('title', cards, '말씀하신 이름입니다.', { value: '할부 규칙 표 만들기' });
+      text = '제목을 바꿨습니다.';
+    } else if (/해\s?줘|고쳐|만들/.test(last)) {
       await use('start_task', { title: '영수증 화면 문구 고치기', context: '결제 화면과 같은 말투로 쓴다.' });
       text = '새 작업을 만들어 시켰습니다. 끝나면 여기에 알려 드릴게요.';
     }
-    for (let n = 6; n < text.length; n += 6) {
+    for (let n = 6; text !== 'NOTHING_NEW' && n < text.length; n += 6) {
       onText?.(text.slice(0, n));
       await new Promise((resolve) => setTimeout(resolve, 60));
     }
@@ -506,6 +534,27 @@ async function main() {
         const live = key ? dashboard.liveCardOf(key) : undefined;
         return key && live ? { key, ...live } : undefined;
       },
+      request: webServer.requestAs,
+      outside: tasksOutside,
+      takeIn: async (at, taskId, by) => {
+        const done = await takeIn(at.id, taskId, by);
+        dashboard.broadcastSessionUpdate();
+        return done.ok ? { ok: true, body: {} } : done;
+      },
+      takeOut: (at, taskId, by) => {
+        const done = takeOut(at.id, taskId, by);
+        dashboard.broadcastSessionUpdate();
+        return done.ok ? { ok: true, body: {} } : done;
+      },
+      callOf,
+      permit: async (_key, approvalId) => {
+        const { sharedStore } = await import('somalib/permission/shared-store');
+        await sharedStore.deletePendingApproval(approvalId);
+        await dashboard.refreshPendingPermissions();
+        dashboard.broadcastSessionUpdate();
+        return { ok: true };
+      },
+      sentFrom: (id) => getArtifactStore().list(id),
       goesOn: dashboard.cardGoesOn,
       taskAt: (key) => registry.getSessionByKey(key)?.taskId,
       readWorkLog: async (id) => {
@@ -595,6 +644,23 @@ async function main() {
     dashboard.broadcastSessionUpdate();
     return { ok: true, pending, disabledRuleIds: [] };
   });
+  dashboard.setDashboardTitleWriter((key, title) => registry.updateSessionTitleByKey(key, title));
+  dashboard.setDashboardCloseHandler(async (key) => {
+    registry.terminateSession(key);
+    dashboard.broadcastSessionUpdate();
+    return true as never;
+  });
+  dashboard.setDashboardModelHandler(async (key, model) => {
+    const session = registry.getSessionByKey(key);
+    if (session) session.model = model === 'sonnet' ? 'claude-sonnet-4-6' : 'claude-opus-4-6';
+    return { status: 'switched' } as never;
+  });
+  dashboard.setDashboardEffortHandler(async (key, effort) => {
+    const session = registry.getSessionByKey(key);
+    if (session) session.effort = effort as never;
+    dashboard.broadcastSessionUpdate();
+    return { status: 'switched', effort } as never;
+  });
   dashboard.setDashboardStopHandler(async (key) => {
     clearTimeout(answers.get(key));
     const session = registry.getSessionByKey(key);
@@ -605,6 +671,24 @@ async function main() {
   const chat = chats.chat(project.id);
   if (!chat.read().posts.length && process.env.EMPTY_CHAT !== '1') {
     const taskOf = (title: string) => vault.tasks(project.id).find((record) => record.title === title)?.taskId;
+    // A picture a task has made (`RESULT_IMAGE`: a file of this machine).
+    const drawn = vault.tasks(project.id).find((record) => record.title === '카드사별 할부 규칙 조사');
+    const conversationId = drawn && registry.getSessionByTaskId(drawn.taskId)?.conversationId;
+    const picture = process.env.RESULT_IMAGE;
+    const kept =
+      picture && conversationId
+        ? await getArtifactStore().recordSlackUpload({
+            conversationId,
+            slackFileId: 'F0SHOT',
+            filename: 'checkout.png',
+            title: '결제 화면 시안',
+            snapshot: await getArtifactStore().snapshotBytes(
+              conversationId,
+              (await import('node:fs')).readFileSync(picture),
+            ),
+          } as never)
+        : undefined;
+    const shot = kept && conversationId ? { id: kept.id, conversationId } : undefined;
     const usage = {
       tokens: { input: 1_200, output: 640, cacheWrite: 9_800, cacheRead: 21_000 },
       costUsd: 0.06,
@@ -641,6 +725,13 @@ async function main() {
       '할부 규칙 조사가 끝났습니다.\n\n**끝난 것**\n- 카드사 7곳의 할부 규칙 표. 무이자는 4곳만 5만 원부터입니다.\n\n**하는 중**\n- 결제 단계 합치기',
       [['카드사별 할부 규칙 조사', 'report']],
       {
+        ...(shot
+          ? {
+              results: [
+                { taskId: taskOf('카드사별 할부 규칙 조사'), kind: 'image', title: '결제 화면 시안', artifact: shot },
+              ],
+            }
+          : {}),
         suggestions: [
           {
             id: 's-0000000000000001',

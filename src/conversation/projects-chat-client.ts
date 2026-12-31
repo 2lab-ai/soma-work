@@ -361,7 +361,7 @@ function chAct(a) {
   var names = '<ul class="ch-act-tasks">' + a.tasks.map(function (t) { return '<li>' + chActTask(t) + '</li>'; }).join('') + '</ul>';
   var ask = a.state === 'open' && a.may;
   var count = many ? a.tasks.length + '개 작업' : '이 작업';
-  var title = !ask ? esc(a.name) : a.act === 'take_in' ? count + '을 프로젝트에 추가할까요?' : a.act === 'take_out' ? count + '을 프로젝트에서 뺄까요?' : esc(a.name) + '. 할까요?';
+  var title = !ask ? esc(a.name) : !many && a.offer ? esc(a.offer) : a.act === 'take_in' ? count + '을 프로젝트에 추가할까요?' : a.act === 'take_out' ? count + '을 프로젝트에서 뺄까요?' : count + ': ' + esc(a.offer || a.name);
   var end = CH_ACT_ENDS[a.state];
   return '<li class="ch-act" data-state="' + escAttr(a.state) + '"><p><strong>' + title + '</strong>' + (a.value ? ' <q>' + esc(a.value) + '</q>' : '') + (end ? ' <span class="ui-status" data-tone="' + end[0] + '">' + end[1] + '</span>' : '') + '</p>'
     + (a.tasks.length > 4 ? '<details><summary>' + a.tasks.length + '개 작업 보기</summary>' + names + '</details>' : names)

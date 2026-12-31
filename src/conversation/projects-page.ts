@@ -742,7 +742,7 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
       <div id="ch-note" role="status"></div>
       <div id="ch-about"></div>
       <div id="ch-heard" role="status"></div>
-      <div class="ui-tok"><ui-composer id="ch-composer" lang="ko"><div class="pf-controls" slot="end"><span id="ch-next"></span><ui-model-picker id="ch-picker" lang="ko" side="top" compact hidden></ui-model-picker></div></ui-composer></div>
+      <div class="ui-tok"><ui-composer id="ch-composer" lang="ko"><div class="pf-controls" slot="end"><span id="ch-next"></span><ui-model-picker id="ch-picker" lang="ko" side="top" hidden></ui-model-picker></div></ui-composer></div>
     </div>
   </main>
   <div class="pp-tabs" id="pp-tabs" role="tablist" aria-label="프로젝트 보기">
@@ -777,7 +777,7 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
           <div id="ts-note" role="status"></div>
           <div id="ts-about"></div>
           <div id="ts-heard" role="status"></div>
-      <div class="ui-tok"><ui-composer id="ts-composer" lang="ko"><div class="pf-controls" slot="end"><span id="ts-next"></span><ui-model-picker id="ts-picker" lang="ko" side="top" compact hidden></ui-model-picker></div></ui-composer></div>
+      <div class="ui-tok"><ui-composer id="ts-composer" lang="ko"><div class="pf-controls" slot="end"><span id="ts-next"></span><ui-model-picker id="ts-picker" lang="ko" side="top" hidden></ui-model-picker></div></ui-composer></div>
         </div>
       </div>
       <div id="ts-body" hidden></div>

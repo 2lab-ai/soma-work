@@ -55,8 +55,9 @@ export interface Act {
   about: string;
   /** What a person has to have said; none: it is done when whoever speaks wants it. */
   deeds?: Deed[];
-  /** For the page, which says that it was done, or offers it. */
+  /** For the page: what was done, and the question it is offered with. */
   name: string;
+  offer: string;
   /** Its `value` is read in the task: nothing of a private one goes there. */
   tells?: true;
   /** The request, or why there is none. `known`: what an earlier read of the act found. */
@@ -141,29 +142,39 @@ export const ACTS = {
   model: {
     about: 'change its model; value: the model’s nickname',
     name: '모델 변경',
+    offer: '모델을 바꿀까요?',
     ask: (_now, { value }) => (value ? post('/model', { model: value }) : NO_VALUE),
   },
   effort: {
     about: 'change its effort; value: one of its levels',
     name: '추론 강도 변경',
+    offer: '추론 강도를 바꿀까요?',
     ask: (_now, { value }) => (value ? post('/effort', { effort: value }) : NO_VALUE),
   },
   title: {
     about: 'give it another title; value: the title',
     tells: true,
     name: '제목 변경',
+    offer: '제목을 바꿀까요?',
     ask: (_now, { value }) => (value?.trim() ? post('/title', { title: value.trim() }) : NO_VALUE),
   },
   star: {
     about: 'pin it on the board, and keep it awake',
     name: '즐겨찾기',
+    offer: '즐겨찾기할까요?',
     ask: () => post('/star', { starred: true }),
   },
-  unstar: { about: 'unpin it', name: '즐겨찾기 해제', ask: () => post('/star', { starred: false }) },
+  unstar: {
+    about: 'unpin it',
+    name: '즐겨찾기 해제',
+    offer: '즐겨찾기를 풀까요?',
+    ask: () => post('/star', { starred: false }),
+  },
   stop: {
     about: 'stop what it does now, and its goal with it; it can take more afterwards',
     deeds: ['stop'],
     name: '하던 일 멈춤',
+    offer: '하던 일을 멈출까요?',
     ask: ({ taskId, turn, goals }) => {
       const goal = goals.find(({ state }) => state === 'active');
       return post('/stop', {
@@ -177,18 +188,27 @@ export const ACTS = {
     about: 'end the task by force and close its card; it can be opened again',
     deeds: ['close'],
     name: '작업 종료',
+    offer: '작업을 종료할까요?',
     ask: () => post('/close'),
   },
-  trash: { about: 'put it in the bin', deeds: ['close'], name: '휴지통으로 이동', ask: () => post('/trash') },
+  trash: {
+    about: 'put it in the bin',
+    deeds: ['close'],
+    name: '휴지통으로 이동',
+    offer: '휴지통으로 옮길까요?',
+    ask: () => post('/trash'),
+  },
   reopen: {
     about: 'open a closed one again, without telling it anything',
     name: '다시 열기',
+    offer: '다시 열까요?',
     ask: ({ taskId }) => post(`/api/projects/:project/tasks/${encodeURIComponent(taskId)}/reopen`),
   },
   rollback: {
     about: 'take its conversation back to just before an input; id: the number of the point (`part: rollback`)',
     deeds: ['rewind'],
     name: '대화 되돌리기',
+    offer: '대화를 되돌릴까요?',
     first: () => ({ method: 'GET', path: '/rollback-points' }),
     ask: (_now, { id }, known) => {
       const point = pointAt(known, id);
@@ -206,11 +226,13 @@ export const ACTS = {
   rollback_cancel: {
     about: 'take back a rollback that waits for its next turn',
     name: '되돌리기 취소',
+    offer: '되돌리기를 취소할까요?',
     ask: () => post('/rollback', { cancel: true }),
   },
   rollback_redo: {
     about: 'undo the last rollback',
     name: '되돌린 대화 복원',
+    offer: '되돌린 대화를 다시 살릴까요?',
     ask: () => post('/rollback', { redo: true }),
   },
   fork: {
@@ -218,6 +240,7 @@ export const ACTS = {
       'start another task that knows all this one knows; value: what the new one is to do; id: only up to this point (`part: rollback`)',
     tells: true,
     name: '작업 복제',
+    offer: '작업을 복제할까요?',
     first: () => ({ method: 'GET', path: '/rollback-points' }),
     ask: (_now, { id, value }, known) => {
       if (!value?.trim()) return NO_VALUE;
@@ -230,12 +253,14 @@ export const ACTS = {
     about: 'give it a goal to work towards by itself; value: the goal',
     tells: true,
     name: '목표 추가',
+    offer: '목표를 더할까요?',
     ask: (_now, { value }) => (value?.trim() ? post('/goal', { action: 'add', objective: value }) : NO_VALUE),
   },
   goal_edit: {
     about: 'change a goal that waits; id, value',
     tells: true,
     name: '목표 수정',
+    offer: '목표를 고칠까요?',
     ask: (now, { id, value }) => {
       const goal = goalOf(now, id, 'queued');
       return !goal
@@ -248,6 +273,7 @@ export const ACTS = {
   goal_move: {
     about: 'move a goal that waits; id, value: its place, from 0',
     name: '목표 순서 변경',
+    offer: '목표의 순서를 바꿀까요?',
     ask: (now, { id, value }) => {
       const goal = goalOf(now, id, 'queued');
       return goal && /^\d{1,3}$/.test(value ?? '')
@@ -255,12 +281,24 @@ export const ACTS = {
         : NO_ID;
     },
   },
-  goal_pause: { about: 'pause its goal', deeds: ['stop'], name: '목표 멈춤', ask: goalAct('pause', 'active') },
-  goal_resume: { about: 'go on with a paused goal; id', name: '목표 재개', ask: goalAct('resume', 'paused') },
+  goal_pause: {
+    about: 'pause its goal',
+    deeds: ['stop'],
+    name: '목표 멈춤',
+    offer: '목표를 멈출까요?',
+    ask: goalAct('pause', 'active'),
+  },
+  goal_resume: {
+    about: 'go on with a paused goal; id',
+    name: '목표 재개',
+    offer: '목표를 이어 갈까요?',
+    ask: goalAct('resume', 'paused'),
+  },
   goal_delete: {
     about: 'drop a goal; id',
     deeds: ['cancel'],
     name: '목표 삭제',
+    offer: '목표를 지울까요?',
     ask: (now, { id }) => {
       const goal = goalOf(now, id);
       const expect = goal && { active: 'current', complete: 'current', queued: 'queued', paused: 'paused' }[goal.state];
@@ -271,40 +309,69 @@ export const ACTS = {
     about: 'say yes when it asks whether its goal goes on',
     deeds: ['go-on'],
     name: '목표 계속',
+    offer: '목표를 계속할까요?',
     ask: decide('continue'),
   },
-  goal_give_up: { about: 'say no to that', deeds: ['cancel'], name: '목표 그만두기', ask: decide('cancel') },
-  plan_start: { about: 'let its plan start', deeds: ['start'], name: '계획대로 시작', ask: planAct('start') },
-  plan_cancel: { about: 'turn its plan down', deeds: ['cancel'], name: '계획 취소', ask: planAct('cancel') },
+  goal_give_up: {
+    about: 'say no to that',
+    deeds: ['cancel'],
+    name: '목표 그만두기',
+    offer: '목표를 그만둘까요?',
+    ask: decide('cancel'),
+  },
+  plan_start: {
+    about: 'let its plan start',
+    deeds: ['start'],
+    name: '계획대로 시작',
+    offer: '계획대로 시작할까요?',
+    ask: planAct('start'),
+  },
+  plan_cancel: {
+    about: 'turn its plan down',
+    deeds: ['cancel'],
+    name: '계획 취소',
+    offer: '계획을 취소할까요?',
+    ask: planAct('cancel'),
+  },
   by_hand_done: {
     about: 'what it asked its person to do by hand is done, as they said; id',
     deeds: ['hand-done'],
     name: '직접 할 일 완료',
+    offer: '직접 할 일을 마쳤나요?',
     ask: byHand('done'),
   },
   by_hand_failed: {
     about: '… or did not work, as they said; id',
     deeds: ['hand-done'],
     name: '직접 할 일 안 됨',
+    offer: '직접 할 일이 안 됐나요?',
     ask: byHand('failed'),
   },
-  queue_now: { about: 'give it a waiting message now; id', name: '대기 중인 말 바로 전달', ask: queueAct('promote') },
+  queue_now: {
+    about: 'give it a waiting message now; id',
+    name: '대기 중인 말 바로 전달',
+    offer: '기다리는 말을 지금 전할까요?',
+    ask: queueAct('promote'),
+  },
   queue_edit: {
     about: 'change a waiting message; id, value',
     tells: true,
     name: '대기 중인 말 수정',
+    offer: '기다리는 말을 고칠까요?',
     ask: queueAct('edit'),
   },
   queue_cancel: {
     about: 'take a waiting message out; id',
     deeds: ['cancel'],
     name: '대기 중인 말 취소',
+    offer: '기다리는 말을 뺄까요?',
     ask: queueAct('cancel'),
   },
   line_first: {
     about: 'let it go first in its person’s own line',
     deeds: ['start'],
     name: '먼저 진행',
+    offer: '먼저 진행할까요?',
     ask: ({ line }) =>
       line ? post(`/api/dashboard/user-queue/${encodeURIComponent(line)}/bypass`) : 'It waits in no line.',
   },
@@ -312,6 +379,7 @@ export const ACTS = {
     about: 'take it out of that line: it does not start',
     deeds: ['cancel'],
     name: '대기 취소',
+    offer: '대기를 취소할까요?',
     ask: ({ line }) =>
       line ? post(`/api/dashboard/user-queue/${encodeURIComponent(line)}/cancel`) : 'It waits in no line.',
   },
@@ -319,19 +387,28 @@ export const ACTS = {
     about: 'let in an instruction somebody else sent it; id',
     deeds: ['let-in'],
     name: '다른 사람의 지시 허락',
+    offer: '다른 사람의 지시를 허락할까요?',
     ask: letIn('approve'),
   },
-  turn_away: { about: 'turn it down; id', deeds: ['cancel'], name: '다른 사람의 지시 거절', ask: letIn('deny') },
+  turn_away: {
+    about: 'turn it down; id',
+    deeds: ['cancel'],
+    name: '다른 사람의 지시 거절',
+    offer: '다른 사람의 지시를 거절할까요?',
+    ask: letIn('deny'),
+  },
   process_pause: {
     about: 'pause a process it runs; id: the pid',
     deeds: ['stop'],
     name: '프로세스 일시중지',
+    offer: '프로세스를 멈출까요?',
     first: () => ({ method: 'GET', path: '/processes' }),
     ask: processAct('pause'),
   },
   process_resume: {
     about: 'let it go on',
     name: '프로세스 재개',
+    offer: '프로세스를 이어 실행할까요?',
     first: () => ({ method: 'GET', path: '/processes' }),
     ask: processAct('resume'),
   },
@@ -339,6 +416,7 @@ export const ACTS = {
     about: 'empty its conversation, which it then goes on without; value: `renew` keeps a summary, `new` nothing',
     deeds: ['start-over'],
     name: '대화 비우고 새로 시작',
+    offer: '대화를 비우고 새로 시작할까요?',
     ask: ({ taskId }, { value }) =>
       value === 'renew' || value === 'new' ? post('/command', { message: `/${value}`, task: taskId }) : NO_VALUE,
   },
@@ -346,6 +424,7 @@ export const ACTS = {
     about:
       'a command of the task’s own field, such as `/compact --yes`, `/context`, `%verbosity detail`, `%thinking off`; value. Its answer is in the thread',
     name: '명령 보내기',
+    offer: '작업에 명령을 보낼까요?',
     ask: ({ taskId }, { value }) =>
       COMMANDS.test(value?.trim() ?? '')
         ? post('/command', { message: value?.trim(), task: taskId })
@@ -361,23 +440,29 @@ export const LIST_ACTS = {
     about: 'take tasks into this project; their ids: `find_tasks_outside`',
     deeds: ['take-in'],
     name: '프로젝트에 추가',
+    offer: '이 작업을 프로젝트에 추가할까요?',
   },
   take_out: {
     about: 'take them out of it; they go on as ordinary tasks of their person',
     deeds: ['take-out'],
     name: '프로젝트에서 빼기',
+    offer: '이 작업을 프로젝트에서 뺄까요?',
   },
-} satisfies Record<string, Pick<Act, 'about' | 'deeds' | 'name'>>;
+} satisfies Record<string, Pick<Act, 'about' | 'deeds' | 'name' | 'offer'>>;
 export type ListActName = keyof typeof LIST_ACTS;
 
 export type ActName = TaskActName | ListActName;
-const ALL: Record<ActName, Pick<Act, 'about' | 'deeds' | 'name' | 'tells'>> = { ...ACTS, ...LIST_ACTS };
+const ALL: Record<ActName, Pick<Act, 'about' | 'deeds' | 'name' | 'offer' | 'tells'>> = { ...ACTS, ...LIST_ACTS };
 export const ACT_NAMES = Object.keys(ALL) as [ActName, ...ActName[]];
 export const isListAct = (name: ActName): name is ListActName => name in LIST_ACTS;
-export const actOf = (name: ActName): Pick<Act, 'about' | 'deeds' | 'name' | 'tells'> => ALL[name];
+export const actOf = (name: ActName): Pick<Act, 'about' | 'deeds' | 'name' | 'offer' | 'tells'> => ALL[name];
 export const taskActOf = (name: TaskActName): Act => ACTS[name];
 /** For the page; one that a later version of the bot does not know is its number. */
-export const actName = (name: string): string => (name in ALL ? ALL[name as ActName].name : name);
+export const actWords = (name: string): { name: string; offer?: string } => {
+  if (!(name in ALL)) return { name };
+  const { name: done, offer } = ALL[name as ActName];
+  return { name: done, offer };
+};
 /** Every act with what it takes, for the model. */
 export const actsText = (): string => ACT_NAMES.map((name) => `${name}: ${ALL[name].about}`).join('\n');
 

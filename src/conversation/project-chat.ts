@@ -21,7 +21,7 @@ import { newTaskRefusal } from '../projects/access';
 import { byNumber, type ProjectTaskView } from '../projects/board';
 import { seesPost, seesTask } from '../projects/chat/access';
 import { getProjectChats } from '../projects/chat/active';
-import { actName } from '../projects/chat/acts';
+import { actWords } from '../projects/chat/acts';
 import { INSTRUCTIONS } from '../projects/chat/requests';
 import type { ProjectChats } from '../projects/chat/service';
 import type { ChatPost, ChatState, ChatTaskRef } from '../projects/chat/store';
@@ -126,7 +126,7 @@ const actsSeen = (see: Seeing, { posts }: Readonly<ChatState>, acts: ChatPost['a
   acts?.map(({ id, act, tasks, value, because, said, state, by, error }) => ({
     id,
     act,
-    name: actName(act),
+    ...actWords(act),
     tasks: tasks.map(({ taskId, title }) => (refSeen(see, { taskId }) ? { taskId, title } : { title })),
     ...(value ? { value } : {}),
     because,

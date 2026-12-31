@@ -89,7 +89,10 @@ describe('which tasks are found', () => {
     expect(ids()).toEqual(['closed', 'live', 'shut']);
     expect(ids('U0OTHER')).toEqual(['other', 'theirs']);
     expect(tasksOutside(ME).find(({ taskId }) => taskId === 'shut')?.isPrivate).toBe(true);
-    expect(tasksOutside(ME).find(({ taskId }) => taskId === 'closed')).toMatchObject({ closed: true, lastActivityAt: 9 });
+    expect(tasksOutside(ME).find(({ taskId }) => taskId === 'closed')).toMatchObject({
+      closed: true,
+      lastActivityAt: 9,
+    });
   });
 });
 

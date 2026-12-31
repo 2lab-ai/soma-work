@@ -105,6 +105,8 @@ function pfPicker(id, value, heading, shut) {
   if (shut) data.disabled = shut;
   var key = JSON.stringify(data);
   el.hidden = false;
+  // Its words have no room beside the tools of a narrow field.
+  el.toggleAttribute('compact', pjEl(id + '-composer').clientWidth < 620);
   if (el._pfKey === key) return;
   el._pfKey = key;
   el.data = data;
