@@ -2296,6 +2296,7 @@ export class SessionRegistry {
       ...(decodeContextAnchor(archived.contextAnchor)?.sid === archived.sessionId && archived.sessionId
         ? { contextAnchor: archived.contextAnchor }
         : {}),
+      answeredSends: readAnsweredSends(archived.answeredSends),
       // The session's own folder is registered for cleanup like a fresh session's dir; the next turn
       // recreates it. #854 — not a folder an epic placed its child in (inside the epic's own session
       // folder): the epic's to keep, whoever revives the child (review #872 astra R5). RN-8b — a node card has none.
@@ -4449,6 +4450,7 @@ export class SessionRegistry {
         linkHistory: serialized.linkHistory,
         conversationId: serialized.conversationId,
         taskId: typeof serialized.taskId === 'string' ? serialized.taskId : undefined,
+        answeredSends: readAnsweredSends(serialized.answeredSends),
         mergeStats: serialized.mergeStats,
         codeChanges: sanitizeCodeChangesSummary(serialized.codeChanges),
         issueTree: sanitizeIssueTree(serialized.issueTree),

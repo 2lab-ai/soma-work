@@ -238,6 +238,13 @@ describe('SlackHandler — a project’s task', () => {
     });
   });
 
+  it('a stop from the page is done once: sent again under its number it stops nothing that has started since', async () => {
+    resetInstructionProgressForTests();
+    await handler.handleMessage(message({ text: '!', dashboardClientRef: 'pj-0a1b2d' }), say);
+    expect(instructionProgressOf(KEY)).toMatchObject({ ref: 'pj-0a1b2d', stage: 'answered' });
+    expect(session.answeredSends).toEqual([expect.objectContaining({ ref: 'pj-0a1b2d' })]);
+  });
+
   describe('an answer that was held for the owner’s word', () => {
     const open = () => ({
       waitingForChoice: true,
@@ -266,6 +273,61 @@ describe('SlackHandler — a project’s task', () => {
       vi.spyOn(inner.followupDispatcher, 'runInitial').mockReturnValue({ status: 'failed', detail: 'disk' });
       await expect(handler.handleMessage(answer('1', '900.021'), say)).rejects.toThrow();
       expect(session.actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
+    });
+
+    it.each([
+      ['the thread is halted', () => vi.spyOn(inner, 'applySafeguardGate').mockResolvedValue({ result: 'safe' })],
+      [
+        'its directory is another one by now',
+        () => vi.spyOn(inner, 'resolveDispatchWorkingDirectory').mockReturnValue({ ok: false, reason: 'it is gone' }),
+      ],
+    ])('is refused before any turn (%s): its question is open again', async (_name, refuse) => {
+      session.actionPanel = open();
+      refuse();
+      await handler.handleMessage(answer('1', '900.022'), say);
+      expect(turn).not.toHaveBeenCalled();
+      expect(session.actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
+    });
+
+    it('that the model never had, because its turn broke before that, is asked for again', async () => {
+      session.actionPanel = open();
+      turn.mockRejectedValueOnce(new Error('the model is away'));
+      await handler.handleMessage(answer('1', '900.024'), say).catch(() => undefined);
+      expect(session.actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
+    });
+
+    it('that a person stopped before the model had it is asked for again', async () => {
+      session.actionPanel = open();
+      const held = heldTurn();
+      const sent = handler.handleMessage(answer('1', '900.026'), say);
+      await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(1));
+      inner.classifyTurnOutcome = () => ({ result: 'interrupted', reason: 'user-stop' });
+      held.finish();
+      await sent;
+      expect(session.actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
+    });
+
+    it('is not asked for in a task that took the place of its own meanwhile', async () => {
+      session.actionPanel = open();
+      const later = { ...session, taskId: 'task_b', actionPanel: {} as Record<string, unknown> };
+      vi.spyOn(inner, 'applySafeguardGate').mockImplementation(async () => {
+        session = later;
+        return { result: 'safe' };
+      });
+      await handler.handleMessage(answer('1', '900.025'), say);
+      expect(later.actionPanel).toEqual({});
+    });
+
+    it('that its turn has had is over, however the turn ends', async () => {
+      session.actionPanel = open();
+      turn.mockImplementationOnce(async () => {
+        const { turnEpoch } = inner.followupDispatcher.snapshot(KEY);
+        inner.onFollowupTurnReachedModel({ sessionKey: KEY, turnEpoch });
+        throw new Error('the model is away');
+      });
+      await handler.handleMessage(answer('1', '900.023'), say).catch(() => undefined);
+      expect(turn).toHaveBeenCalledTimes(1);
+      expect(session.actionPanel.pendingQuestion).toBeUndefined();
     });
   });
 
