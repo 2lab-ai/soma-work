@@ -2,6 +2,7 @@ import type { ClaudeHandler } from '../../claude-handler';
 import { getInstructionApprovals } from '../../instruction-approval';
 import { Logger } from '../../logger';
 import type { UserChoices } from '../../types';
+import { mintEventTs } from '../event-ts';
 import type { SlackApiHelper } from '../slack-api-helper';
 import type { ThreadPanel } from '../thread-panel';
 import { UserChoiceHandler } from '../user-choice-handler';
@@ -133,23 +134,25 @@ export class FormActionHandler {
       const approvals = getInstructionApprovals();
       if (approvals && session && userId && !approvals.allows({ sessionKey, session, senderId: userId })) {
         if (type === 'single' && channel) {
-          await this.ctx.messageHandler(
-            {
-              user: userId,
-              channel,
-              thread_ts: this.resolveSessionThreadTs(sessionKey, threadTs),
-              ts: String(Date.now() / 1000),
-              text: inputValue,
-            },
-            this.createSayFn(channel),
-          );
-          await this.ctx.slackApi
-            .postEphemeral(
-              channel,
-              userId,
-              '⏳ 이 작업의 소유자가 승인하면 답이 전달됩니다 — 소유자에게 승인을 요청했습니다.',
-            )
-            .catch(() => undefined);
+          // Another question may be open by now: the words are for the one the card shows, or for none.
+          const shown = session.actionPanel?.choiceMessageTs;
+          const other = !turnId && !!shown && !!messageTs && shown !== messageTs;
+          if (
+            other ||
+            classifyClick(this.ctx.claudeHandler, { sessionKey, payloadTurnId: turnId, messageTs }) === 'stale'
+          ) {
+            if (messageTs) await markClickAsStale(this.ctx.slackApi, this.logger, channel, messageTs, sessionKey);
+            return;
+          }
+          await this.choiceHandler.holdChoiceForOwner({
+            userId,
+            channel,
+            threadTs: this.resolveSessionThreadTs(sessionKey, threadTs),
+            ts: mintEventTs(),
+            text: inputValue,
+            tellClicker: true,
+            session,
+          });
         } else if (channel) {
           await this.ctx.slackApi
             .postEphemeral(

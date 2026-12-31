@@ -102,7 +102,7 @@ function pjRead(url) {
 // door (403 on the token), so nothing ran twice.
 async function apiWrite(method, url, payload, waitMs) {
   // What this person began is not the next one's to finish.
-  var others = { ok: false, status: 409, data: null, error: '그사이 다른 계정으로 로그인해서 보내지 않았습니다' };
+  var others = { ok: false, status: 409, other: true, data: null, error: '그사이 다른 계정으로 로그인해서 보내지 않았습니다' };
   if (_pjOther) return others;
   var body = payload === undefined ? undefined : JSON.stringify(payload);
   function init() {

@@ -26,7 +26,7 @@ var TS_NEAR = 120;
 // was opened from, when that is a step back. told: the task the server says news of. me: who the page is for. asked: the question on the screen, as
 // it was painted. pressed: the answers whose next step was pressed. md: answers as they
 // were drawn. thread: that of the open task while it waits in line, where it goes on under a number of its own.
-var _ts = { id: '', at: '', told: '', me: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, asked: '', md: {}, thread: '', pressed: {}, answering: {}, follow: true, moving: false, warmed: false, from: null };
+var _ts = { id: '', at: '', told: '', me: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, asked: '', md: {}, thread: '', pressed: {}, answering: {}, follow: true, moving: false, base: '', warmed: false, from: null };
 
 function tsRow() {
   return _ts.id ? ppTask(_ts.id) : null;
@@ -89,7 +89,9 @@ function tsMerge(taskId, next) {
 // What became of one that waits, or waited, for the word of the project's owner.
 function tsHeld(s, list) {
   var held = pjFind(list || [], 'ref', s.id);
-  if (held && s.state !== 'sending') s.state = { asked: 'held', refused: 'refused', lost: 'lost', answered: 'answered' }[held.state] || 'let';
+  if (held && s.state !== 'sending') s.state = { asked: 'held', refused: 'refused', lost: 'lost', cancelled: 'lost', answered: 'answered' }[held.state] || 'let';
+  // Taken out of the line by somebody: under its number it does not come back.
+  if (held && held.state === 'cancelled') s.out = true;
 }
 // One at a time for a task: asked meanwhile, it is read once more after. Resolves when what is asked for is there.
 function tsLoad(taskId) {
@@ -221,13 +223,16 @@ function tsMove(to) {
   if (_ts.at === to) return;
   var box = pjEl('ts-composer');
   _ts.moving = true;
-  if (_ts.at) _ts.drafts[_ts.at] = { text: box.value || '', files: box.files || [] };
+  if (_ts.at) _ts.drafts[_ts.at] = { text: box.value || '', files: box.files || [], stored: !!_ts.me && [_ts.base, tsStored(_ts.at).text].indexOf(box.value || '') >= 0 };
   if (box.clear) box.clear();
   _ts.at = to;
   if (to) tsInherit(ppTask(to));
   // What was on its way is asked for in any case: a draft of before this person was known has none of it.
   var stored = to ? tsKept(to) : null;
   var kept = to ? _ts.drafts[to] || stored : null;
+  // This window had nothing of its own in the field: what is stored now may have been written in another one since.
+  if (kept && kept.stored) kept.text = kept.files.length ? tsNewer(kept.text, stored.text) : stored.text;
+  _ts.base = (kept && kept.text) || '';
   box.value = (kept && kept.text) || '';
   if (kept && kept.files && kept.files.length && box.addFiles) box.addFiles(kept.files);
   _ts.moving = false;
@@ -303,7 +308,7 @@ function tsNewer(a, b) {
   return a.indexOf(b) === 0 ? a : b.indexOf(a) === 0 ? b : tsBoth(a, b);
 }
 function tsKeepText(taskId, text) {
-  tsStore(taskId, function (kept) { kept.text = text; });
+  if (tsStore(taskId, function (kept) { kept.text = text; }) && taskId === _ts.at) _ts.base = text;
 }
 function tsKeepItem(taskId, item) {
   tsStore(taskId, function (kept) {
@@ -426,16 +431,27 @@ async function tsPost(taskId, key, item) {
     tsLoad(taskId);
     return;
   }
-  if (r.status && r.status < 500 && r.status !== 401 && r.status !== 408 && r.status !== 429) { tsGiveBack(taskId, item, r.error); return; }
+  // The page's own token was refused: that says nothing of a first try whose answer was lost.
+  // Nor does it when somebody else has signed in here meanwhile: it stays whose it was.
+  var door = r.status === 403 && /CSRF/i.test(String(r.error));
+  if (r.status && r.status < 500 && r.status !== 401 && r.status !== 408 && r.status !== 429 && !door && !r.other) { tsGiveBack(taskId, item, r.error); return; }
   item.state = 'failed';
-  item.error = r.error;
+  item.error = door ? '로그인을 확인하지 못했습니다. 잠시 뒤 다시 보내 주세요' : r.error;
   if (_ts.at === taskId) tsPaint();
 }
 // Refused, so nothing was said: the words go back to be changed. Files that find no room beside the ones that are there by
 // now keep them where they are, to be sent again.
-function tsGiveBack(taskId, item, why) {
-  // What the answer offered can be chosen again.
+function tsGiveBack(taskId, item, why, byHand) {
+  // What the answer offered can be chosen again there. It is no writing of theirs: in the field it would go with the
+  // next words, without a look at what has been said since.
   if (item.from) delete _ts.pressed[item.from];
+  if (item.from && !byHand) {
+    tsDrop(taskId, item);
+    if (_ts.at === taskId) tsNote('fail', why);
+    else pjToast({ title: '작업에 보내지 못했습니다', description: why, tone: 'error', duration: 12000 });
+    tsPaint();
+    return;
+  }
   var box = pjEl('ts-composer');
   var draft = _ts.at === taskId ? { text: box.value, files: box.files || [] } : _ts.drafts[taskId] || tsStored(taskId);
   var files = item.files.concat(draft.files || []);
@@ -449,6 +465,7 @@ function tsGiveBack(taskId, item, why) {
   var text = [item.text, draft.text].filter(Boolean).join('\n\n');
   if (_ts.at === taskId) {
     box.value = text;
+    _ts.base = text;
     if (item.files.length && box.addFiles) box.addFiles(item.files);
     tsNote('fail', why);
   } else {
@@ -473,9 +490,9 @@ function tsItem(btn) {
 PJ_ACTS.tsRewrite = function (btn) {
   var item = tsItem(btn);
   if (!item || item.state === 'sending') return;
-  var lost = !item.moved && (item.state === 'lost' || (item.state === 'failed' && item.lost && item.lost.length));
+  var lost = !item.moved && !item.out && (item.state === 'lost' || (item.state === 'failed' && item.lost && item.lost.length));
   var names = (item.lost || []).concat(item.files.map(function (f) { return f.name; }));
-  tsGiveBack(_ts.at, item, '');
+  tsGiveBack(_ts.at, item, '', true);
   if (lost) tsStore(_ts.at, function (kept) { kept.again = { id: item.id, text: item.text, files: names, answered: item.state === 'lost' }; });
   tsFocus();
 };

@@ -302,6 +302,26 @@ describe('SlackHandler — per-user task queue gate', () => {
       expect(startWithContinuation).toHaveBeenCalledTimes(2);
     });
 
+    it('an answer whose thread was halted while it stood in line: its question is open again', async () => {
+      const a = await startBusy('100.0');
+      task('200.0', {
+        actionPanel: {
+          waitingForChoice: true,
+          pendingQuestion: { type: 'user_choice', question: 'Which?' },
+          pendingChoice: { turnId: 'turn-1', createdAt: 1 },
+        },
+      });
+      const { actionPanel } = sessions.get('C123:200.0');
+      await handler.handleMessage(message('200.0', { text: '1', meantFor: { question: 'turn-1:1' } }), vi.fn());
+      expect(actionPanel.pendingQuestion).toBeUndefined();
+      vi.spyOn(handler as any, 'applySafeguardGate').mockResolvedValue({ result: 'safe' });
+      await a.settle();
+      queue.release(OWNER);
+      await tick();
+      expect(startWithContinuation).toHaveBeenCalledTimes(1);
+      expect(actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
+    });
+
     it.each([
       [
         'another task took the thread',

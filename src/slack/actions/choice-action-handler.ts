@@ -9,6 +9,7 @@ import { userSettingsStore } from '../../user-settings-store';
 import { askedQuestionOf } from '../asked-question';
 import { ChoiceMessageBuilder } from '../choice-message-builder';
 import type { CompletionMessageTracker } from '../completion-message-tracker';
+import { mintEventTs } from '../event-ts';
 import type { SlackApiHelper } from '../slack-api-helper';
 import type { ThreadPanel } from '../thread-panel';
 import { UserChoiceHandler } from '../user-choice-handler';
@@ -170,8 +171,8 @@ export class ChoiceActionHandler {
     return !approvals.allows({ sessionKey, session, senderId: userId, ...(adminMode ? { adminMode: true } : {}) });
   }
 
-  /** A single choice from someone else: handed to the message gate (it holds it), the question untouched. */
-  private async holdChoiceForOwner(args: {
+  /** A single answer from someone else, picked or typed: handed to the message gate (it holds it), the question untouched. */
+  async holdChoiceForOwner(args: {
     userId: string;
     channel: string;
     threadTs?: string;
@@ -234,7 +235,7 @@ export class ChoiceActionHandler {
           channel,
           threadTs,
           // Its own ts, not the question's: a second answer (or a second person) is its own held item.
-          ts: String(Date.now() / 1000),
+          ts: mintEventTs(),
           text: String(choiceId),
           tellClicker: true,
           session,
@@ -950,7 +951,7 @@ export class ChoiceActionHandler {
         userId,
         channel: session.channelId,
         threadTs: session.threadRootTs || session.threadTs,
-        ts: String(Date.now() / 1000),
+        ts: mintEventTs(),
         text: choiceId === CUSTOM_INPUT_CHOICE_ID ? label : String(choiceId),
         tellClicker: false,
         session,
@@ -1036,7 +1037,7 @@ export class ChoiceActionHandler {
           user: turnUser,
           channel,
           thread_ts: threadTs,
-          ts: String(Date.now() / 1000),
+          ts: mintEventTs(),
           text: turnText,
           questionAnswer: true,
           // Z 2026-11-27 — the answer's turn passes the #767 gate as the admin's (관리자 모드).
@@ -1165,7 +1166,7 @@ export class ChoiceActionHandler {
             user: userId,
             channel,
             thread_ts: threadTs,
-            ts: String(Date.now() / 1000),
+            ts: mintEventTs(),
             text: combinedMessage,
             questionAnswer: true,
             // Z 2026-11-27 — the answer's turn passes the #767 gate as the admin's (관리자 모드).
