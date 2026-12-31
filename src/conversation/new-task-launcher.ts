@@ -79,6 +79,8 @@ export function slackEventFileFrom(id: string, info: any): SlackEventFile {
 export interface NewTaskEvent {
   type: 'message';
   user: string;
+  /** Whose own words it has (`pipeline/types.ts` MessageEvent.saidBy). */
+  saidBy?: string;
   channel: string;
   thread_ts: string;
   ts: string;
@@ -264,6 +266,8 @@ export async function launchNewTask(
   const event: NewTaskEvent = {
     type: 'message',
     user: userId,
+    // #1584 — the signed-in person's own words; an order the project's chat wrote for them is not.
+    ...(order ? {} : { saidBy: userId }),
     channel,
     thread_ts: rootTs,
     ts: rootTs,

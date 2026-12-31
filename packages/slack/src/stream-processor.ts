@@ -36,7 +36,7 @@ import { type CapturedLink, linksInText } from './session-link-capture';
 import type { SessionLinks } from './thread-header-builder';
 import { sendMarkdown } from './thread-output';
 import type { EndTurnInfo } from './thread-surface';
-import { isRefusedByMemory, memoryCallOf, ToolFormatter } from './tool-formatter';
+import { CHANNEL_READ, isRefusedByMemory, memoryCallOf, ToolFormatter } from './tool-formatter';
 import { UserChoiceHandler } from './user-choice-handler';
 import { WORK_LOG_RAW_MAX_BYTES, type WorkLogInput } from './work-log';
 
@@ -283,12 +283,6 @@ function memoryCall(name: string, input: unknown): string | undefined {
   const call = memoryCallOf(name, input);
   return call && `${name} ${call}`;
 }
-
-/**
- * #1584 — what a cron job read in one of its output channels. The channel may be private and the work log's readers not
- * in it, so the log says that it was read, not what was there.
- */
-const CHANNEL_READ = 'mcp__slack-mcp__get_channel_messages';
 
 /** `String(value)`, or undefined when even that throws (e.g. a null-prototype object). */
 function safeString(value: unknown): string | undefined {

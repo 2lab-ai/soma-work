@@ -386,7 +386,7 @@ export class SlackMcpServer extends BaseMcpServer {
           "names of the people. Use it to see what was said there, and whether today's report is already up before you",
           'post it (include_metadata). next_cursor reads on. In a channel it gives the page BEFORE this one (older',
           'messages, again oldest first: put them in front), in a thread the page after it.',
-          'has_more without next_cursor: ask again with latest (a channel) or oldest (a thread) at the last ts you have.',
+          'has_more without next_cursor: ask again, in a channel with latest = the first ts here, in a thread with oldest = the last.',
           where,
         ].join('\n'),
         inputSchema: {

@@ -277,13 +277,16 @@ export function captureArtifactFromWorkLog(
       const queue = pendingByConversation.get(conversationId) ?? [];
       const pending = takeMatching(queue, entry.tool, entry.toolUseId, reply.filename);
       if (queue.length === 0) pendingByConversation.delete(conversationId);
-      if (reply.elsewhere || pending?.elsewhere) return Promise.resolve();
+      // Its answer says where it is: a call with the address of the card's own thread stayed here.
+      if (reply.elsewhere || (pending?.elsewhere && !reply.ok)) return Promise.resolve();
       // #1074 r2 — results record one after another, in the order they arrived: a slow snapshot of the first upload
       // must not let the second become the earlier version of the same artifact.
       const prev = recordChains.get(conversationId) ?? Promise.resolve();
       const run = prev
         .then(async () => {
-          const got = pending ? await pending.snapshot : null;
+          const got = pending?.elsewhere
+            ? await snapshotOf(conversationId, pending.filePath, store)
+            : ((await pending?.snapshot) ?? null);
           const snap = bytesOf(got);
           if (!reply.ok) {
             await store.discardSnapshot(conversationId, snap);
@@ -377,7 +380,7 @@ export function backfillArtifactsFromWorkLog(
           }
           const reply = uploadReply({ ...e, raw });
           const call = takeMatching(pending, e.tool, e.toolUseId, reply.filename);
-          if (!reply.ok || reply.elsewhere || call?.elsewhere) continue;
+          if (!reply.ok || reply.elsewhere) continue;
           // RN-7 — a node card's upload: its bytes from its node, never this host's file at that path. Its node reads
           // not up yet (review R1 of #1611, F4): the backfill stops here, unmarked, and runs again on a later read.
           const fromNode = await nodeSnapshot(conversationId, call?.filePath, store);

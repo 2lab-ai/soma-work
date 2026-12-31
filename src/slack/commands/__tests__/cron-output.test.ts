@@ -41,6 +41,22 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 describe('cron output', () => {
+  it('is about one’s own job, also for an admin when another has one of that name', async () => {
+    storage.addJob({
+      name: 'report',
+      expression: '0 0 * * *',
+      prompt: 'p',
+      owner: 'U_ADMIN',
+      channel: 'C1',
+      threadTs: null,
+    });
+    await type('cron output report C0AAA', 'U_ADMIN');
+    expect(storage.getAll().map((j) => [j.owner, j.outputChannels])).toEqual([
+      ['U_ALICE', undefined],
+      ['U_ADMIN', ['C0AAA']],
+    ]);
+  });
+
   it('is a command, not words for the model', () => {
     expect(handler.canHandle('cron output report <#C0AAA|team>')).toBe(true);
   });

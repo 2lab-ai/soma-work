@@ -422,7 +422,8 @@ export class CronCommandHandler implements CommandHandler {
       await ctx.say({ text: `❌ 게시 채널은 ${MAX_OUTPUT_CHANNELS}개까지입니다.`, thread_ts: ctx.threadTs });
       return;
     }
-    const resolved = this.resolveJob(ctx, name, owner);
+    // One's own job, also when another has one of that name.
+    const resolved = this.resolveJob(ctx, name, owner ?? ctx.user);
     if ('error' in resolved) {
       await ctx.say({ text: resolved.error, thread_ts: ctx.threadTs });
       return;

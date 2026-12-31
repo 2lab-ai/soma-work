@@ -71,6 +71,20 @@ describe('a file a cron job sent to its output channel', () => {
     readWorkLogRaw: async (_id, seq) => ({ raw: entries[seq - 1].raw }),
   });
 
+  it('sent to the card’s own thread by its address, is the card’s: listed, with its bytes', async () => {
+    const copied = vi.spyOn(store, 'snapshot');
+    const own = [
+      call({ ...HERE, channel: 'C0WORK', thread_ts: '1.1' }),
+      reply({ file_id: 'F_HERE', permalink: 'https://s/here', channel: 'C0WORK', thread_ts: '1.1' }),
+    ];
+    for (const entry of own) await captureArtifactFromWorkLog('conv', entry, store);
+    onlyHere();
+    expect(copied.mock.calls.map(([, file]) => file)).toEqual([HERE.file_path]);
+    const other = new ArtifactStore(fs.mkdtempSync(path.join(root, 'later-')));
+    await backfillArtifactsFromWorkLog('conv', other, readerOf(own));
+    expect(other.list('conv')).toHaveLength(1);
+  });
+
   it('is not found again in the work log', async () => {
     await backfillArtifactsFromWorkLog('conv', store, readerOf(TURN));
     onlyHere();
