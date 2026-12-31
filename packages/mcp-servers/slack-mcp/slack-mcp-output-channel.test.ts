@@ -579,13 +579,17 @@ describe('a person the owner declared: their DM with the bot', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['is closed', { deleted: true }],
-    ['is a bot', { is_bot: true }],
-  ])('gets nothing when their account %s', async (_what, account) => {
-    person = account;
-    expect((await call('post_channel_message', { channel: PERSON, text: 'x' })).isError).toBe(true);
+  it('gets nothing once their account is closed, nor when Slack opens no DM with them (a bot)', async () => {
+    const say = () => call('post_channel_message', { channel: PERSON, text: 'x' });
+    person = { deleted: true };
+    expect((await say()).isError).toBe(true);
     expect(slack.conversations.open).not.toHaveBeenCalled();
+    person = {};
+    const refusal = { data: { error: 'cannot_dm_bot' } };
+    slack.conversations.open.mockRejectedValue(Object.assign(new Error('An API error occurred'), refusal));
+    const { isError, text } = await say();
+    expect(isError).toBe(true);
+    expect(text).toContain('cannot_dm_bot');
     expect(post).not.toHaveBeenCalled();
   });
 

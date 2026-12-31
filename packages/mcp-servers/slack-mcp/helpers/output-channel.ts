@@ -153,8 +153,8 @@ export class OutputChannels {
   /** The bot's DM with `person`. A guest of the workspace does not reach everyone there: their job writes to them only. */
   private async dmWith(person: string, owner: string, job: string): Promise<string> {
     const [to, from] = await Promise.all([this.account(person), this.account(owner)]);
-    if (!to || to.deleted || to.is_bot) {
-      throw new Error(`${person} gets no DM: the account is closed, is a bot's, or Slack did not say in time.`);
+    if (!to || to.deleted) {
+      throw new Error(`${person} gets no DM: the account is closed, or Slack did not say in time.`);
     }
     if (from?.deleted || (person !== owner && isGuest(from))) {
       throw new Error(
