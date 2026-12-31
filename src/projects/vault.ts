@@ -5,9 +5,10 @@
  *   project.json          name, owner, goal, instructions, defaults, state
  *   memory.json           decisions, facts, proposals
  *   tasks/<taskId>.json   one record per task: what it was asked, how it ended, its thread, links and cost
+ *   left/<taskId>.json    what was on record of a task that a person took out
  *
- * Which project a task belongs to is the NAME of its record. A task once in a project never runs as an ordinary one
- * again, so that answer must not hang on a file's content: a damaged record costs its text, not the membership, and a
+ * Which project a task belongs to is the NAME of its record. A task in a project never runs as an ordinary one until a
+ * person takes it out (`leave`), so that answer must not hang on a file's content: a damaged record costs its text, not the membership, and a
  * damaged project stops its tasks (`projectTurnOf`) instead of letting them loose on the owner's personal memory. For
  * the same reason a deleted project leaves its folder, with the empty records of its tasks and nothing else.
  *
@@ -643,7 +644,7 @@ export class ProjectVault {
   }
 
   /**
-   * One check and one write, with nothing between: a task is in one project, for good. An archived project takes only
+   * One check and one write, with nothing between: a task is in one project at a time. An archived project takes only
    * one that is over already: a start it refused.
    */
   join(projectId: string, record: Omit<ProjectTask, 'joinedAt'>): { ok: true } | ProjectRefusal {
@@ -656,6 +657,33 @@ export class ProjectVault {
     this.saveRecord(projectId, { ...withTaken(record), joinedAt: this.now() });
     this.members.set(record.taskId, projectId);
     return { ok: true };
+  }
+
+  /**
+   * A person takes the task out: the card that is asked for and the others of its thread, which are one task (`threadOf`).
+   * What is on record of it goes to `left/`, where nothing looks for members. The copy first and the record last: a crash
+   * in between leaves a member. From then on it is an ordinary task, and may be put into a project again.
+   */
+  leave(projectId: string, taskId: string, by: string): { ok: true; taskIds: string[] } | ProjectRefusal {
+    const project = this.get(projectId);
+    if (!project) return refuse('missing', '프로젝트를 찾을 수 없습니다');
+    const cards = this.cardsOf(project, taskId);
+    if (!cards.length) return refuse('missing', '작업을 찾을 수 없습니다');
+    if (cards.some((card) => card.damaged)) return refuse('invalid', '기록을 읽을 수 없는 작업은 뺄 수 없습니다');
+    // The one that runs last: until it is out, its thread is still known as the project's.
+    for (const card of [...cards].sort((a, b) => (a.endedAt ?? Infinity) - (b.endedAt ?? Infinity))) {
+      const file = this.taskFile(projectId, card.taskId);
+      atomicWriteJson(path.join(projectDir(this.dataDir, projectId), 'left', `${card.taskId}.json`), {
+        ...card,
+        leftAt: this.now(),
+        leftBy: by,
+      });
+      fs.rmSync(`${file}.bak`, { force: true });
+      fs.rmSync(file, { force: true });
+      this.members.delete(card.taskId);
+      this.records.delete(card.taskId);
+    }
+    return { ok: true, taskIds: cards.map((card) => card.taskId) };
   }
 
   /**

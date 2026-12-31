@@ -47,6 +47,8 @@ export function setNodeProcessSource(next: NodeProcessSource | null): void {
   source = next;
 }
 
+export const getNodeProcessSource = (): NodeProcessSource | null => source;
+
 interface Viewer {
   readonly userId: string;
   /** Reads every task (admins; the viewer token). */

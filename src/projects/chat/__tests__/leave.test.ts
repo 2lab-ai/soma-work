@@ -49,6 +49,12 @@ describe('words that want it', () => {
     ['내가 배포하라고 했잖아', ['deploy']],
     ['내가 여기서 작업 지시한건 로컬에 배포까지 하라고 한것임', ['deploy']],
     ['테스트 안 되면 말해주고, 되면 배포해', ['deploy']],
+    ['A 작업 멈춰', ['stop']],
+    ['그거 강제 종료해', ['stop', 'close']],
+    ['두 번 전으로 롤백해줘', ['rewind']],
+    ['결제 피쳐에 대한 모든 작업을 tasks로 전부 모아서 네가 관리해줘', ['take-in']],
+    ['그 작업은 빼줘', ['take-out']],
+    ['로그인 했어', ['hand-done']],
   ] as const)('%s → %j', (words, deeds) => {
     expect(wants(words, deeds)).toBe(true);
   });
@@ -69,6 +75,9 @@ describe('words that want it', () => {
     ['진행해', ['merge']],
     ['계속해', ['other']],
     ['배포해', []],
+    ['A 작업 멈추지 마', ['stop']],
+    ['그 작업은 빼지 마', ['take-out']],
+    ['롤백하면 어떻게 돼?', ['rewind']],
   ] as const)('not: %s → %j', (words, deeds) => {
     expect(wants(words, deeds)).toBe(false);
   });

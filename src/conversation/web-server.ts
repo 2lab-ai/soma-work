@@ -35,6 +35,7 @@ import {
 } from './dashboard';
 import { dictationWhisperFromA2t, registerDictationRoutes } from './dictation-routes';
 import { registerDisplayLang } from './display-lang-web';
+import { actAs, hostActorOf } from './host-actor';
 import { removeHeartbeat, startHeartbeatLoop } from './instance-registry';
 import { registerLlmuxKeyAccessRoutes } from './llmux-key-access-routes';
 import { registerMailboxRoutes } from './mailbox-routes';
@@ -181,6 +182,12 @@ function maybeRotateJwt(request: FastifyRequest, reply: FastifyReply): void {
  * Browser requests get redirected to /login.
  */
 async function authMiddleware(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const actor = hostActorOf(request);
+  if (actor) {
+    // Never an admin, whoever it is: what the project's chat does is what the person may do with their own.
+    (request as any).authContext = { mode: 'oauth_jwt', userId: actor, isAdmin: false } satisfies AuthContext;
+    return;
+  }
   const authContext = buildAuthContext(request);
   if (!authContext) {
     const isApi = request.url.startsWith('/api/') || (request.headers.accept || '').includes('application/json');
@@ -224,6 +231,9 @@ async function authMiddleware(request: FastifyRequest, reply: FastifyReply): Pro
 async function csrfMiddleware(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   // Only validate on state-mutating methods
   if (!['POST', 'PUT', 'DELETE', 'PATCH'].includes(request.method)) return;
+
+  // No browser sent it.
+  if (hostActorOf(request)) return;
 
   const authContext = (request as any).authContext as AuthContext | undefined;
   if (!authContext) return; // Will be caught by authMiddleware
@@ -920,6 +930,36 @@ export async function injectWebServer(request: InjectRequest): Promise<InjectRes
   }
 
   return server.inject(request);
+}
+
+/**
+ * What this person would get if their page asked: the same route with the same checks, asked by the bot itself for them
+ * (`host-actor.ts`). For the project's chat, which does with a task what its person could.
+ */
+export async function requestAs(
+  userId: string,
+  method: 'GET' | 'POST',
+  url: string,
+  body?: object,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const answer = await actAs(userId, () =>
+    injectWebServer({
+      method,
+      url,
+      headers: { accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) },
+      ...(body ? { payload: JSON.stringify(body) } : {}),
+    }),
+  );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(answer.body);
+  } catch {
+    parsed = undefined;
+  }
+  return {
+    status: answer.statusCode,
+    body: typeof parsed === 'object' && parsed ? (parsed as Record<string, unknown>) : {},
+  };
 }
 
 /**

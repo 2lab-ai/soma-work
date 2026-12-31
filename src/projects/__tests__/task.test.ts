@@ -11,8 +11,10 @@ import {
   firstLineOf,
   joinNewCard,
   ownTitle,
+  putArchivedIntoProject,
   putIntoProject,
   recordProjectTask,
+  takeOutOfProject,
   taskRecordOf,
 } from '../task';
 import { projectTurnOf } from '../turn';
@@ -48,6 +50,7 @@ beforeEach(() => {
 afterEach(() => {
   setProjectVault(undefined);
   delete process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE;
+  delete process.env.SOMA_SANDBOX_OFF_ALLOWED;
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -481,5 +484,61 @@ describe('putIntoProject', () => {
   it('an archived project takes none', () => {
     vault.setArchived(project.id, true);
     expect(put()).toEqual({ ok: false, status: 409, message: ARCHIVED_TEXT });
+  });
+});
+
+describe('takeOutOfProject', () => {
+  const join = (taskId: string, over = {}) => {
+    const joined = vault.join(project.id, { ...taskRecordOf(session({ taskId }), KEY), taskId, ...over });
+    if (!joined.ok) throw new Error(joined.message);
+  };
+
+  it('is an ordinary task from then on, also after a restart, with its thread’s earlier cards', () => {
+    join('task-0', { endedAt: 5 });
+    join('task-1');
+    const live = session({ taskId: 'task-1', systemPrompt: 'with the project', projectPrompt: { userRevision: '1', text: 'x' } });
+    const out = takeOutOfProject(project.id, 'task-1', OWNER, (id) => (id === 'task-1' ? live : undefined));
+    expect(out).toMatchObject({ ok: true });
+    expect(live.systemPrompt).toBeUndefined();
+    expect(live.projectPrompt).toBeUndefined();
+    for (const each of [vault, new ProjectVault(dataDir)]) {
+      setProjectVault(each);
+      expect(projectTurnOf(live, OWNER)).toBeUndefined();
+      expect(each.tasks(project.id)).toEqual([]);
+      expect(each.projectOfThread(KEY)).toBeUndefined();
+    }
+    reopen();
+    // It can come back, or go to another project.
+    expect(putIntoProject(live, KEY, make('Other').id, OWNER)).toEqual({ ok: true });
+  });
+
+  it('by its owner or the project’s, and by nobody else', () => {
+    join('task-1', { ownerId: OTHER });
+    expect(takeOutOfProject(project.id, 'task-1', 'U0THIRD', () => undefined)).toMatchObject({ ok: false, status: 404 });
+    expect(takeOutOfProject(make('Other').id, 'task-1', OWNER, () => undefined)).toMatchObject({ ok: false });
+    expect(vault.tasks(project.id)).toHaveLength(1);
+    expect(takeOutOfProject(project.id, 'task-1', OTHER, () => undefined)).toMatchObject({ ok: true });
+  });
+
+  it('where the sandbox can be off, a task goes in once nothing of it runs', () => {
+    process.env.SOMA_SANDBOX_OFF_ALLOWED = 'true';
+    expect(putIntoProject(session(), KEY, project.id, OWNER, { atRest: true })).toEqual({ ok: true });
+  });
+
+  it('a closed task goes in as one that is over', () => {
+    const archived = {
+      archivedAt: 9_000,
+      archiveReason: 'terminated' as const,
+      sessionKey: KEY,
+      taskId: 'task-9',
+      ownerId: OWNER,
+      channelId: 'C1',
+      title: 'Old work',
+      lastActivity: new Date(8_000).toISOString(),
+    };
+    expect(putArchivedIntoProject(archived, project.id, OTHER)).toMatchObject({ ok: false, status: 404 });
+    expect(putArchivedIntoProject(archived, project.id, OWNER)).toEqual({ ok: true });
+    expect(vault.recordOf('task-9')).toMatchObject({ title: 'Old work', endedAt: 9_000, lastActivityAt: 8_000, joinedLate: true });
+    expect(putArchivedIntoProject(archived, project.id, OWNER)).toMatchObject({ ok: false, status: 409 });
   });
 });

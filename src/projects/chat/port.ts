@@ -7,6 +7,8 @@ import type { DisplayLang } from '@soma/common/i18n';
 import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
 import type { ProjectBoard, ProjectTaskView } from '../board';
 import type { Project } from '../vault';
+import type { OutsideTask } from '../outside';
+import type { Ask, TaskNow } from './acts';
 import type { PermissionCall } from './leave';
 import type { ChatFile, ChatOrder, ChatPost, ChatResult } from './store';
 
@@ -36,6 +38,9 @@ export interface TaskWait {
 
 /** What came of the project's answer to a permission. */
 export type PermissionAnswered = { ok: true } | { ok: false; gone?: true; message: string };
+
+/** What a route said. `message`: why not, in the words of the page. */
+export type Asked = { ok: true; body: Record<string, unknown> } | { ok: false; message: string };
 
 /** A task that waits for a person, as they are told of it. A permission's own words are read where it is given. */
 export interface Reminder {
@@ -69,6 +74,14 @@ export interface ChatHost {
     decision: 'approve' | 'deny',
     said?: string,
   ): Promise<PermissionAnswered>;
+  /** How the task stands now, for what can be done with it. One that is over has no `sessionKey`. */
+  now(task: ProjectTaskView): TaskNow;
+  /** Ask one of the bot's own routes what this person's page would ask it, with their rights and no more. */
+  ask(userId: string, project: Project, task: ProjectTaskView, ask: Ask): Promise<Asked>;
+  /** This person's tasks that are in no project. */
+  outside(userId: string): OutsideTask[];
+  takeIn(project: Project, taskId: string, by: string): Promise<Asked>;
+  takeOut(project: Project, taskId: string, by: string): Asked;
   /** The files and pages a task has sent, the newest first. */
   madeBy(taskId: string): ChatResult[];
   /** The task's last whole answer. Throws when it cannot be read. */

@@ -13,17 +13,19 @@ import { buildQueryEnv } from '../../auth/query-env-builder';
 import { userTenantKey } from '../../auth/user-tenant-key';
 import { getArtifactStore } from '../../conversation/artifacts';
 import {
+  broadcastSingleSessionUpdate,
   cardGoesOn,
   liveCardOf,
   onBoardChange,
   ownerNameOf,
   rememberDashboardLaunch,
+  turnOf,
 } from '../../conversation/dashboard';
 import { offeredNewTaskModels } from '../../conversation/new-task-provider';
 import { permissionPromptDetail } from '../../conversation/permission-prompts';
 import { boardsOnce } from '../../conversation/project-views';
 import { getConversation } from '../../conversation/recorder';
-import { getProjectUrl } from '../../conversation/web-server';
+import { getProjectUrl, requestAs } from '../../conversation/web-server';
 import { readWorkLog } from '../../conversation/work-log';
 import { DATA_DIR } from '../../env-paths';
 import { isEnvironmentUser } from '../../env-users';
@@ -43,13 +45,14 @@ import type { ConversationSession } from '../../types';
 import { userSettingsStore } from '../../user-settings-store';
 import { seenProject } from '../access';
 import { sessionKeyOfTask } from '../lifecycle';
+import { takeIn, takeOut, tasksOutside } from '../outside';
 import { reopenProjectTask } from '../reopen';
 import { projectMembershipOf } from '../turn';
 import { type Project, projectVault } from '../vault';
 import { seesTask } from './access';
 import { chatAskKey, getProjectChats, projectChatChanged, setProjectChats } from './active';
 import { type ChatHostDeps, createChatHost } from './host';
-import type { ChatHost } from './port';
+import type { Asked, ChatHost } from './port';
 import { endId, ProjectChats } from './service';
 import type { ChatEventKind, ChatPost } from './store';
 
@@ -157,6 +160,14 @@ const permitBy =
     return { ok: false, message: PERMIT_REFUSED[done.reason], ...(gone ? { gone: true as const } : {}) };
   };
 
+/** The card shows at once whose project the task is in. */
+function moved(taskId: string, done: { ok: true } | { ok: false; message: string }): Asked {
+  if (!done.ok) return done;
+  const key = sessionKeyOfTask(taskId);
+  if (key) broadcastSingleSessionUpdate(key);
+  return { ok: true, body: {} };
+}
+
 export function startProjectChats(wiring: ChatWiring): ProjectChats {
   const cwd = path.join(DATA_DIR, 'project-chat-cwd');
   const { answerPermission, ...parts } = wiring;
@@ -169,8 +180,13 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
     live: (taskId) => {
       const key = sessionKeyOfTask(taskId);
       const live = key ? liveCardOf(key) : undefined;
-      return key && live ? { key, ...live } : undefined;
+      const turn = key ? turnOf(key) : undefined;
+      return key && live ? { key, ...live, ...(turn === undefined ? {} : { turn }) } : undefined;
     },
+    request: requestAs,
+    outside: tasksOutside,
+    takeIn: async (project, taskId, by) => moved(taskId, await takeIn(project.id, taskId, by)),
+    takeOut: (project, taskId, by) => moved(taskId, takeOut(project.id, taskId, by)),
     goesOn: cardGoesOn,
     taskAt: (sessionKey) => liveCardOf(sessionKey)?.session.taskId,
     readWorkLog,

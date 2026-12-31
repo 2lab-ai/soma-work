@@ -59,6 +59,7 @@ import {
 } from '../projects/access';
 import { onProjectChat } from '../projects/chat/active';
 import { archiveProject, deleteProject } from '../projects/lifecycle';
+import { nothingLeftOf } from '../projects/outside';
 import { reopenProjectTask } from '../projects/reopen';
 import { putIntoProject } from '../projects/task';
 import {
@@ -201,7 +202,7 @@ export type RunOnProject = (
 /** What a route under a project may be sent; each one checks the fields it reads. */
 export interface OnProject {
   Params: Record<
-    'id' | 'task' | 'item' | 'proposal' | 'person' | 'ask' | 'job' | 'post' | 'suggestion' | 'file',
+    'id' | 'task' | 'item' | 'proposal' | 'person' | 'ask' | 'job' | 'post' | 'suggestion' | 'act' | 'file',
     string
   >;
   Body: Partial<
@@ -221,6 +222,7 @@ export interface OnProject {
       // A cron job's fields (project-crons.ts).
       | 'prompt'
       | 'expression'
+      | 'yes'
       | 'turn'
       | 'channel'
       | 'mode'
@@ -399,14 +401,15 @@ export function registerProjectsRoutes(
   server.post<OnProject>(
     '/api/projects/:id/tasks',
     write,
-    onProject('see', (project, request, reply, { userId }) => {
+    onProject('see', async (project, request, reply, { userId }) => {
       const wireKey = request.body?.sessionKey;
       const key = typeof wireKey === 'string' ? stripSelfInstancePrefix(wireKey) : null;
       const live = key ? liveCardOf(key) : undefined;
       if (!key || !live || live.session.ownerId !== userId) {
         return void reply.status(404).send({ error: NO_TASK_TEXT });
       }
-      const put = putIntoProject(live.session, key, project.id, userId);
+      const atRest = await nothingLeftOf(key);
+      const put = putIntoProject(live.session, key, project.id, userId, { atRest });
       if (!put.ok) return void reply.status(put.status).send({ error: put.message });
       broadcastSingleSessionUpdate(key);
       reply.send({ ok: true });

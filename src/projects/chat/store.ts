@@ -85,6 +85,31 @@ export interface ChatDecision {
 }
 
 /**
+ * Something the project did with tasks for their person, or offers to do (`acts.ts`): under its post, with why, and an
+ * offer with a yes and a no.
+ */
+export interface ChatAct {
+  id: string;
+  act: string;
+  tasks: { taskId: string; title: string }[];
+  /** What the act was given, as the tool takes it. */
+  value?: string;
+  ref?: string;
+  /** The same for a person, where `value` or `ref` says nothing to them. */
+  shown?: string;
+  because: string;
+  /** The person's own words it was done on, when it needed any. */
+  said?: { postId: string; words: string; at: number };
+  at: number;
+  /** `open`: offered · `doing`: written down before it is done · `declined`: a person said no. */
+  state: 'open' | 'doing' | 'done' | 'declined';
+  /** Who pressed. */
+  by?: string;
+  /** Why it did not work, or not for all of them. */
+  error?: string;
+}
+
+/**
  * `held` waits for the project's owner to let it in · `queued` waits for its turn · `running` · `answered` · `failed`
  * can be sent again · `refused` by the owner · `dropped`: the project was archived before its turn.
  */
@@ -115,6 +140,8 @@ export interface ChatPost {
   /** The requests the project answered in this turn. */
   decided?: ChatDecision[];
   results?: ChatResult[];
+  /** What it did with tasks besides instructing them, and what it offers to do. */
+  acts?: ChatAct[];
   /** It stopped before its end: a person stopped it, a limit was reached, or the model failed. */
   cut?: 'stopped' | 'limit' | 'failed';
   /** The tasks whose content went into it. On a person's post: into its answer. Who may not see one does not see it. */
@@ -211,6 +238,8 @@ export interface ChatTurn {
   userId: string;
   /** How often it was started: more than once when the bot died in it. */
   tries: number;
+  /** What it has done so far: a later try does none of it again, and its post has all of it. */
+  acts?: ChatAct[];
 }
 
 export interface ChatUsage {
@@ -261,7 +290,7 @@ function validState(raw: unknown): ChatState {
   return raw as unknown as ChatState;
 }
 
-export const newChatId = (kind: 'u' | 'a' | 't' | 'o' | 's' | 'f'): string =>
+export const newChatId = (kind: 'u' | 'a' | 't' | 'o' | 's' | 'f' | 'x'): string =>
   `${kind}-${randomBytes(8).toString('hex')}`;
 
 const noUsage = (): ChatUsage => ({
@@ -384,7 +413,10 @@ export class ChatStore {
   private roll(next: ChatState): void {
     if (next.posts.length > this.livePosts) {
       const busy = next.posts.findIndex(
-        (post) => isOpen(post) || post.suggestions?.some((suggestion) => suggestion.state === 'starting'),
+        (post) =>
+          isOpen(post) ||
+          post.suggestions?.some((suggestion) => suggestion.state === 'starting') ||
+          post.acts?.some((act) => act.state === 'doing'),
       );
       const half = Math.ceil(this.livePosts / 2);
       const until = busy < 0 ? half : Math.min(half, busy);
@@ -707,6 +739,42 @@ export class ChatStore {
     const { posts, orders } = this.read();
     const since = lastWritten(posts);
     return orders.filter((order) => order.own && order.state !== 'refused' && order.at >= (since?.at ?? 0)).length;
+  }
+
+  // ── Acts ──
+
+  /** The running turn does something: written down before, and again with what came of it. Undefined: nothing did. */
+  noteAct(turnId: string, id: string, act: ChatAct | undefined): void {
+    if (this.read().turn?.id !== turnId) return;
+    this.change((next) => {
+      const turn = next.turn as ChatTurn;
+      const others = (turn.acts ?? []).filter((each) => each.id !== id);
+      turn.acts = act ? [...others, act] : others;
+    });
+  }
+
+  act(id: string): { post: ChatPost; act: ChatAct } | undefined {
+    for (const post of this.read().posts) {
+      const act = post.acts?.find((each) => each.id === id);
+      if (act) return { post, act };
+    }
+    return undefined;
+  }
+
+  /** One person's press on an offer; undefined when it is not in that state any more. */
+  moveAct(
+    id: string,
+    from: ChatAct['state'],
+    to: ChatAct['state'],
+    more: Pick<ChatAct, 'by' | 'error'> = {},
+  ): ChatAct | undefined {
+    if (this.act(id)?.act.state !== from) return undefined;
+    return this.change((next) => {
+      const act = next.posts.flatMap((post) => post.acts ?? []).find((each) => each.id === id) as ChatAct;
+      delete act.error;
+      Object.assign(act, more, { state: to });
+      return act;
+    });
   }
 
   // ── Suggestions ──

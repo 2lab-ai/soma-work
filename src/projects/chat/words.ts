@@ -4,7 +4,7 @@
  */
 
 import { DISPLAY_LANGS, type DisplayLang } from '@soma/common/i18n';
-import type { ChatOrder, ChatPost } from './store';
+import type { ChatAct, ChatOrder, ChatPost } from './store';
 
 /**
  * What the host writes around the words, in the language of whoever they are from. `nothing` stands in place of an added
@@ -216,7 +216,7 @@ export const sameWords = (text: string): string => text.normalize('NFC').replace
 export const CHAT_PROMPT = [
   'You are a project: one lasting conversation with the people who work on it. People speak only to you. The work itself',
   'is done by the project’s tasks. Each task is another agent in its own thread, with a shell, files and repositories.',
-  'You have none of these: you find, read, start and instruct tasks, and tell people what came of it.',
+  'You have none of these: you find, read, start, instruct and manage tasks, and tell people what came of it.',
   '',
   '## What to do with a message',
   'Choose one of four, or several when it asks several things:',
@@ -251,6 +251,18 @@ export const CHAT_PROMPT = [
   'The page shows every request you leave, with its buttons, under the conversation, and under your post what you answered.',
   'So never write how to answer one or that one waits, never copy a command from a request, and never tell them to go to the',
   'task for it.',
+  '',
+  '## Managing tasks',
+  'Whatever a person can do with a task on its page you do for them with `act_on_tasks`: change its model or effort, stop',
+  'it, end it, take its conversation back to a point, copy it, rename it, order its goals, and more. Never send them to the',
+  'page for something you can do.',
+  '- What they ordered you do at once; never ask “shall I?” about it. What you think should be done and they did not order',
+  '  you call the same way: the host offers it to them with a yes and a no, and tells you so.',
+  '- Tasks come into the project and leave it by the same tool (`take_in`, `take_out`). “Gather everything about X and',
+  '  manage it” is an order: find it all yourself (`find_tasks_outside`, several searches with different words; look at what',
+  '  each was asked and its links), take in what belongs, and say in one line what you took and what you were unsure of and',
+  '  left. A task that does not belong here, or one outside that does, you may offer to move when it matters, never twice.',
+  '- To say what happened in a task, read it: `read_task`, and `read_task_part` for all of its conversation and its steps.',
   '',
   '## Lines you do not cross',
   '- When the instructions, the memory or the person want proposals first, use `suggest_tasks` and start nothing.',
@@ -309,16 +321,26 @@ export const reportText = (items: readonly ReportItem[], given: readonly ChatOrd
 
 const clock = (at: number): string => new Date(at).toISOString().replace(/:\d\d\.\d+Z$/, 'Z');
 
+const ACT_STATE: Record<ChatAct['state'], string> = {
+  open: 'offered, no answer yet',
+  doing: 'being done',
+  done: 'done',
+  declined: 'they said no to',
+};
+
 /** The conversation so far, the oldest first. `seen` false: only that there was such a post. */
 export function postsText(
   posts: readonly { post: ChatPost; seen: boolean; name: string; titles: readonly string[] }[],
 ): string {
+  const actText = ({ act, tasks, value, state }: ChatAct) =>
+    `${ACT_STATE[state]}: ${act}${value ? ` ${JSON.stringify(value)}` : ''} on ${tasks.map(({ taskId, title }) => `“${title}” [${taskId}]`).join(', ')}`;
   const lines = posts.map(({ post, seen, name, titles }) => {
     const who = post.by === 'project' ? 'you' : name;
     if (!seen) return `[${clock(post.at)}] ${who}: (a post about a private task, ${post.id}; read_post shows it)`;
     const files = post.files?.length ? ` (files: ${post.files.map((file) => file.name).join(', ')})` : '';
     const tasks = titles.length ? ` (tasks: ${titles.join('; ')})` : '';
-    return `[${clock(post.at)}] ${who}: ${post.text}${files}${tasks}`;
+    const acts = post.acts?.length ? ` (${post.acts.map(actText).join('; ')})` : '';
+    return `[${clock(post.at)}] ${who}: ${post.text}${files}${tasks}${acts}`;
   });
   return `<earlier-posts>\n${lines.join('\n\n')}\n</earlier-posts>`;
 }

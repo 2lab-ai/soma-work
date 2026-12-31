@@ -219,6 +219,7 @@ import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-st
 import type { ProjectOrderSend } from './projects/chat/order-route';
 import { startProjectChats, tellProjectChat } from './projects/chat/wire';
 import { setTaskSessions } from './projects/lifecycle';
+import { setOutsideSessions } from './projects/outside';
 import { setTaskReviver } from './projects/reopen';
 import { recordProjectTask } from './projects/task';
 import { getVersionInfo, notifyRelease } from './release-notifier';
@@ -1057,6 +1058,7 @@ async function start() {
     );
 
     // An archived or deleted project stops its tasks.
+    setOutsideSessions(() => claudeHandler.getSessionRegistry().getAllSessions());
     setTaskSessions({
       keyOf: (taskId) => {
         const registry = claudeHandler.getSessionRegistry();

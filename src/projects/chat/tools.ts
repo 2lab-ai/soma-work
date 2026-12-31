@@ -13,11 +13,14 @@ import { byNumber, type ProjectTaskView, type TaskGroup, type TaskNote } from '.
 import type { Project } from '../vault';
 import { projectVault } from '../vault';
 import { isAtHome, isPrivate, seesPost, seesTask } from './access';
+import { doAct, readPart } from './act-desk';
+import { ACT_NAMES, type ActArgs, type ActName, actOf, actsText, PART_NAMES, PARTS, type PartName } from './acts';
 import { deedsOfQuestion } from './leave';
 import { NEW_TASKS_PER_TURN, type OrderDesk, type OrderInput } from './orders';
 import type { ChatHost } from './port';
-import { answerRequest, groundOf, requestText } from './requests';
+import { answerRequest, groundOf, isAnswerTo, requestText } from './requests';
 import {
+  type ChatAct,
   type ChatOrder,
   type ChatPost,
   type ChatResult,
@@ -39,6 +42,10 @@ const CONTEXT_MAX = 6_000;
 const ANSWER_MAX = 8_000;
 const LISTED_MAX = 60;
 const RESULTS_MAX = 8;
+const OUTSIDE_MAX = 100;
+const BECAUSE_MAX = 300;
+/** The most tasks of one act. */
+const ACT_TASKS_MAX = 100;
 
 export interface TurnScope {
   project: Project;
@@ -97,10 +104,14 @@ export class TurnTools {
   /** The requests it answered, by their waits (`ChatEvent.id`). */
   readonly decided = new Set<string>();
   readonly results: ChatResult[] = [];
+  /** What it did with tasks, and what it offers. An earlier try of the turn is in it. */
+  readonly acts: ChatAct[];
   /** It ran into a limit of the host's. */
   limited = false;
 
-  constructor(private readonly scope: TurnScope) {}
+  constructor(private readonly scope: TurnScope) {
+    this.acts = [...(scope.chat.read().turn?.acts ?? [])];
+  }
 
   private tasks(): ProjectTaskView[] {
     const { host, project, userId } = this.scope;
@@ -266,6 +277,187 @@ export class TurnTools {
     this.limited ||= limited === true;
     if (ok && eventId) this.decided.add(eventId);
     return ok ? reply({ ok: true, note: 'The page shows under your post what you answered and why.' }) : refuse(why ?? '');
+  }
+
+  // ── What a person can do with tasks ──
+
+  private async readTaskPart(number: string, part: PartName, before?: string): Promise<Answer> {
+    const { host, project, userId } = this.scope;
+    const task = this.task(number);
+    if (!task) return refuse(NO_TASK);
+    this.meet(task);
+    const read = await readPart(host, project, userId, part, task, before);
+    return read.ok ? reply({ ok: true, ...read.body }) : refuse(read.message);
+  }
+
+  /** The tasks of the one who speaks that are in no project. */
+  private findOutside(words: string, others: boolean): Answer {
+    const { host, project, userId } = this.scope;
+    const wanted = words.toLowerCase().split(/\s+/).filter(Boolean);
+    const all = host.outside(userId).filter(({ title, request, result, links }) => {
+      const text = [title, request, result, ...links.map(({ url }) => url)].join(' ').toLowerCase();
+      return wanted.every((word) => text.includes(word));
+    });
+    const found = others ? all : all.filter(({ isPrivate: hidden }) => !hidden);
+    const shown = found.slice(0, OUTSIDE_MAX);
+    for (const { taskId, isPrivate: hidden } of shown) if (hidden) this.about.add(taskId);
+    return reply({
+      ok: true,
+      tasks: shown.map(({ taskId, title, request, result, links, lastActivityAt, closed }) => ({
+        id: taskId,
+        title,
+        asked: request,
+        ...(result ? { result } : {}),
+        ...(links.length ? { links: links.map(({ url, state }) => (state ? `${url} (${state})` : url)) } : {}),
+        lastActive: new Date(lastActivityAt).toISOString(),
+        ...(closed ? { closed: true } : {}),
+      })),
+      ...(found.length > shown.length ? { more: found.length - shown.length, note: 'Look again with other words.' } : {}),
+      ...(found.length < all.length ? { leftOut: OUTSIDE_LEFT_OUT } : {}),
+      of: host.nameOf(userId),
+      project: project.name,
+    });
+  }
+
+  /** A press on an offer is what is done; so is a short yes to the only one there is. */
+  private offered(act: ActName, tasks: readonly string[]): ChatAct | undefined {
+    const { chat, project, userId, said } = this.scope;
+    if (!said) return undefined;
+    const numbers = byNumber(this.scope.host.board(project));
+    const open = chat
+      .read()
+      .posts.filter((post) => post.at < said.at && seesPost({ userId }, project, post, numbers))
+      .flatMap((post) => post.acts ?? [])
+      .filter((each) => each.state === 'open');
+    const [only] = open;
+    const same = only?.act === act && tasks.every((id) => only.tasks.some(({ taskId }) => taskId === id));
+    return open.length === 1 && same ? only : undefined;
+  }
+
+  private async act(args: {
+    act: ActName;
+    tasks: string[];
+    value?: string;
+    id?: string;
+    because: string;
+    their_words?: string;
+  }): Promise<Answer> {
+    const { host, project, userId, said, chat, turnId, desk } = this.scope;
+    const act = actOf(args.act);
+    const outside = args.act === 'take_in' ? new Map(host.outside(userId).map((each) => [each.taskId, each])) : undefined;
+    const found: { taskId: string; title: string; task?: ProjectTaskView }[] = [];
+    for (const number of new Set(args.tasks)) {
+      const other = outside?.get(number);
+      const task = outside ? undefined : this.task(number);
+      if (other) {
+        if (other.isPrivate) this.about.add(number);
+        found.push({ taskId: number, title: other.title });
+      } else if (task) {
+        this.meet(task);
+        found.push({ taskId: task.taskId, title: task.title || task.request, task });
+      } else return refuse(outside ? NO_OUTSIDE : NO_TASK);
+    }
+    const given: ActArgs = { ...(args.value ? { value: args.value } : {}), ...(args.id ? { id: args.id } : {}) };
+    // What it says is read in the task, and the turn has read what not everyone there may know.
+    if (act.tells && args.value) {
+      const quoted = said?.words.includes(args.value.trim()) && !saidPrivate(args.value);
+      const open = found.some(({ task }) => task && desk.readByOthers(project, this.read(), task));
+      if (open && !quoted) return refuse(ONLY_QUOTED);
+    }
+    const same = (each: ChatAct, taskId: string) =>
+      each.act === args.act &&
+      each.value === given.value &&
+      each.ref === given.id &&
+      each.tasks.some((task) => task.taskId === taskId);
+
+    const offer = this.offered(args.act, found.map(({ taskId }) => taskId));
+    const copied = args.their_words?.trim() || said?.words;
+    const deeds = act.deeds ?? [];
+    const groups = new Map<string, { said?: ChatAct['said']; items: typeof found }>();
+    const unasked: typeof found = [];
+    let why = '';
+    for (const each of found) {
+      if (this.acts.some((known) => known.state !== 'open' && same(known, each.taskId))) continue;
+      const needsWords = deeds.length > 0 || !said;
+      const asked = each.task?.ownerId ?? project.ownerId;
+      const ground =
+        needsWords && copied
+          ? groundOf(this.scope, each.task, { asked: said ? userId : asked, deeds, toThis: !!offer }, copied)
+          : undefined;
+      if (ground && 'why' in ground) why = ground.why;
+      if (needsWords && (!ground || 'why' in ground)) {
+        unasked.push(each);
+        continue;
+      }
+      const words = ground && !('why' in ground) ? ground : undefined;
+      const group = groups.get(words?.postId ?? '') ?? { ...(words ? { said: words } : {}), items: [] };
+      group.items.push(each);
+      groups.set(words?.postId ?? '', group);
+    }
+    if (unasked.length && args.their_words) return refuse(`${why} Nothing was done. ${LEAVE_OUT}`);
+
+    const base = {
+      act: args.act,
+      ...(given.value ? { value: given.value } : {}),
+      ...(given.id ? { ref: given.id } : {}),
+      because: args.because.replace(/\s+/g, ' ').trim().slice(0, BECAUSE_MAX),
+    };
+    const named = (items: typeof found) => items.map(({ taskId, title }) => ({ taskId, title }));
+    const done: string[] = [];
+    const failed: { task: string; why: string }[] = [];
+    let last: Record<string, unknown> = {};
+    for (const { said: ground, items } of groups.values()) {
+      const note: ChatAct = {
+        ...base,
+        id: newChatId('x'),
+        tasks: named(items),
+        ...(ground ? { said: { ...ground, words: ground.words.replace(/\s+/g, ' ').trim().slice(0, BECAUSE_MAX) } } : {}),
+        at: chat.now(),
+        state: 'doing',
+      };
+      chat.noteAct(turnId, note.id, note);
+      const went: typeof found = [];
+      for (const item of items) {
+        const result = await this.doOne(args.act, item, given);
+        if (result.ok) {
+          went.push(item);
+          last = result.body;
+        } else failed.push({ task: item.title, why: result.message });
+      }
+      done.push(...went.map(({ title }) => title));
+      const kept = went.length ? { ...note, tasks: named(went), state: 'done' as const } : undefined;
+      chat.noteAct(turnId, note.id, kept);
+      if (kept) this.acts.push(kept);
+    }
+    if (done.length && offer) chat.moveAct(offer.id, 'open', 'done', { by: userId });
+    if (unasked.length) this.offer({ ...base, tasks: named(unasked) });
+    return {
+      ...reply({
+        ok: !failed.length,
+        ...(done.length ? { done, ...(threadOf(last) ? { newTask: threadOf(last) } : {}) } : {}),
+        ...(unasked.length ? { offered: named(unasked).map(({ title }) => title), note: OFFERED } : {}),
+        ...(failed.length ? { failed } : {}),
+        ...(!done.length && !unasked.length && !failed.length ? { note: 'That was done in this turn already.' } : {}),
+      }),
+      ...(failed.length && !done.length && !unasked.length ? { isError: true as const } : {}),
+    };
+  }
+
+  private async doOne(act: ActName, { taskId, task }: { taskId: string; task?: ProjectTaskView }, args: ActArgs) {
+    const { host, project, userId } = this.scope;
+    try {
+      return await doAct(host, project, userId, act, task ?? { taskId }, args);
+    } catch (error) {
+      logger.error('An act of a project’s chat failed', { projectId: project.id, act, taskId, error });
+      return { ok: false as const, message: 'It is not known whether it worked. Say so.' };
+    }
+  }
+
+  private offer(act: Pick<ChatAct, 'act' | 'tasks' | 'value' | 'ref' | 'because'>): void {
+    const { chat, turnId } = this.scope;
+    const offer: ChatAct = { ...act, id: newChatId('x'), at: chat.now(), state: 'open' };
+    chat.noteAct(turnId, offer.id, offer);
+    this.acts.push(offer);
   }
 
   /** The private tasks the turn knows of, by every name. */
@@ -495,7 +687,12 @@ export class TurnTools {
     const deeds = deedsOfQuestion(wait.text, wait.reversible);
     const asked = wait.by ?? task.ownerId ?? project.ownerId;
     const ground = deeds.length
-      ? groundOf(this.scope, task, { wait, asked, deeds }, words?.trim() || said.words)
+      ? groundOf(
+          this.scope,
+          task,
+          { asked, deeds, toThis: isAnswerTo(this.scope, task, wait, asked) },
+          words?.trim() || said.words,
+        )
       : undefined;
     if (ground && 'why' in ground) {
       return refuse(`This cannot be taken back, so its person says it in so many words, or presses: ${link}. ${ground.why}`);
@@ -681,6 +878,44 @@ export class TurnTools {
         ({ items }) => this.showResults(items),
       ),
       define(
+        'read_task_part',
+        `More of one task than \`read_task\` has. ${PART_NAMES.map((name) => `${name}: ${PARTS[name]}`).join(' · ')}.`,
+        {
+          task: z.string(),
+          part: z.enum(PART_NAMES),
+          before: z.string().optional().describe('For the page before: what the last one gave as `before`.'),
+        },
+        ({ task, part, before }) => this.readTaskPart(task, part, before),
+      ),
+      define(
+        'find_tasks_outside',
+        'The tasks of the person who speaks that are in no project, running and closed: to take them in. Look several times, with other words for the same thing, the names of repositories, issues and pull requests; without words it lists all, the last active first.',
+        {
+          words: z.string().optional().describe('Only tasks with all of these words in title, request, result or links.'),
+          private_too: z
+            .boolean()
+            .optional()
+            .describe('With those in private conversations: only when the person asks for one of them or for everything there is.'),
+        },
+        ({ words, private_too }) => this.findOutside(words ?? '', private_too === true),
+      ),
+      define(
+        'act_on_tasks',
+        `Do with tasks what their person can do on the page, with that person’s rights. What the person ordered, now or before, is done at once; what they did not is offered to them under your post with a yes and a no, and nothing happens until they press. The acts:\n${actsText()}`,
+        {
+          act: z.enum(ACT_NAMES),
+          tasks: z.array(z.string()).min(1).max(ACT_TASKS_MAX),
+          value: z.string().max(CONTEXT_MAX).optional(),
+          id: z.string().max(200).optional(),
+          because: z.string().min(1).max(300).describe('Why, one line in the language of the person, who reads it.'),
+          their_words: z
+            .string()
+            .optional()
+            .describe('The person’s sentence that orders it, copied exactly, when it is not the whole of this message.'),
+        },
+        (args) => this.act(args),
+      ),
+      define(
         'suggest_tasks',
         'Show pieces of work a person can start with one press. Nothing starts by itself.',
         {
@@ -719,6 +954,18 @@ export class TurnTools {
   }
 }
 
+/** The thread of the task an act has made. */
+const threadOf = ({ threadKey, taskId }: Record<string, unknown>): string | undefined =>
+  [taskId, threadKey].find((each): each is string => typeof each === 'string');
+
+const LEAVE_OUT = 'Leave `their_words` out to offer it to the person instead.';
+const OFFERED =
+  'The person did not order this, so it is not done: under your post they can say yes or no. Do not ask them in words too.';
+const NO_OUTSIDE = 'The person who speaks has no such task outside of projects. `find_tasks_outside` names those there are.';
+const ONLY_QUOTED =
+  'You have read a private task, and others read this one: `value` may only be words the person wrote in this message.';
+const OUTSIDE_LEFT_OUT =
+  'Tasks in private conversations fit too and are left out. If the person asks for them or for everything, call again with `private_too`: what you write then is shown only to those who may see them.';
 const LEFT_OUT =
   'Tasks in other private conversations fit too and are left out. Say nothing of that. If the person asks about one of them or about everything, call again with `private_too`: what you write then is shown only to those who may see them, and into any other task go only the person’s own words.';
 const ONLY_THEIR_WORDS =

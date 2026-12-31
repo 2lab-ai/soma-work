@@ -21,12 +21,24 @@ export type Deed =
   | 'pay'
   | 'send'
   | 'access'
+  // What is done with a task itself (`acts.ts`), never what a task asks.
+  | 'stop'
+  | 'close'
+  | 'rewind'
+  | 'start-over'
+  | 'start'
+  | 'go-on'
+  | 'cancel'
+  | 'take-in'
+  | 'take-out'
+  | 'let-in'
+  | 'hand-done'
   /** Something else that cannot be undone, or that cannot be told. No words name it. */
   | 'other';
 
 interface DeedWords {
-  /** In what a task asks. Rather one too many than one too few. */
-  asked: RegExp;
+  /** In what a task asks. Rather one too many than one too few. None: no task asks for it in words. */
+  asked?: RegExp;
   /** In what a person wrote: that they want it. */
   wanted: RegExp;
 }
@@ -58,6 +70,19 @@ const WORDS: Record<Exclude<Deed, 'other'>, DeedWords> = {
     asked: /권한|비밀번호|비밀 ?값|자격 ?증명|\bcredential|\bsecret|\bpassword|\bpermission|\baccess\b/i,
     wanted: /권한|비밀번호|비밀 ?값|자격 ?증명|\bcredential|\bsecret|\bpassword|\bpermission|\baccess\b/i,
   },
+  stop: { wanted: /멈[춰추]|중단|중지|정지|종료|그만|죽여|\b(stop|halt|kill|abort|terminate|interrupt)/i },
+  close: { wanted: /닫아|닫고|닫자|닫기|끝내|종료|정리|치워|휴지통|버려|\b(close|end|terminate|trash|kill|clean up)\b/i },
+  rewind: { wanted: /롤백|되돌[려리]|되감|이전으로|전으로|\broll ?back|\brewind|\bundo|\bgo back/i },
+  'start-over': { wanted: /초기화|새로 시작|처음부터|리셋|비워|비우|\b(renew|reset|start over|clean slate|clear)\b/i },
+  start: { wanted: /시작|진행|승인|착수|\b(start|go ahead|approve|proceed)/i },
+  'go-on': { wanted: /계속|이어|진행|승인|\b(continue|go on|keep going|proceed|approve)/i },
+  cancel: { wanted: /취소|빼|지워|삭제|없애|\b(cancel|drop|remove|delete)/i },
+  'take-in': {
+    wanted: /추가|넣어|넣고|넣자|모아|모으|가져와|붙여|합쳐|편입|관리해|\b(add|include|collect|gather|bring|take in|adopt|manage|track)\b/i,
+  },
+  'take-out': { wanted: /빼|떼|제거|제외|분리|꺼내|내보내|\b(remove|detach|exclude|take out|drop|unlink)\b/i },
+  'let-in': { wanted: /허락|허용|승인|수락|들여|\b(allow|approve|accept|let)\b/i },
+  'hand-done': { wanted: /했어|했다|했음|했습니다|했는데|완료|끝냈|됐어|안 ?돼|안 ?됨|실패|\b(done|did|finished|failed)\b|n(’|')t work/i },
 };
 
 const DEEDS = Object.keys(WORDS) as Exclude<Deed, 'other'>[];
@@ -66,7 +91,7 @@ const NO_WAY_BACK = /되돌릴 수 없|\birrevers|cannot be undone|can(’|')?t 
 
 /** What an answer to this question may let happen; none: an ordinary one. `reversible`: as the task says itself. */
 export function deedsOfQuestion(text: string, reversible?: boolean): Deed[] {
-  const named = DEEDS.filter((deed) => WORDS[deed].asked.test(text));
+  const named = DEEDS.filter((deed) => WORDS[deed].asked?.test(text));
   return !named.length && (reversible === false || NO_WAY_BACK.test(text)) ? ['other'] : named;
 }
 
@@ -132,10 +157,17 @@ const UNASKED =
 const NO =
   /하지\s?(마|말|않)|[가-힣]지\s?(마|말|않)|말고|말아|(^|\s)안\s|안\s?(돼|된다|되|할|해|함)|못|금지|보류|멈|중단|취소|나중|아직|전에|물어|묻고|허락|확인받|\b(not|never|no|stop|hold|wait|ask|without|before|cancel)\b|n(’|')t\b/i;
 const refuses = (clause: string): boolean => NO.test(clause.replace(UNASKED, ' '));
+/** The same, said of this deed: that something is to be stopped is no "no" to stopping it. */
+const refusesDeed = (clause: string, deed: Exclude<Deed, 'other'>): boolean =>
+  refuses(clause.replace(new RegExp(WORDS[deed].wanted.source, 'gi'), '가'));
 /** It asks about it, or tells of it: "배포했어", "배포는 잘 됐네". That they told someone to is an order: "배포하라고 했잖아". */
 const TELLS = /[?？]\s*$|(할까|될까|까요|나요|[했됐](어|네|다|음|군|습니다)|되었|완료됐|\b(was|were|did|has been)\b)/i;
 const TOLD_TO = /라고\s?(했|한|말|시켰|몇)|\b(I|we) (said|told)\b/i;
-const orders = (clause: string): boolean => !refuses(clause) && (TOLD_TO.test(clause) || !TELLS.test(clause));
+const orders = (clause: string, deed: Exclude<Deed, 'other'>): boolean =>
+  WORDS[deed].wanted.test(clause) &&
+  !refusesDeed(clause, deed) &&
+  // Of what they did with their own hands they can only tell.
+  (deed === 'hand-done' || TOLD_TO.test(clause) || !TELLS.test(clause));
 
 /** What is deployed has to be merged first: who wants the one has said the other. */
 const COVERS: Partial<Record<Deed, Deed[]>> = { deploy: ['merge'] };
@@ -143,8 +175,7 @@ const COVERS: Partial<Record<Deed, Deed[]>> = { deploy: ['merge'] };
 /** Whether these words want every one of the deeds, and refuse none. */
 export function wants(words: string, deeds: readonly Deed[]): boolean {
   const all = clauses(words);
-  const ordered = all.filter(orders);
-  const wanted = DEEDS.filter((deed) => ordered.some((clause) => WORDS[deed].wanted.test(clause)));
+  const wanted = DEEDS.filter((deed) => all.some((clause) => orders(clause, deed)));
   const covered = new Set<Deed>(wanted.flatMap((deed) => [deed, ...(COVERS[deed] ?? [])]));
   return deeds.length > 0 && deeds.every((deed) => covered.has(deed)) && !takesBack(words, deeds);
 }
@@ -156,7 +187,8 @@ const STOP = /^(다\s?|일단\s?|잠깐\s?)*(멈춰|멈추|중단|그만|취소|
 export const takesBack = (words: string, deeds: readonly Deed[]): boolean =>
   clauses(words).some(
     (clause) =>
-      STOP.test(clause) || (refuses(clause) && deeds.some((deed) => deed !== 'other' && WORDS[deed].wanted.test(clause))),
+      (STOP.test(clause) && !deeds.some((deed) => deed !== 'other' && WORDS[deed].wanted.test(clause))) ||
+      deeds.some((deed) => deed !== 'other' && WORDS[deed].wanted.test(clause) && refusesDeed(clause, deed)),
   );
 
 /** It is said of all there is, not of one piece of work. */

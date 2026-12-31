@@ -19,6 +19,7 @@ import type { ConversationSession } from '../../types';
 import { type ProjectBoard, waitingInLine } from '../board';
 import { type Project, type ProjectTask, projectVault } from '../vault';
 import type { ProjectOrderSend } from './order-route';
+import { type ActCard, taskNowOf } from './task-now';
 import { type ChatFileData, type ChatHost, fitsWait, type OrderSent, type TaskWait } from './port';
 import { reminderMessage } from './reminder';
 import type { ChatOrder, ChatResult } from './store';
@@ -33,7 +34,7 @@ const SAID_SHOWN = 6;
 const MADE_SHOWN = 30;
 const SAID_MAX = 2_000;
 
-type Card = Pick<KanbanSession, 'pendingPermissions' | 'pendingGoalDecision'>;
+type Card = Pick<KanbanSession, 'pendingPermissions' | 'pendingGoalDecision'> & ActCard;
 type LiveSession = Pick<
   ConversationSession,
   'conversationId' | 'taskId' | 'activityState' | 'actionPanel' | 'taskPlan' | 'threadTs' | 'currentInitiatorId'
@@ -42,7 +43,12 @@ type LiveSession = Pick<
 export interface ChatHostDeps {
   board(project: Project): ProjectBoard;
   /** A task's live session, by its number, and its card. */
-  live(taskId: string): { key: string; session: LiveSession; card: Card } | undefined;
+  live(taskId: string): { key: string; session: LiveSession; card: Card; turn?: number } | undefined;
+  /** One of the bot's own routes, asked for this person (`requestAs`). */
+  request(userId: string, method: 'GET' | 'POST', url: string, body?: object): Promise<{ status: number; body: Record<string, unknown> }>;
+  outside: ChatHost['outside'];
+  takeIn: ChatHost['takeIn'];
+  takeOut: ChatHost['takeOut'];
   /** `cardGoesOn`, by the session's key. */
   goesOn(sessionKey: string): boolean;
   /** The call a pending permission of this session is about, when it is there and asked of this person. */
@@ -209,6 +215,20 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       if (!live) return { ok: false, gone: true, message: 'The task is closed.' };
       return deps.permit(live.key, approvalId, userId, decision, said);
     },
+    now: (task) => taskNowOf(task, deps.live(task.taskId)),
+    ask: async (userId, project, task, { method, path, body }) => {
+      const key = deps.live(task.taskId)?.key ?? '';
+      const url = path.startsWith('/api')
+        ? path.replace(':project', encodeURIComponent(project.id))
+        : `/api/dashboard/session/${encodeURIComponent(key)}${path}`;
+      const answer = await deps.request(userId, method, url, body);
+      if (answer.status < 400) return { ok: true, body: answer.body };
+      const { error } = answer.body;
+      return { ok: false, message: typeof error === 'string' && error ? error : `(${answer.status})` };
+    },
+    outside: deps.outside,
+    takeIn: deps.takeIn,
+    takeOut: deps.takeOut,
     madeBy: (taskId) => {
       const conversationId = conversationOf(taskId);
       if (!conversationId) return [];

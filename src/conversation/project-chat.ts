@@ -7,6 +7,7 @@
  *   POST   /api/projects/:id/chat/stop                { turn }   stop that reply, while it is being written
  *   POST   /api/projects/:id/chat/posts/:post/again   answer one's own post whose answer failed
  *   POST   /api/projects/:id/chat/suggestions/:suggestion   start what the project suggests
+ *   POST   /api/projects/:id/chat/acts/:act          { yes }   answer what the project offers to do
  *   GET    /api/projects/:id/chat/files/:file         a file someone attached
  *
  * Over the page's socket (projects-routes.ts) it comes as `{ type: 'chat', chat }`, and the reply that is being written
@@ -19,6 +20,7 @@ import { newTaskRefusal } from '../projects/access';
 import { byNumber, type ProjectTaskView } from '../projects/board';
 import { seesPost, seesTask } from '../projects/chat/access';
 import { getProjectChats } from '../projects/chat/active';
+import { actName } from '../projects/chat/acts';
 import { INSTRUCTIONS } from '../projects/chat/requests';
 import type { ProjectChats } from '../projects/chat/service';
 import type { ChatPost, ChatState, ChatTaskRef } from '../projects/chat/store';
@@ -62,6 +64,7 @@ function postJson(see: Seeing, state: Readonly<ChatState>, post: ChatPost, old: 
   const { userId, error, files, cut, answers } = post;
   const decided = decidedSeen(see, state, post.decided);
   const results = resultsSeen(see, post.results);
+  const acts = actsSeen(see, state, post.acts, old);
   const tasks = post.tasks?.filter((ref) => refSeen(see, ref));
   const suggestions = post.suggestions?.filter(({ taskId }) => !taskId || refSeen(see, { taskId }));
   return {
@@ -81,6 +84,7 @@ function postJson(see: Seeing, state: Readonly<ChatState>, post: ChatPost, old: 
     ...(tasks?.length ? { tasks } : {}),
     ...(decided?.length ? { decided } : {}),
     ...(results?.length ? { results } : {}),
+    ...(acts?.length ? { acts } : {}),
     ...(suggestions?.length
       ? {
           suggestions: suggestions.map((each) => {
@@ -102,12 +106,32 @@ function postJson(see: Seeing, state: Readonly<ChatState>, post: ChatPost, old: 
 function decidedSeen(see: Seeing, { posts }: Readonly<ChatState>, decided: ChatPost['decided']) {
   return decided
     ?.filter(({ taskId }) => refSeen(see, { taskId }))
-    .map(({ said, ...each }) => {
-      const post = said && posts.find(({ id }) => id === said.postId);
-      const open = said?.postId === INSTRUCTIONS ? see.inside : !!post && seesPost(see.viewer, see.project, post, see.tasks);
-      return { ...each, ...(said ? { said: { at: said.at, ...(open ? { words: said.words } : {}) } } : {}) };
-    });
+    .map(({ said, ...each }) => ({ ...each, ...wordsSeen(see, posts, said) }));
 }
+
+function wordsSeen(see: Seeing, posts: readonly ChatPost[], said: { postId: string; words: string; at: number } | undefined) {
+  if (!said) return {};
+  const post = posts.find(({ id }) => id === said.postId);
+  const open = said.postId === INSTRUCTIONS ? see.inside : !!post && seesPost(see.viewer, see.project, post, see.tasks);
+  return { said: { at: said.at, ...(open ? { words: said.words } : {}) } };
+}
+
+/** What it did with tasks and offers to do. One that is out of the project now is no link; its name stays. */
+const actsSeen = (see: Seeing, { posts }: Readonly<ChatState>, acts: ChatPost['acts'], old: boolean) =>
+  acts?.map(({ id, act, tasks, value, because, said, state, by, error }) => ({
+    id,
+    act,
+    name: actName(act),
+    tasks: tasks.map(({ taskId, title }) => (refSeen(see, { taskId }) ? { taskId, title } : { title })),
+    ...(value ? { value } : {}),
+    because,
+    ...wordsSeen(see, posts, said),
+    state,
+    ...(by ? { by: ownerNameOf(by) } : {}),
+    ...(error ? { error } : {}),
+    // An offer is there for whoever may instruct the project, once.
+    ...(state === 'open' && !old && projectVault().mayInstruct(see.project, see.viewer.userId) ? { may: true as const } : {}),
+  }));
 
 /** What tasks made, with how a pull request stands now. */
 const resultsSeen = (see: Seeing, results: ChatPost['results']) =>
@@ -296,6 +320,18 @@ export function registerProjectChatRoutes(
       const given = await chats.start(project, request.params.suggestion, viewer.userId);
       if (given.state === 'refused') return void reply.status(409).send({ error: given.message });
       reply.send({ ok: true });
+    }),
+  );
+
+  server.post<OnProject>(
+    '/api/projects/:id/chat/acts/:act',
+    write,
+    onChat(async (chats, project, request, reply, viewer) => {
+      const { yes } = request.body ?? {};
+      if (typeof yes !== 'boolean') return void reply.status(400).send({ error: '잘못된 요청입니다' });
+      const done = await chats.answerAct(project, request.params.act, viewer.userId, yes);
+      if (!done.ok) return void reply.status(409).send({ error: done.message });
+      reply.send({ ok: true, ...(done.act.error ? { error: done.act.error } : {}) });
     }),
   );
 

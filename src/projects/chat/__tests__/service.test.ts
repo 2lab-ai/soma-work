@@ -14,7 +14,10 @@ import { UserTaskQueue } from '../../../user-task-queue/user-task-queue';
 import type { ProjectTaskView } from '../../board';
 import { type Project, ProjectVault, setProjectVault } from '../../vault';
 import { NEW_TASKS_PER_TURN, ORDER_LOST_MS } from '../orders';
-import type { ChatHost, OrderSent, TaskWait } from '../port';
+import type { OutsideTask } from '../../outside';
+import type { Ask } from '../acts';
+import type { Asked, ChatHost, OrderSent, TaskWait } from '../port';
+import { taskNowOf } from '../task-now';
 import { OWN_DECISIONS_MAX } from '../requests';
 import { LOOK_AGAIN_MS, NEWS_QUIET_MS, ProjectChats, REMIND_AFTER_MS, WAIT_QUIET_MS } from '../service';
 import type { ChatOrder, ChatPost, ChatResult } from '../store';
@@ -61,6 +64,12 @@ let calls: Map<string, NonNullable<Awaited<ReturnType<ChatHost['callOf']>>>>;
 let permitted: { taskId: string; userId: string; decision: string; said?: string }[];
 let permit: () => Awaited<ReturnType<ChatHost['permit']>>;
 let results: Map<string, ChatResult[]>;
+/** The cards of live tasks, what their routes were asked, and what they say. */
+type Live = Omit<NonNullable<Parameters<typeof taskNowOf>[1]>, 'key'>;
+let cards: Map<string, Live>;
+let requested: { userId: string; taskId: string; method: string; path: string; body?: object }[];
+let route: (ask: Ask) => Asked;
+let outside: OutsideTask[];
 let goingOn: Set<string>;
 let answers: Map<string, string>;
 let said: Map<string, { at: number; by: string; text: string }[]>;
@@ -128,6 +137,21 @@ function bot(): ProjectChats {
       const done = permit();
       if (done.ok) waits.delete(taskId);
       return done;
+    },
+    now: (task) => taskNowOf(task, cards.has(task.taskId) ? { key: `k:${task.taskId}`, ...(cards.get(task.taskId) as Live) } : undefined),
+    ask: async (userId, _project, task, ask) => {
+      requested.push({ userId, taskId: task.taskId, ...ask });
+      return route(ask);
+    },
+    outside: (userId) => (userId === OWNER ? outside : []),
+    takeIn: async (_project, taskId, by) => {
+      requested.push({ userId: by, taskId, method: 'POST', path: 'in' });
+      return route({ method: 'POST', path: 'in' });
+    },
+    takeOut: (_project, taskId, by) => {
+      requested.push({ userId: by, taskId, method: 'POST', path: 'out' });
+      slack.delete(taskId);
+      return { ok: true, body: {} };
     },
     madeBy: (taskId) => results.get(taskId) ?? [],
     lastAnswer: async (taskId) => {
@@ -258,6 +282,10 @@ beforeEach(async () => {
   permit = () => ({ ok: true });
   results = new Map();
   goingOn = new Set();
+  cards = new Map();
+  requested = [];
+  route = () => ({ ok: true, body: {} });
+  outside = [];
   answers = new Map();
   said = new Map();
   turns = [];
@@ -988,14 +1016,17 @@ describe('what the chat may not do (O13, O14, O16)', () => {
   it('has only the chat’s own tools', async () => {
     await say('hello');
     expect(turns[0].tools.map((each) => each.name).sort()).toEqual([
+      'act_on_tasks',
       'answer_request',
       'find_posts',
+      'find_tasks_outside',
       'instruct_task',
       'list_tasks',
       'pass_answer',
       'project_memory',
       'read_post',
       'read_task',
+      'read_task_part',
       'show_results',
       'start_task',
       'suggest_tasks',
@@ -2685,5 +2716,227 @@ describe('what tasks made (O10a)', () => {
     expect(last().results).toEqual([
       { taskId: 'a', kind: 'html', title: 'The report', artifact: { id: 'f1', conversationId: 'c' } },
     ]);
+  });
+});
+
+describe('what a person can do with a task, the project does for them (O24, O25)', () => {
+  let did: any;
+  const live = (taskId: string, card: Partial<Live['card']> = {}, turn?: number) => {
+    put(taskId);
+    cards.set(taskId, { card: { model: 'opus', ...card }, ...(turn === undefined ? {} : { turn }) });
+  };
+  const orders = async (words: string, ...acts: object[]) => {
+    did = [];
+    script = async ({ call }) => {
+      for (const act of acts) did.push(await call('act_on_tasks', { tasks: ['a'], because: 'As you said.', ...act }));
+      return 'Done.';
+    };
+    await say(words);
+  };
+  const acts = () => last().acts ?? [];
+  const paths = () => requested.map(({ path }) => path);
+
+  it('what the person ordered is done at once, as them, and the post says so', async () => {
+    live('a', { goal: { current: { goalId: 'g1', status: 'active', objective: 'x' }, queue: [], paused: [] } as never }, 7);
+    await orders('그 작업 강제 종료해', { act: 'close' });
+    expect(requested).toEqual([{ userId: OWNER, taskId: 'a', method: 'POST', path: '/close', body: {} }]);
+    expect(acts()).toMatchObject([
+      { act: 'close', state: 'done', tasks: [{ taskId: 'a', title: 'Task a' }], said: { words: '그 작업 강제 종료해' } },
+    ]);
+    await orders('지금 하는 거 멈춰', { act: 'stop' });
+    expect(requested[1].body).toEqual({ task: 'a', turn: 7, pauseGoalId: 'g1' });
+  });
+
+  it('what they did not order is offered, and done by whoever says yes, once', async () => {
+    live('a');
+    await orders('요즘 어때?', { act: 'close' });
+    expect(requested).toEqual([]);
+    expect(did[0]).toMatchObject({ ok: true, offered: ['Task a'] });
+    const [offer] = acts();
+    expect(offer).toMatchObject({ state: 'open', act: 'close', because: 'As you said.' });
+    expect((await chats.answerAct(project, offer.id, GUEST, true)).ok).toBe(false);
+    const [first, second] = await Promise.all([
+      chats.answerAct(project, offer.id, OWNER, true),
+      chats.answerAct(project, offer.id, OWNER, true),
+    ]);
+    expect([first.ok, second.ok]).toEqual([true, false]);
+    expect(paths()).toEqual(['/close']);
+    expect(acts()).toMatchObject([{ state: 'done', by: OWNER }]);
+  });
+
+  it('a no is the end of it, and a yes that fails can be pressed again', async () => {
+    live('a');
+    await orders('요즘 어때?', { act: 'close' });
+    route = () => ({ ok: false, message: 'busy' });
+    expect(await chats.answerAct(project, acts()[0].id, OWNER, true)).toEqual({ ok: false, message: 'busy' });
+    expect(acts()).toMatchObject([{ state: 'open', error: 'busy' }]);
+    expect((await chats.answerAct(project, acts()[0].id, OWNER, false)).ok).toBe(true);
+    expect(acts()).toMatchObject([{ state: 'declined' }]);
+    expect((await chats.answerAct(project, acts()[0].id, OWNER, true)).ok).toBe(false);
+  });
+
+  it('a short yes in words is a yes to the one offer there is', async () => {
+    live('a');
+    await orders('요즘 어때?', { act: 'close' });
+    const offer = acts()[0].id;
+    await settle(1);
+    await orders('응 해줘', { act: 'close' });
+    expect(paths()).toEqual(['/close']);
+    expect(chats.chat(project.id).act(offer)?.act.state).toBe('done');
+  });
+
+  it('what loses nothing is done when the person speaks, without the words for it', async () => {
+    live('a');
+    await orders('더 똑똑하게 해봐', { act: 'model', value: 'opus' }, { act: 'effort', value: 'max' }, { act: 'title', value: '새 이름' });
+    expect(requested.map(({ path, body }) => [path, body])).toEqual([
+      ['/model', { model: 'opus' }],
+      ['/effort', { effort: 'max' }],
+      ['/title', { title: '새 이름' }],
+    ]);
+  });
+
+  it('when nobody speaks, everything is offered but what they ordered before', async () => {
+    live('a');
+    await say('go');
+    script = async ({ call }) => {
+      await call('act_on_tasks', { act: 'model', value: 'opus', tasks: ['a'], because: 'x' });
+      did = await call('act_on_tasks', { act: 'close', tasks: ['a'], because: 'x', their_words: '끝난 작업은 전부 닫아.' });
+      return 'News.';
+    };
+    await ended('a');
+    await settle(NEWS_QUIET_MS);
+    expect(requested).toEqual([]);
+    expect(did.ok).toBe(false);
+    expect(acts()).toMatchObject([{ act: 'model', state: 'open' }]);
+
+    await orders('앞으로 끝난 작업은 전부 닫아.');
+    await settle(1);
+    script = async ({ call }) => {
+      did = await call('act_on_tasks', { act: 'close', tasks: ['a'], because: 'x', their_words: '앞으로 끝난 작업은 전부 닫아.' });
+      return 'News.';
+    };
+    await ended('a');
+    await settle(NEWS_QUIET_MS);
+    expect(paths()).toEqual(['/close']);
+  });
+
+  it('a rollback and a fork go to the point that was named', async () => {
+    live('a');
+    route = ({ path }) => ({
+      ok: true,
+      body: path === '/rollback-points' ? { inputs: [{ anchor: 'n2', label: 'second', at: 2 }, { anchor: 'n1', label: 'first', at: 1 }] } : {},
+    });
+    let points: any;
+    script = async ({ call }) => {
+      points = await call('read_task_part', { task: 'a', part: 'rollback' });
+      await call('act_on_tasks', { act: 'rollback', id: '1', tasks: ['a'], because: 'x' });
+      await call('act_on_tasks', { act: 'fork', id: '2', value: '다르게 해봐', tasks: ['a'], because: 'x' });
+      return 'ok';
+    };
+    await say('첫 지시 전으로 롤백해');
+    expect(points.points).toMatchObject([{ id: '1', before: 'first' }, { id: '2', before: 'second' }]);
+    const sent = requested.filter(({ method }) => method === 'POST');
+    expect(sent).toMatchObject([
+      { path: '/rollback', body: { anchor: 'n1', label: 'first', source: 'input', at: 1 } },
+      { path: '/fork', body: { message: '다르게 해봐', anchor: 'n2' } },
+    ]);
+  });
+
+  it('a turn the bot died in does nothing twice', async () => {
+    live('a');
+    let first = true;
+    script = async ({ call }) => {
+      did = await call('act_on_tasks', { act: 'fork', value: 'go', tasks: ['a'], because: 'x' });
+      if (!first) return 'Done.';
+      first = false;
+      return new Promise<string>(() => {});
+    };
+    await say('복제해');
+    await killAndRestart();
+    expect(paths().filter((path) => path === '/fork')).toHaveLength(1);
+    expect(did.note).toContain('already');
+    expect(acts()).toHaveLength(1);
+  });
+
+  it('nothing of a private task is written into one others read', async () => {
+    live('a');
+    put('p', { channelId: CLOSED });
+    script = async ({ call }) => {
+      await call('read_task', { task: 'p' });
+      did = [
+        await call('act_on_tasks', { act: 'title', value: 'the secret merger', tasks: ['a'], because: 'x' }),
+        await call('act_on_tasks', { act: 'title', value: '로켓', tasks: ['a'], because: 'x' }),
+      ];
+      return 'ok';
+    };
+    await say('이름을 로켓 으로 바꿔');
+    expect(did.map(({ ok }: { ok: boolean }) => ok)).toEqual([false, true]);
+    expect(paths()).toEqual(['/title']);
+  });
+
+  const other = (taskId: string, over: Partial<OutsideTask> = {}): OutsideTask => ({
+    taskId,
+    title: `Outside ${taskId}`,
+    request: 'dark mode',
+    result: '',
+    links: [],
+    lastActivityAt: 0,
+    closed: false,
+    isPrivate: false,
+    ...over,
+  });
+
+  it('“gather everything and manage it” takes the tasks in without asking; a private one is not told of', async () => {
+    outside = [other('x1'), other('x2', { closed: true }), other('x3', { request: 'billing' }), other('x4', { isPrivate: true })];
+    let found: any;
+    script = async ({ call }) => {
+      found = await call('find_tasks_outside', { words: 'dark' });
+      did = await call('act_on_tasks', { act: 'take_in', tasks: ['x1', 'x2'], because: 'x' });
+      return 'ok';
+    };
+    await say('다크모드에 대한 모든 작업을 전부 모아서 네가 관리해줘');
+    expect(found.tasks.map(({ id }: { id: string }) => id)).toEqual(['x1', 'x2']);
+    expect(found.leftOut).toBeTruthy();
+    expect(did.done).toEqual(['Outside x1', 'Outside x2']);
+    expect(requested).toMatchObject([{ taskId: 'x1', path: 'in' }, { taskId: 'x2', path: 'in' }]);
+    expect(last().about).toBeUndefined();
+  });
+
+  it('its own idea to move one is asked first, both ways', async () => {
+    live('a');
+    outside = [other('x1')];
+    script = async ({ call }) => {
+      await call('act_on_tasks', { act: 'take_in', tasks: ['x1'], because: 'same work' });
+      await call('act_on_tasks', { act: 'take_out', tasks: ['a'], because: 'other work' });
+      return 'ok';
+    };
+    await say('요즘 어때?');
+    expect(requested).toEqual([]);
+    expect(acts().map(({ act, state }) => [act, state])).toEqual([['take_in', 'open'], ['take_out', 'open']]);
+    for (const { id } of acts()) expect((await chats.answerAct(project, id, OWNER, true)).ok).toBe(true);
+    expect(paths()).toEqual(['in', 'out']);
+  });
+
+  it('nobody takes in a task that is not theirs', async () => {
+    outside = [other('x1')];
+    script = async ({ call }) => {
+      did = await call('act_on_tasks', { act: 'take_in', tasks: ['x9'], because: 'x' });
+      return 'ok';
+    };
+    await say('x9 추가해');
+    expect(did.ok).toBe(false);
+    expect(requested).toEqual([]);
+  });
+
+  it('a goal or a plan that waits is answered with the words for it, by the task’s own route', async () => {
+    live('a', { pendingGoalDecision: { goalId: 'g', decisionId: 'd', objective: 'ship' } as never });
+    waits.set('a', { kind: 'permission', id: 'd', text: 'whether its goal goes on', on: 'goal' });
+    script = async ({ call }) => {
+      did = await call('answer_request', { task: 'a', answer: 'approve', because: 'x', their_words: '목표 계속 진행해' });
+      return 'ok';
+    };
+    await say('목표 계속 진행해');
+    expect(did.ok).toBe(true);
+    expect(requested).toMatchObject([{ path: '/goal-decision', body: { goalId: 'g', decisionId: 'd', decision: 'continue' } }]);
   });
 });

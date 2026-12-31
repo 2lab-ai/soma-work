@@ -9,6 +9,7 @@
 
 import type { ProjectTaskView } from '../board';
 import { type Project, projectVault } from '../vault';
+import { doAct } from './act-desk';
 import { type Deed, deedsOfQuestion, gradeOfCall, leaveIn, saysAll } from './leave';
 import type { OrderDesk } from './orders';
 import type { ChatHost, TaskWait } from './port';
@@ -42,6 +43,12 @@ export interface RequestScope {
  */
 type Whose = 'project' | 'words' | 'press';
 
+/** What yes and no to a wait that is no call of a tool are done with. */
+const YES_TO = {
+  goal: { deed: 'go-on', yes: 'goal_continue', no: 'goal_give_up' },
+  plan: { deed: 'start', yes: 'plan_start', no: 'plan_cancel' },
+} as const;
+
 interface Request {
   wait: TaskWait;
   /** Who is asked. */
@@ -70,7 +77,9 @@ export async function requestOf(scope: RequestScope, task: ProjectTaskView): Pro
   if (!wait) return undefined;
   const asked = wait.by ?? task.ownerId ?? project.ownerId;
   const press = { wait, asked, whose: 'press' as const, deeds: ['other' as const] };
-  if (wait.on) return press;
+  if (wait.on) {
+    return speaksFor(scope, task, asked) ? { wait, asked, whose: 'words', deeds: [YES_TO[wait.on].deed] } : press;
+  }
   if (wait.kind === 'question') {
     if (!speaksFor(scope, task, asked)) return press;
     const deeds = deedsOfQuestion(wait.text, wait.reversible);
@@ -129,22 +138,27 @@ function standingWords({ project, chat }: RequestScope, speaker: string, copied:
   ];
 }
 
-/** The words of its person that answer the request, or why there are none. */
+/** Whether what is said now can be a short yes to the request: it was there before, and it is the only one. */
+export function isAnswerTo(scope: RequestScope, task: ProjectTaskView, wait: TaskWait, asked: string): boolean {
+  const { chat, said } = scope;
+  const askedAt = wait.at ?? chat.read().events.find((event) => event.id === waitId(task.taskId, wait))?.at;
+  return !!said && askedAt !== undefined && askedAt < said.at && waitingFor(scope, asked) === 1;
+}
+
+/** The words of a person that want the deeds, or why there are none. `toThis`: a short yes will do. */
 export function groundOf(
   scope: RequestScope,
-  task: ProjectTaskView,
-  { wait, asked, deeds }: Pick<Request, 'wait' | 'asked' | 'deeds'>,
+  /** None: it is of no task the project has. */
+  task: ProjectTaskView | undefined,
+  { asked, deeds, toThis }: { asked: string; deeds: readonly Deed[]; toThis: boolean },
   copied: string,
 ): NonNullable<ChatDecision['said']> | { why: string } {
   const { chat, said, userId } = scope;
   // Who speaks now answers with their own words; a report has only what the one who is asked wrote before.
   const speaker = said ? userId : asked;
-  const noted = chat.read().events.find((event) => event.id === waitId(task.taskId, wait));
-  const askedAt = wait.at ?? noted?.at;
-  const toThis = !!said && askedAt !== undefined && askedAt < said.at && waitingFor(scope, asked) === 1;
   const sources = [
     ...(said ? [{ postId: said.postIds[0], words: said.words, at: said.at, toThis }] : []),
-    ...chat.saidTo(task, speaker).map((each) => ({ ...each, toThis: false })),
+    ...(task ? chat.saidTo(task, speaker) : []).map((each) => ({ ...each, toThis: false })),
     ...standingWords(scope, speaker, copied),
   ];
   let why = 'The person has written nothing here that went to this task, or was said of all of them.';
@@ -192,11 +206,12 @@ export async function answerRequest(
   const decision = answer === 'approve' || answer === 'deny' ? answer : undefined;
   if (wait.kind === 'permission' && !decision) return no('Answer a permission with `approve` or `deny`.');
   if (!answer) return no('Say what the answer is.');
-  // To say no undoes nothing.
-  const free = whose === 'project' || (wait.kind === 'permission' && decision === 'deny');
+  // To say no to a call undoes nothing; a goal or a plan is given up with it.
+  const free = whose === 'project' || (wait.kind === 'permission' && decision === 'deny' && !wait.on);
+  const wanted = wait.on && decision === 'deny' ? (['cancel'] as const) : deeds;
   const copied = given.theirWords?.trim();
   if (!free && !copied) return no(`Copy in \`their_words\` where they said it. ${LEFT}`);
-  const found = copied ? groundOf(scope, task, { wait, asked, deeds: free ? [] : deeds }, copied) : undefined;
+  const found = copied ? groundOf(scope, task, { asked, deeds: free ? [] : wanted, toThis: isAnswerTo(scope, task, wait, asked) }, copied) : undefined;
   if (found && 'why' in found) return no(free ? found.why : `${found.why} ${LEFT}`);
   // They are quoted in the task, where others may read them.
   if (found && saidPrivate(found.words)) return no(`These words say themselves that something is private. ${LEFT}`);
@@ -223,6 +238,10 @@ export async function answerRequest(
     chat.decide(event, { ...decided, state });
     return state === 'done' ? { ok: true, eventId } : { ok: false, why, eventId };
   };
+  if (decision && wait.on) {
+    const done = await doAct(host, project, asked, YES_TO[wait.on][decision === 'approve' ? 'yes' : 'no'], task);
+    return done.ok ? settle('done') : settle('lost', done.message);
+  }
   if (decision && wait.kind === 'permission') {
     const done = await host.permit(task.taskId, wait.id, asked, decision, found?.words);
     return done.ok ? settle('done') : settle('lost', done.message);

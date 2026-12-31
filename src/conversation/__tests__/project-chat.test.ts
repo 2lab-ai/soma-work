@@ -75,6 +75,7 @@ describe('a project’s chat', () => {
     const { boardsOnce } = await import('../project-views');
     active = await import('../../projects/chat/active');
     const { ProjectChats } = await import('../../projects/chat/service');
+    const { taskNowOf } = await import('../../projects/chat/task-now');
     leave = undefined;
     waits = undefined;
     started = [];
@@ -85,6 +86,11 @@ describe('a project’s chat', () => {
       waitsFor: () => waits,
       callOf: async () => undefined,
       permit: async () => ({ ok: true }),
+      now: (task) => taskNowOf(task, undefined),
+      ask: async () => ({ ok: true, body: {} }),
+      outside: () => [],
+      takeIn: async () => ({ ok: true, body: {} }),
+      takeOut: () => ({ ok: true, body: {} }),
       madeBy: () => [],
       lastAnswer: async () => undefined,
       lastSaid: async () => [],
@@ -597,5 +603,60 @@ describe('a project’s chat', () => {
     chat.read().posts[0].about = ['secret'];
     expect((await last(OTHER)).decided[0].said).toEqual({ at: 5 });
     expect((await last(OWNER)).decided).toHaveLength(2);
+  });
+
+  describe('what the project offers to do (O24, O25)', () => {
+    const offer = async (act = 'take_out') => {
+      test.vault.join(project.id, {
+        taskId: 'task_1', sessionKey: 'C0WORK-1', channelId: 'C0WORK', ownerId: OWNER, title: 'Paint', request: '',
+        result: '', lastActivityAt: 0, costUsd: 0, links: [],
+      });
+      think = async (input) => {
+        const tool = input.tools.find(({ name }) => name === 'act_on_tasks');
+        await tool?.run({ act, tasks: ['task_1'], because: 'It is other work.' });
+        return { end: 'done', text: '' };
+      };
+      await say(OWNER, 'how is it');
+      await answered(2);
+      return (await seen(OWNER))[1].acts[0];
+    };
+
+    it('whoever may instruct the project says yes or no, once; others see it and cannot', async () => {
+      const act = await offer();
+      expect(act).toMatchObject({ act: 'take_out', name: '프로젝트에서 빼기', state: 'open', may: true, tasks: [{ taskId: 'task_1', title: 'Paint' }] });
+      expect((await seen(OTHER))[1].acts[0]).not.toHaveProperty('may');
+      expect((await call(OTHER, 'POST', `/acts/${act.id}`, { yes: true })).status).toBe(409);
+      expect((await call(OWNER, 'POST', `/acts/${act.id}`, {})).status).toBe(400);
+      expect((await call(OWNER, 'POST', `/acts/${act.id}`, { yes: false })).status).toBe(200);
+      expect((await call(OWNER, 'POST', `/acts/${act.id}`, { yes: true })).status).toBe(409);
+      expect((await seen(OWNER))[1].acts[0]).toMatchObject({ state: 'declined', by: expect.any(String) });
+    });
+  });
+
+  describe('the bot asks its own routes for a person', () => {
+    it('with their rights, never an admin’s, and nobody else can say so', async () => {
+      const url = `/api/projects/${project.id}`;
+      expect((await web.requestAs(OWNER, 'GET', url)).status).toBe(200);
+      expect((await web.requestAs(OWNER, 'POST', `${url}/chat`, { requestId: 'req-00000abc', text: 'x' })).status).toBe(200);
+      const { setDashboardSessionAccessor } = await import('../dashboard');
+      const session = { ownerId: OWNER, channelId: 'C0WORK', threadTs: '1', taskId: 't', lastActivity: new Date() };
+      setDashboardSessionAccessor(() => new Map([['C0WORK-1', session]]) as never);
+      const stop = (who: string) => web.requestAs(who, 'POST', '/api/dashboard/session/C0WORK-1/stop', { task: 't' });
+      expect((await stop(ADMIN)).status).toBe(403);
+      expect((await stop(OTHER)).status).toBe(403);
+      expect((await stop(OWNER)).status).not.toBe(403);
+      // Outside of it a request without a sign-in is nobody's.
+      expect((await inject({ method: 'GET', url })).statusCode).toBe(401);
+    });
+
+    it('never over a connection, whoever is asked for around it', async () => {
+      const { Socket } = await import('node:net');
+      const { actAs, hostActorOf } = await import('../host-actor');
+      const over = (socket: unknown) => actAs(OWNER, async () => hostActorOf({ raw: { socket } } as never));
+      expect(await over({})).toBe(OWNER);
+      expect(await over(new Socket())).toBeUndefined();
+      expect(hostActorOf({ raw: { socket: {} } } as never)).toBeUndefined();
+      expect(() => actAs('', async () => 1)).toThrow();
+    });
   });
 });

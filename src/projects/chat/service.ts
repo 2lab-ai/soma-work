@@ -21,8 +21,11 @@ import { isAtHome, isPrivate, seesPost } from './access';
 import { fileBlock, keepChatFile, readChatFile } from './files';
 import { OrderDesk, type OrderGiven } from './orders';
 import type { ChatFileData, ChatHost, Reminder, TaskWait } from './port';
-import { decidedSince, requestText } from './requests';
+import { doAct } from './act-desk';
+import { type ActName, ACT_NAMES } from './acts';
+import { decidedSince } from './requests';
 import {
+  type ChatAct,
   type ChatEvent,
   type ChatFile,
   type ChatOrder,
@@ -63,6 +66,10 @@ const TOO_OFTEN = '봇이 이 말에 답하다가 여러 번 멈췄습니다. �
 const FAILED = '답을 만들지 못했습니다. 잠시 뒤에 다시 보내 주세요.';
 const NOT_TOLD = '작업 소식을 정리하지 못했습니다. 아래 작업에서 직접 확인해 주세요.';
 const NOT_UP = '봇이 다시 시작하는 중입니다. 잠시 뒤에 눌러 주세요';
+const NO_ACT = '이 제안은 더는 할 수 없습니다. 채팅에 말하면 합니다';
+const DONE_ACT = '이미 답한 제안입니다';
+const NOT_YOURS = '이 프로젝트에 지시할 수 있는 사람만 답할 수 있습니다';
+const CUT_ACT = '봇이 도중에 다시 시작했습니다. 됐는지 확인한 뒤 필요하면 다시 눌러 주세요';
 const NO_IDEA = '이 제안은 여기서 시작할 수 없습니다. 채팅에 말하면 시작합니다';
 
 /** The end of a task's turn, by the turn: the same end has the same number however often it is told. */
@@ -272,6 +279,46 @@ export class ProjectChats {
     });
   }
 
+  /** A press on what the project offered to do: it is done as whoever pressed, once, or it is over with a no. */
+  async answerAct(
+    project: Project,
+    actId: string,
+    userId: string,
+    yes: boolean,
+  ): Promise<{ ok: true; act: ChatAct } | { ok: false; message: string }> {
+    const refused = (message: string) => ({ ok: false as const, message });
+    const live = this.of(project.id);
+    const { chat } = live;
+    if (!live.settled) return refused(NOT_UP);
+    const known = chat.act(actId);
+    const seen = known && seesPost({ userId }, project, known.post, byNumber(this.host.board(project)));
+    if (!seen || !(ACT_NAMES as readonly string[]).includes(known.act.act)) return refused(NO_ACT);
+    if (!projectVault().mayInstruct(project, userId)) return refused(NOT_YOURS);
+    const act = chat.moveAct(actId, 'open', yes ? 'doing' : 'declined', { by: userId });
+    if (!act) return refused(DONE_ACT);
+    this.changed(project.id);
+    if (!yes) return { ok: true, act };
+    const name = act.act as ActName;
+    const failed: string[] = [];
+    for (const { taskId, title } of act.tasks) {
+      const task = byNumber(this.host.board(project)).get(taskId);
+      const what = { ...(act.value ? { value: act.value } : {}), ...(act.ref ? { id: act.ref } : {}) };
+      try {
+        const done = await doAct(this.host, project, userId, name, task ?? { taskId }, what);
+        if (!done.ok) failed.push(act.tasks.length > 1 ? `${title}: ${done.message}` : done.message);
+      } catch (error) {
+        logger.error('An offer of a project’s chat was not done', { projectId: project.id, act: name, taskId, error });
+        failed.push(act.tasks.length > 1 ? `${title}: ${CUT_ACT}` : CUT_ACT);
+      }
+    }
+    if (this.live.get(project.id) !== live) return refused(NO_ACT);
+    const error = failed.join('\n');
+    const none = failed.length === act.tasks.length;
+    const now = chat.moveAct(actId, 'doing', none ? 'open' : 'done', { ...(none ? {} : { by: userId }), ...(error ? { error } : {}) });
+    this.changed(project.id);
+    return none || !now ? refused(error) : { ok: true, act: now };
+  }
+
   // ── What tasks do ──
 
   /**
@@ -340,6 +387,9 @@ export class ProjectChats {
           await desk.finish(project, true);
           for (const post of chat.read().posts) {
             for (const each of post.suggestions ?? []) if (each.state === 'starting') this.settleSuggestion(chat, each);
+            for (const each of post.acts ?? []) {
+              if (each.state === 'doing') chat.moveAct(each.id, 'doing', 'open', { error: CUT_ACT });
+            }
           }
         }
       }
@@ -696,11 +746,11 @@ export class ProjectChats {
     const empty = turn.kind === 'person' && result.end === 'done' && !said;
     const { events } = chat.read();
     const decided = events.flatMap((event) => (tools.decided.has(event.id) && event.decided ? [event.decided] : []));
-    const did = tools.refs.length + tools.suggestions.length + tools.results.length + decided.length > 0;
+    const did = tools.refs.length + tools.suggestions.length + tools.results.length + tools.acts.length + decided.length > 0;
     const failed = result.end === 'failed' || (empty && !did);
     if (failed) logger.warn('A turn of a project’s chat failed', { projectId: project.id, error: result.error });
     // A failed turn says something only when it gave something to a task: whoever asked must know that.
-    const mute = failed && !tools.refs.length && !decided.length;
+    const mute = failed && !tools.refs.length && !decided.length && !tools.acts.length;
     const failures = turn.kind === 'report' ? (mute ? live.failures + 1 : 0) : live.failures;
     const bare = failures >= TRIES_MAX;
     live.failures = bare ? 0 : failures;
@@ -727,6 +777,10 @@ export class ProjectChats {
       ...(tools.suggestions.length ? { suggestions: tools.suggestions } : {}),
       ...(decided.length ? { decided } : {}),
       ...(tools.results.length ? { results: tools.results } : {}),
+      // One that the bot died over may be done or not: it can be asked for again.
+      ...(tools.acts.length
+        ? { acts: tools.acts.map((act) => (act.state === 'doing' ? { ...act, state: 'open' as const, error: CUT_ACT } : act)) }
+        : {}),
       ...(cut ? { cut } : {}),
       ...(about.length ? { about } : {}),
     };
