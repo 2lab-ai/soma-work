@@ -243,8 +243,12 @@ function tsRead() {
   tsTell();
   if (_ts.told) tsLoad(_ts.told);
 }
-PJ_ACTS.tsCard = function () {
-  _ts.card = !_ts.card;
+PJ_ACTS.tsCard = function (btn) {
+  // From a request in the chat: its task is opened first.
+  var asks = btn && btn.closest && btn.closest('[data-asks]');
+  var id = asks && asks.getAttribute('data-asks');
+  if (id) tsOpen(id);
+  _ts.card = id ? true : !_ts.card;
   tsPaint();
   if (!_ts.card && _ts.told) tsLoad(_ts.told);
 };
@@ -557,8 +561,9 @@ PJ_ACTS.tsStop = async function (btn) {
 
 // ── What it asks ──
 async function tsAnswer(btn, path, body, failed) {
-  var t = tsRow();
-  var asked = _ts.asked;
+  var at = tsAskAt(btn);
+  var t = at.t;
+  var asked = at.asked;
   // One answer at a time to a question, whichever of its buttons is pressed.
   if (_ts.answering[asked]) return { ok: false, status: 0 };
   _ts.answering[asked] = true;
@@ -567,18 +572,28 @@ async function tsAnswer(btn, path, body, failed) {
   pjBusy(btn, false);
   delete _ts.answering[asked];
   if (!r.ok && r.status && r.status !== 428) pjToast({ title: failed, description: r.error, tone: 'error', duration: 12000 });
-  await tsLoad(t.taskId);
+  if (at.chat) await chRead();
+  else await tsLoad(t.taskId);
   // No answer came: the task works on it already, or it still asks the same.
-  if (!r.status && asked === tsAskKey(t, (_ts.talks[t.taskId] || {}).ask)) pjToast({ title: '답이 들어갔는지 확인하지 못했습니다', description: '작업이 아직 같은 것을 묻고 있으면 다시 답해 주세요', tone: 'warning', duration: 12000 });
-  pjFocusIfLost('#ts-back');
+  if (!r.status && asked === tsAskKey(t, at.now())) pjToast({ title: '답이 들어갔는지 확인하지 못했습니다', description: '작업이 아직 같은 것을 묻고 있으면 다시 답해 주세요', tone: 'warning', duration: 12000 });
+  pjFocusIfLost(at.chat ? '#ch-scroll' : '#ts-back');
   return r;
 }
+// Where a button of a request stands: in the task that is read, or in the chat, which shows those of several tasks.
+// asked: what it was when it was painted. now(): what the task asks by now.
+function tsAskAt(el) {
+  var root = el.closest('[data-asks]');
+  var id = root.getAttribute('data-asks');
+  if (!id) return { root: root, chat: false, t: tsRow(), asked: _ts.asked, now: function () { return (tsTalk(tsRow()) || {}).ask; } };
+  var r = pjFind(_ch.requests, 'taskId', id);
+  return { root: root, chat: true, t: ppTask(id) || { taskId: id, sessionKey: r && r.sessionKey }, asked: _ch.asked[id], now: function () { return (pjFind(_ch.requests, 'taskId', id) || {}).ask; } };
+}
 // What a button answers is the question that was on the screen. When another took its place meanwhile, that is shown first.
-function tsAsked(kind) {
-  var t = tsRow();
-  var ask = (tsTalk(t) || {}).ask;
-  if (ask && ask.kind === kind && _ts.asked === tsAskKey(t, ask)) return ask;
+function tsAsked(at, kind) {
+  var ask = at.now();
+  if (ask && ask.kind === kind && at.asked === tsAskKey(at.t, ask)) return ask;
   tsPaint();
+  chPaint();
   pjToast({ title: '묻는 내용이 그사이 바뀌었습니다', description: '다시 읽고 답해 주세요', tone: 'warning', duration: 6000 });
   return null;
 }
@@ -589,23 +604,25 @@ function tsAskKey(t, ask) {
 var TS_OWN = /*data*/ '직접입력';
 // One's own words are an answer, whatever they say: written to the task instead, "help" would be a command.
 PJ_ACTS.tsChoose = function (btn) {
-  var ask = tsAsked('question');
+  var at = tsAskAt(btn);
+  var ask = tsAsked(at, 'question');
   if (!ask) return;
   var sends = btn.getAttribute('data-id') === null;
-  var on = sends ? document.querySelector('#ts-ask input[name="ts-q"]:checked') : null;
-  var own = on && on.value === TS_OWN ? document.querySelector('#ts-ask [data-own="one"]').value.trim() : '';
+  var on = sends ? at.root.querySelector('input[data-q="one"]:checked') : null;
+  var own = on && on.value === TS_OWN ? at.root.querySelector('[data-own="one"]').value.trim() : '';
   var c = own ? { id: TS_OWN, label: own } : pjFind(ask.question.choices || [], 'id', sends ? on && on.value : btn.getAttribute('data-id'));
   if (!c) { pjToast({ title: '답을 고르거나 적으세요', tone: 'warning', duration: 5000 }); return; }
   tsAnswer(btn, '/answer-choice', { choiceId: c.id, label: c.label, question: ask.question.question, seen: ask.seen }, '답을 보내지 못했습니다');
 };
 PJ_ACTS.tsChooseAll = function (btn) {
-  var ask = tsAsked('question');
+  var at = tsAskAt(btn);
+  var ask = tsAsked(at, 'question');
   if (!ask) return;
   var selections = {};
   var left = 0;
   (ask.question.questions || []).forEach(function (q, i) {
-    var on = document.querySelector('#ts-ask input[name="ts-q-' + i + '"]:checked');
-    var own = on && on.value === TS_OWN ? document.querySelector('#ts-ask [data-own="' + i + '"]').value.trim() : '';
+    var on = at.root.querySelector('input[data-q="' + i + '"]:checked');
+    var own = on && on.value === TS_OWN ? at.root.querySelector('[data-own="' + i + '"]').value.trim() : '';
     var c = on && pjFind(q.choices, 'id', on.value);
     if (own) selections[q.id] = { choiceId: TS_OWN, label: own };
     else if (c) selections[q.id] = { choiceId: c.id, label: c.label };
@@ -615,7 +632,8 @@ PJ_ACTS.tsChooseAll = function (btn) {
   tsAnswer(btn, '/answer-multi-choice', { selections: selections, seen: ask.seen }, '답을 보내지 못했습니다');
 };
 PJ_ACTS.tsPermit = async function (btn) {
-  var ask = tsAsked('permission');
+  var at = tsAskAt(btn);
+  var ask = tsAsked(at, 'permission');
   if (!ask) return;
   var decision = btn.getAttribute('data-decision');
   var got = _ts.permits[ask.approvalId];
@@ -626,7 +644,7 @@ PJ_ACTS.tsPermit = async function (btn) {
   if (decision === 'approve' && ask.irreversible && !(await sure(ask.irreversible + ': 정말 승인할까요?'))) return;
   var r = await tsAnswer(btn, '/permission', { approvalId: ask.approvalId, decision: decision }, '답을 보내지 못했습니다');
   // It is still that call that is on the screen, before the question and after it.
-  function here() { return ((tsTalk(tsRow()) || {}).ask || {}).approvalId === ask.approvalId; }
+  function here() { return btn.isConnected && (at.now() || {}).approvalId === ask.approvalId; }
   if (r.status === 428 && here() && await sure('AI가 실행하지 말라고 권한 요청입니다. 정말 승인할까요?') && here()) tsAnswer(btn, '/permission', { approvalId: ask.approvalId, decision: 'approve_confirmed' }, '답을 보내지 못했습니다');
 };
 // What would run is told only to the person who is asked, and to an admin in their mode, which this read has to say.
@@ -647,11 +665,13 @@ async function tsPermitRead(t, ask) {
   } catch (_e) {}
   _ts.permits[id] = { text: text, truncated: !!(r.data && r.data.truncated), error: r.ok && r.data ? '' : r.error || '답을 끝까지 받지 못했습니다', advice: (r.data && r.data.advice) || null };
   tsPaint();
+  chPaint();
 }
-PJ_ACTS.tsPermitAgain = function () {
-  var ask = (tsTalk(tsRow()) || {}).ask;
+PJ_ACTS.tsPermitAgain = function (btn) {
+  var ask = tsAskAt(btn).now();
   if (ask) delete _ts.permits[ask.approvalId];
   tsPaint();
+  chPaint();
 };
 // Something hangs on the answer: it is chosen first and sent with a second press.
 function tsWeighs(q) {
@@ -674,30 +694,32 @@ function tsChoiceText(c, recommended) {
   return '<strong>' + esc(c.label) + (recommended ? ' <span class="ui-chip is-sm">추천</span>' : '') + '</strong>' + (c.description ? '<span>' + esc(c.description) + '</span>' : '');
 }
 function tsOwn(name, at) {
-  return '<label class="ts-choice"><input type="radio" name="' + name + '" value="' + TS_OWN + '"><span><input type="text" class="ui-input" maxlength="' + (at === 'one' ? 4000 : 1000) + '" data-own="' + at + '" placeholder="' + '직접 입력' + '" aria-label="' + '직접 입력' + '"></span></label>';
+  return '<label class="ts-choice"><input type="radio" name="' + name + '" data-q="' + at + '" value="' + TS_OWN + '"><span><input type="text" class="ui-input" maxlength="' + (at === 'one' ? 4000 : 1000) + '" data-own="' + at + '" placeholder="' + '직접 입력' + '" aria-label="' + '직접 입력' + '"></span></label>';
 }
 var TS_ON_CARD = {
   goal: '목표를 계속할지 정해야 합니다.',
   plan: '작업 계획을 읽고 시작할지 정해야 합니다.',
   'user-action': '직접 해야 하는 일이 있습니다.',
 };
-function tsAskHtml(t, ask) {
+// where: what keeps the fields of one request apart from another's on the same page.
+function tsAskHtml(t, ask, where) {
   if (!ask) return '';
+  var field = where + '-q';
   if (ask.kind === 'card') return '<h3>' + TS_ON_CARD[ask.what] + '</h3><div class="pj-actions"><button type="button" class="ui-btn is-sm is-primary" data-act="tsCard" data-fk="ask-card">작업 카드 열기</button></div>';
   if (ask.kind === 'question') {
     var q = ask.question;
     if (q.type === 'user_choices') {
       return '<h3>' + esc(q.title || '질문에 답해 주세요') + '</h3>' + (q.description ? '<p>' + esc(q.description) + '</p>' : '') + (q.questions || []).map(function (each, i) {
         return '<fieldset><legend>' + esc(each.question) + '</legend>' + (each.context ? '<p>' + esc(each.context) + '</p>' : '') + tsStakes(each) + each.choices.map(function (c) {
-          return '<label class="ts-choice"><input type="radio" name="ts-q-' + i + '" value="' + escAttr(c.id) + '"' + (c.id === each.recommendedChoiceId && !tsWeighs(each) ? ' checked' : '') + '><span>' + tsChoiceText(c, c.id === each.recommendedChoiceId) + '</span></label>';
-        }).join('') + tsOwn('ts-q-' + i, i) + '</fieldset>';
+          return '<label class="ts-choice"><input type="radio" name="' + field + '-' + i + '" data-q="' + i + '" value="' + escAttr(c.id) + '"' + (c.id === each.recommendedChoiceId && !tsWeighs(each) ? ' checked' : '') + '><span>' + tsChoiceText(c, c.id === each.recommendedChoiceId) + '</span></label>';
+        }).join('') + tsOwn(field + '-' + i, i) + '</fieldset>';
       }).join('') + '<div class="pj-actions"><button type="button" class="ui-btn is-sm is-primary" data-act="tsChooseAll" data-fk="ask-all">답 보내기</button></div>';
     }
     var quick = tsQuick(q);
     return '<h3>' + esc(q.question) + '</h3>' + (q.context ? '<p>' + esc(q.context) + '</p>' : '') + tsStakes(q) + '<div class="ts-choices">' + (q.choices || []).map(function (c) {
-      if (!quick) return '<label class="ts-choice"><input type="radio" name="ts-q" value="' + escAttr(c.id) + '"><span>' + tsChoiceText(c, c.id === q.recommendedChoiceId) + '</span></label>';
+      if (!quick) return '<label class="ts-choice"><input type="radio" name="' + field + '" data-q="one" value="' + escAttr(c.id) + '"><span>' + tsChoiceText(c, c.id === q.recommendedChoiceId) + '</span></label>';
       return '<button type="button" class="ts-choice" data-act="tsChoose" data-id="' + escAttr(c.id) + '" data-fk="' + escAttr('ask:' + c.id) + '">' + tsChoiceText(c, c.id === q.recommendedChoiceId) + '</button>';
-    }).join('') + tsOwn('ts-q', 'one') + '</div><div class="pj-actions"><button type="button" class="ui-btn is-sm is-primary" data-act="tsChoose" data-fk="ask-one">답 보내기</button></div>';
+    }).join('') + tsOwn(field, 'one') + '</div><div class="pj-actions"><button type="button" class="ui-btn is-sm is-primary" data-act="tsChoose" data-fk="ask-one">답 보내기</button></div>';
   }
   var admin = _pjAdmin && adminModeOn();
   var head = '<h3>' + esc(ask.tool) + ' 실행을 승인할까요?</h3>' + (ask.irreversible ? '<p data-tone="fail">되돌릴 수 없는 일입니다: ' + esc(ask.irreversible) + '</p>' : '')
@@ -723,10 +745,10 @@ function tsMd(p) {
 function tsPostHtml(t, p, last) {
   if (p.by === 'host') return '<p class="ts-host">' + (p.compact ? ({ running: '대화를 압축하는 중', stopped: '대화 압축이 끝나지 않았습니다' }[p.compact] || '대화를 압축했습니다') : esc(p.text)) + '</p>';
   if (p.by === 'person') {
-    return '<div class="ch-who"><strong>' + esc(p.name || '') + '</strong>' + (p.fromChat ? '<span>프로젝트 채팅에서</span>' : '') + '<span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-say">' + esc(p.text) + '</div>' : '')
+    return '<div class="ch-who"><strong>' + (p.decided ? esc(ppProject().name) : esc(p.name || '')) + '</strong>' + (p.decided ? '<span>대신 한 답</span>' : p.fromChat ? '<span>프로젝트 채팅에서</span>' : '') + '<span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-say">' + esc(p.text) + '</div>' : '')
       + chFiles((p.files || []).map(function (name) { return { name: name }; }))
       + (p.undelivered && p.mine ? chLine('fail', '작업이 이 지시를 받기 전에 멈췄습니다. Slack 스레드에서 이유를 확인하고 다시 보내 주세요', ' <button type="button" class="ui-btn is-sm" data-act="tsAnew" data-post="' + escAttr(p.id) + '" data-fk="' + escAttr('anew:' + p.id) + '">' + '다시 쓰기' + '</button>') : '')
-      + (p.added ? '<details class="ts-added"><summary>프로젝트가 덧붙인 맥락</summary><p>' + esc(p.added) + '</p></details>' : '');
+      + (p.added ? '<details class="ts-added"><summary>' + (p.decided ? '이 답의 근거' : '프로젝트가 덧붙인 맥락') + '</summary><p>' + esc(p.added) + '</p></details>' : '');
   }
   return '<div class="ch-who"><strong>작업</strong><span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-text">' + tsMd(p) + '</div>' : '')
     + (p.cut ? chLine('idle', '답이 길어 여기까지만 보입니다.', t.sessionKey ? ' <button type="button" class="ui-btn is-sm" data-act="tsCard">전체 보기</button>' : ' <a class="ui-btn is-sm" target="_blank" rel="noopener" href="' + escAttr(ppTaskHref(t)) + '">전체 보기</a>') : '')
@@ -856,7 +878,7 @@ function tsPaint() {
   pjPaint(pjEl('ts-trouble'), talk && talk.error ? pjNotice('fail', '대화를 읽지 못했습니다. ' + esc(talk.error), '<button type="button" class="ui-btn is-sm" data-act="tsAgain">다시 시도</button>') : talk && talk.trouble ? pjNotice('fail', '새 소식을 읽지 못했습니다. ' + esc(talk.trouble), '<button type="button" class="ui-btn is-sm" data-act="tsAgain">다시 시도</button>') : '');
   pjShow('ts-more', !!(talk && talk.more));
   // Its task and its asking are part of it: what was chosen for one is not there for another that asks the same.
-  var ask = talk && talk.ask ? '<!--' + escAttr(t.taskId + ' ' + (talk.ask.seen || '')) + '-->' + tsAskHtml(t, talk.ask) : '';
+  var ask = talk && talk.ask ? '<!--' + escAttr(t.taskId + ' ' + (talk.ask.seen || '')) + '-->' + tsAskHtml(t, talk.ask, 'ts') : '';
   // Nor is the focus: a key that was meant for one would answer the next.
   if (_ts.asked && _ts.asked !== tsAskKey(t, talk && talk.ask) && pjEl('ts-ask').contains(document.activeElement)) pjEl('ts-back').focus({ preventScroll: true });
   if (pjPaint(pjEl('ts-ask'), ask) && ask) _ts.follow = true;
@@ -914,8 +936,8 @@ function tsInit() {
   });
   _pjOnMe = tsWhose;
   // Writing an answer of one's own chooses it.
-  pjEl('ts-ask').addEventListener('input', function (e) {
-    var own = e.target.closest('[data-own]');
+  pjEl('pp').addEventListener('input', function (e) {
+    var own = e.target.closest && e.target.closest('[data-asks] [data-own]');
     if (own) own.closest('label').querySelector('input[type="radio"]').checked = true;
   });
   var list = pjEl('ts-scroll');

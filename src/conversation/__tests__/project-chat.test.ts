@@ -50,6 +50,7 @@ describe('a project’s chat', () => {
   let base = '';
   let think: Host['think'];
   let leave: ReturnType<Host['leaveFor']>;
+  let waits: ReturnType<Host['waitsFor']>;
   let started: import('../../projects/chat/store').ChatOrder[];
   let id = 0;
   const env = { ...process.env };
@@ -75,15 +76,16 @@ describe('a project’s chat', () => {
     active = await import('../../projects/chat/active');
     const { ProjectChats } = await import('../../projects/chat/service');
     leave = undefined;
+    waits = undefined;
     started = [];
     think = async () => ({ end: 'done', text: 'Hello.' });
     const host: Host = {
       board: (at) => boardsOnce()(at),
       goesOn: () => false,
-      waitsFor: () => undefined,
-    callOf: async () => undefined,
-    permit: async () => ({ ok: true }),
-    madeBy: () => [],
+      waitsFor: () => waits,
+      callOf: async () => undefined,
+      permit: async () => ({ ok: true }),
+      madeBy: () => [],
       lastAnswer: async () => undefined,
       lastSaid: async () => [],
       linkOf: () => '/task',
@@ -513,5 +515,87 @@ describe('a project’s chat', () => {
     expect(other.of('reply').map(({ reply }) => reply?.text ?? null)).toEqual(other.of('reply').map(() => null));
     own.socket.terminate();
     other.socket.terminate();
+  });
+
+  it('a request that is left to its person comes with the chat, for who may answer it and nobody else', async () => {
+    const key = 'C0WORK-100.000';
+    const question = {
+      type: 'user_choice' as const,
+      question: 'Merge it?',
+      choices: [
+        { id: '1', label: 'Yes' },
+        { id: '2', label: 'No' },
+      ],
+    };
+    const session = {
+      sessionId: 'sid-1',
+      taskId: 'task_1',
+      ownerId: OWNER,
+      channelId: 'C0WORK',
+      threadTs: '100.000',
+      state: 'MAIN',
+      activityState: 'waiting',
+      title: 'Release',
+      lastActivity: new Date(),
+      actionPanel: { channelId: 'C0WORK', userId: OWNER, waitingForChoice: true, pendingQuestion: question },
+    };
+    test.join(project, 'task_1', { sessionKey: key });
+    (await import('../dashboard')).setDashboardSessionAccessor(() => new Map([[key, session]]) as never);
+    const { setTaskSessions } = await import('../../projects/lifecycle');
+    setTaskSessions({ keyOf: (task) => (task === 'task_1' ? key : undefined), halt: () => undefined });
+    waits = { kind: 'question', id: 'q1', text: 'Merge it?' };
+    think = async () => ({ end: 'done', text: 'NOTHING_NEW' });
+    chats.open(project.id);
+    const requests = async (who: string) => (await call(who, 'GET')).body.requests;
+    // The project has not looked at it yet.
+    expect(await requests(OWNER)).toBeUndefined();
+    chats.look();
+    await vi.waitFor(() => expect([...chats.requests(project.id).keys()]).toEqual(['task_1']), 5_000);
+    expect(await requests(OWNER)).toEqual([
+      { taskId: 'task_1', sessionKey: key, ask: { kind: 'question', question, seen: expect.any(String) } },
+    ]);
+    expect(await requests(OTHER)).toBeUndefined();
+    setTaskSessions(undefined);
+  });
+
+  it('what the project answered, with the words it rests on for who may read them, and what tasks made', async () => {
+    const link = { kind: 'pr' as const, url: 'https://github.com/o/r/pull/1', label: 'o/r#1', state: 'merged' as const };
+    test.join(project, 'task_1', { links: [link] });
+    test.join(project, 'secret', { channelId: 'G0SECRET' });
+    think = async () => ({ end: 'done', text: 'Hidden.' });
+    await say(OWNER, '배포해');
+    await answered(2);
+    const chat = chats.chat(project.id);
+    const [post] = chat.read().posts;
+    const decided = (taskId: string) => ({
+      taskId,
+      kind: 'permission' as const,
+      what: 'Bash',
+      answer: 'approve',
+      because: 'x',
+      said: { postId: post.id, words: '배포해', at: 5 },
+      at: 6,
+      state: 'done' as const,
+    });
+    const turn = chat.startTurn({ kind: 'report', userId: OWNER, postIds: [], eventIds: [] });
+    chat.endTurn(turn.id, {
+      posts: 'answered',
+      post: {
+        id: 'a-1',
+        text: '',
+        decided: [decided('task_1'), decided('secret')],
+        results: [{ taskId: 'task_1', kind: 'pr', title: 'The fix', url: link.url }],
+      },
+    });
+    const last = async (who: string) => (await seen(who)).slice(-1)[0];
+    expect(await last(OTHER)).toMatchObject({
+      decided: [{ taskId: 'task_1', what: 'Bash', said: { at: 5, words: '배포해' } }],
+      results: [{ title: 'The fix', url: link.url, state: 'merged' }],
+    });
+    expect((await last(OTHER)).decided).toHaveLength(1);
+    // Where they wrote it is not for the other one.
+    chat.read().posts[0].about = ['secret'];
+    expect((await last(OTHER)).decided[0].said).toEqual({ at: 5 });
+    expect((await last(OWNER)).decided).toHaveLength(2);
   });
 });

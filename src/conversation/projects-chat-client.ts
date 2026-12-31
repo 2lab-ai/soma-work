@@ -17,7 +17,8 @@ var CH_WAIT_MS = 90000;
 var CH_NEAR = 120;
 // posts: every one the page has, the oldest first. sending: what the server has not taken yet, { id, text, files, at,
 // state, error }. reply: what is being written, { text, doing }.
-var _ch = { posts: [], more: false, reached: false, busy: null, reply: null, sending: [], line: Promise.resolve(), seen: 0, loaded: false, wrote: '', md: null, follow: true };
+// requests: what waits for this person now, { taskId, sessionKey, ask }. asked: as each was painted, by its task.
+var _ch = { requests: [], asked: {}, posts: [], more: false, reached: false, busy: null, reply: null, sending: [], line: Promise.resolve(), seen: 0, loaded: false, wrote: '', md: null, follow: true };
 
 // ── What came from the server ──
 function chTake(chat) {
@@ -31,6 +32,8 @@ function chTake(chat) {
   else _ch.reached = false;
   if (!_ch.reached) _ch.more = chat.more === true;
   _ch.posts = next;
+  // The posts before one have none: they say nothing of what waits.
+  _ch.requests = chat.requests || [];
   _ch.busy = chat.busy || null;
   if (!_ch.busy) _ch.reply = null;
   _ch.loaded = true;
@@ -327,6 +330,31 @@ function chPerson(p) {
   else if (CH_STATES[p.state] && (p.state !== 'queued' || _ch.busy)) state = chLine(CH_STATES[p.state][0], CH_STATES[p.state][1]);
   return '<div class="ch-who"><strong>' + esc(p.name || '') + '</strong><span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-say">' + esc(p.text) + '</div>' : '') + chFiles(p.files) + state;
 }
+// What the project answered for them. Several in a row, with nothing said between them, are one line that opens.
+function chDecided(d) {
+  var t = chTaskOf(d);
+  var name = t ? '<button type="button" class="ch-link" data-act="chOpen" data-task="' + escAttr(t.taskId) + '">' + esc(ppTaskName(t)) + '</button>' : '';
+  var what = d.kind === 'permission' ? (d.answer === 'deny' ? '실행을 거절했습니다' : '실행을 승인했습니다') : '질문에 답했습니다';
+  var lost = d.state === 'lost' ? ' <span data-tone="fail">전달하지 못했습니다</span>' : '';
+  return '<li>' + name + '<p>' + esc(d.what) + '</p><p><strong>' + what + '</strong>' + (d.kind === 'question' ? ': ' + esc(d.answer) : '') + lost + '</p>'
+    + '<p>' + (d.said ? (d.said.words ? '시킨 말: “' + esc(d.said.words) + '”' : '이미 시킨 일입니다') : esc(d.because)) + '</p></li>';
+}
+function chAnswers(all) {
+  return '<details class="ch-decided"><summary>' + (all.length === 1 ? '작업의 요청 1건을 대신 처리했습니다' : '작업의 요청 ' + all.length + '건을 대신 처리했습니다') + '</summary><ul>' + all.map(chDecided).join('') + '</ul></details>';
+}
+function chOnlyAnswers(p) {
+  return p.by === 'project' && !!p.decided && !p.text && !p.results && !p.suggestions && !p.cut;
+}
+var CH_KINDS = { pr: 'PR', issue: '이슈', doc: '문서', link: '링크', image: '그림', audio: '음성', video: '영상', html: '페이지', markdown: '문서', pdf: 'PDF', text: '글', file: '파일' };
+var CH_PR = { open: ['열림', 'done'], draft: ['초안', 'idle'], merged: ['병합됨', 'done'], closed: ['닫힘', 'idle'] };
+function chResult(r) {
+  var a = r.artifact;
+  var url = a ? '/api/dashboard/session/' + encodeURIComponent(a.conversationId) + '/artifacts/' + encodeURIComponent(a.id) + '/content' : pjHref(r.url);
+  if (!url) return '';
+  var state = CH_PR[r.state] ? ppChip(CH_PR[r.state][0], CH_PR[r.state][1]) : '';
+  var see = r.kind === 'image' && a ? '<img src="' + escAttr(url) + '" alt="' + escAttr(r.title) + '" loading="lazy">' : '';
+  return '<li><a class="ch-made' + (see ? ' is-picture' : '') + '" href="' + escAttr(url) + '" target="_blank" rel="noopener noreferrer">' + see + '<span class="ch-kind">' + (CH_KINDS[r.kind] || '파일') + '</span><span class="ch-name">' + esc(r.title) + '</span>' + state + '</a></li>';
+}
 var CH_CUTS = {
   stopped: '여기서 멈췄습니다. 이미 작업에 시킨 일은 계속합니다',
   limit: '한 번에 할 수 있는 만큼 하고 멈췄습니다. 이어서 하려면 말해 주세요',
@@ -335,6 +363,8 @@ var CH_CUTS = {
 function chProject(p) {
   return '<div class="ch-who"><strong>' + esc(ppProject().name) + '</strong><span>' + pjAgo(p.at) + '</span></div>'
     + (p.text ? '<div class="ch-text">' + chText(p.text) + '</div>' : '')
+    + (p.results ? '<ul class="ch-results" aria-label="결과물">' + p.results.map(chResult).join('') + '</ul>' : '')
+    + (p.decided ? chAnswers(p.decided) : '')
     + (p.tasks ? '<ul class="ch-chips" aria-label="작업">' + p.tasks.map(chChip).join('') + '</ul>' : '')
     + (p.suggestions ? '<ul class="ch-ideas" aria-label="제안">' + p.suggestions.map(function (s) { return chSuggestion(s, p.old); }).join('') + '</ul>' : '')
     + (CH_CUTS[p.cut] ? chLine('idle', CH_CUTS[p.cut]) : '');
@@ -351,6 +381,8 @@ var CH_DOING = {
   start_task: '새 작업을 시작하는 중',
   instruct_task: '작업에 시키는 중',
   pass_answer: '작업에 답을 전하는 중',
+  answer_request: '작업의 요청에 답하는 중',
+  show_results: '결과물을 고르는 중',
   suggest_tasks: '제안을 쓰는 중',
   project_memory: '메모리에 적는 중',
 };
@@ -370,12 +402,21 @@ function chPaint() {
   var i;
   for (i = 0; i < _ch.posts.length; i++) {
     var p = _ch.posts[i];
+    if (chOnlyAnswers(p)) {
+      // Under the first of them, so that the line stays where it is when one more comes.
+      var first = p;
+      var all = p.decided;
+      while (_ch.posts[i + 1] && chOnlyAnswers(_ch.posts[i + 1])) all = all.concat(_ch.posts[++i].decided);
+      rows.push({ k: first.id, h: '<div class="ch-who"><strong>' + esc(ppProject().name) + '</strong><span>' + pjAgo(_ch.posts[i].at) + '</span></div>' + chAnswers(all), c: 'ch-post is-note' });
+      continue;
+    }
     rows.push(p.by === 'person' ? { k: p.id, h: chPerson(p), c: 'ch-post is-person' + (p.mine ? ' is-mine' : '') } : { k: p.id, h: chProject(p), c: 'ch-post' });
   }
   for (i = 0; i < _ch.sending.length; i++) rows.push({ k: 'send:' + _ch.sending[i].id, h: chSending(_ch.sending[i]), c: 'ch-post is-person is-mine' });
   if (_ch.busy) rows.push({ k: 'reply', h: chWriting(), c: 'ch-post' });
   var newest = rows.length ? rows[rows.length - 1].k : '';
   pjPaintRows(pjEl('ch-posts'), rows);
+  chPaintRequests();
   pjShow('ch-loading', !_ch.loaded);
   pjShow('ch-more', _ch.more && _ch.posts.length > 0);
   pjShow('ch-empty', _ch.loaded && !rows.length && !ppArchived());
@@ -384,6 +425,21 @@ function chPaint() {
   _ch.newest = newest;
   if (box.scrollHeight <= box.clientHeight) pjShow('ch-down', false);
   chPaintField();
+}
+// Always the last thing in the conversation, however old they are: what is answered goes.
+function chPaintRequests() {
+  _ch.asked = {};
+  var rows = ppArchived() ? [] : _ch.requests.map(function (r) {
+    var t = ppTask(r.taskId) || { taskId: r.taskId, sessionKey: r.sessionKey };
+    _ch.asked[r.taskId] = tsAskKey(t, r.ask);
+    return {
+      // Another question is another row: what was typed for one is not there for the next.
+      k: 'ask:' + r.taskId + ':' + (r.ask.seen || r.ask.approvalId || r.ask.what || ''),
+      h: '<section class="ts-ask" data-asks="' + escAttr(r.taskId) + '"><button type="button" class="ch-link" data-act="chOpen" data-task="' + escAttr(r.taskId) + '">' + esc(ppTaskName(t)) + '</button>' + tsAskHtml(t, r.ask, 'ch-' + r.taskId) + '</section>',
+    };
+  });
+  pjPaintRows(pjEl('ch-asks'), rows);
+  pjShow('ch-asks', rows.length > 0);
 }
 function chEnd() {
   var box = pjEl('ch-scroll');

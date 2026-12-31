@@ -1678,6 +1678,93 @@ describe('a task beside the chat', () => {
     expect(posts()).toEqual(['KimGo on']);
   });
 
+  it('a request stands in the chat with the buttons of its task, and is answered there', async () => {
+    const choices = [
+      { id: '1', label: 'Yes' },
+      { id: '2', label: 'No' },
+    ];
+    const question = (text: string) => ({ type: 'user_choice', question: text, choices });
+    const ask = (id: string, text: string) => ({
+      taskId: id,
+      sessionKey: `C0PRIVATE-${id}`,
+      ask: { kind: 'question', question: question(text), seen: `q-${id}` },
+    });
+    const permit = {
+      taskId: 't3',
+      sessionKey: 'C0PRIVATE-t3',
+      ask: { kind: 'permission', approvalId: 'approval_1', tool: 'Bash', mine: true, advice: 'approve' },
+    };
+    await open(viewOf([task('t1', 'answer'), task('t2', 'answer'), task('t3', 'answer')]), memoryOf(), {
+      chat: { posts: [], more: false, requests: [ask('t1', 'Merge it?'), ask('t2', 'Deploy it?'), permit] },
+    });
+    await flush();
+    expect(texts('#ch-asks h3')).toEqual(['Merge it?', 'Deploy it?', 'Bash 실행을 승인할까요?']);
+    expect($('#ch-asks pre').textContent).toBe('rm -r build');
+    // Each button answers the request it stands in.
+    $('[data-asks="t2"] .ts-choice[data-id="2"]').click();
+    expect(last()).toMatchObject({
+      url: '/api/dashboard/session/C0PRIVATE-t2/answer-choice',
+      body: { choiceId: '2', label: 'No', question: 'Deploy it?', seen: 'q-t2' },
+    });
+    const own = $('[data-asks="t1"] [data-own="one"]');
+    own.value = 'after the tests';
+    own.dispatchEvent(new dom.Event('input', { bubbles: true }));
+    $('[data-asks="t1"] [data-fk="ask-one"]').click();
+    expect(last()).toMatchObject({ url: '/api/dashboard/session/C0PRIVATE-t1/answer-choice', body: { label: 'after the tests' } });
+    $('[data-asks="t3"] [data-fk="ask-yes"]').click();
+    await flush();
+    expect(last()).toMatchObject({
+      url: '/api/dashboard/session/C0PRIVATE-t3/permission',
+      body: { approvalId: 'approval_1', decision: 'approve' },
+    });
+    // Answered, it goes; what is typed for another one stays.
+    server.chat = { posts: [], more: false, requests: [ask('t1', 'Merge it?')] };
+    await last().answer(200, { ok: true });
+    expect(texts('#ch-asks h3')).toEqual(['Merge it?']);
+    expect($('[data-asks="t1"] [data-own="one"]').value).toBe('after the tests');
+    await push({ type: 'chat', chat: { posts: [], more: false } });
+    expect(shown('#ch-asks')).toBe(false);
+  });
+
+  it('what the project answered by itself is one quiet line that opens, and results are under the post', async () => {
+    const decided = (what: string, more: Json = {}) => ({
+      taskId: 't1',
+      kind: 'question',
+      what,
+      answer: 'blue',
+      because: 'The logo is blue.',
+      at: 1,
+      state: 'done',
+      ...more,
+    });
+    const post = (id: string, more: Json) => ({ id, at: 1, by: 'project', text: '', ...more });
+    const chat = {
+      more: false,
+      posts: [
+        post('a1', { decided: [decided('Colour?')] }),
+        post('a2', { decided: [decided('Bash', { kind: 'permission', answer: 'approve', said: { words: '배포해', at: 1 } })] }),
+        post('a3', {
+          text: 'Done.',
+          results: [
+            { taskId: 't1', kind: 'pr', title: 'The fix', url: 'https://github.com/o/r/pull/1', state: 'merged' },
+            { taskId: 't1', kind: 'image', title: 'Shot', artifact: { id: 'f 1', conversationId: 'c1' } },
+            { taskId: 't1', kind: 'link', title: 'Bad', url: 'javascript:alert(1)' },
+          ],
+        }),
+      ],
+    };
+    await open(viewOf([task('t1', 'running')]), memoryOf(), { chat });
+    await flush();
+    expect(all('#ch-posts > li')).toHaveLength(2);
+    expect(texts('.ch-decided summary')).toEqual(['작업의 요청 2건을 대신 처리했습니다']);
+    expect(texts('.ch-decided li')).toEqual([
+      'Task t1Colour?질문에 답했습니다: blueThe logo is blue.',
+      'Task t1Bash실행을 승인했습니다시킨 말: “배포해”',
+    ]);
+    expect(texts('.ch-made')).toEqual(['PRThe fix병합됨', '그림Shot']);
+    expect($('.ch-made img').getAttribute('src')).toBe('/api/dashboard/session/c1/artifacts/f%201/content');
+  });
+
   it('a question is answered with a press, and a form only when it is whole', async () => {
     const choices = [
       { id: '1', label: 'Both', description: 'at once' },

@@ -451,6 +451,8 @@ export class ProjectChats {
       }
       if (!due.length) return;
       chat.reminded(due);
+      // The page shows them by now, whatever the project is busy with.
+      this.changed(projectId);
       for (const [userId, waits] of people) {
         this.host
           .remind(project, userId, waits)

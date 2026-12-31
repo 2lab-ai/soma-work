@@ -19,12 +19,14 @@ import { newTaskRefusal } from '../projects/access';
 import { byNumber, type ProjectTaskView } from '../projects/board';
 import { seesPost, seesTask } from '../projects/chat/access';
 import { getProjectChats } from '../projects/chat/active';
+import { INSTRUCTIONS } from '../projects/chat/requests';
 import type { ProjectChats } from '../projects/chat/service';
-import type { ChatPost, ChatTaskRef } from '../projects/chat/store';
+import type { ChatPost, ChatState, ChatTaskRef } from '../projects/chat/store';
 import { type Project, projectVault } from '../projects/vault';
 import { adminModeOpts, ownerNameOf } from './dashboard';
 import { NEW_TASK_BODY_LIMIT, NEW_TASK_LIMITS, parseAttachments } from './new-task';
 import { isRequestId } from './once-per-request';
+import { askOfTask } from './project-task';
 import { type BoardOf, boardsOnce } from './project-views';
 import type { OnProject, RunOnProject } from './projects-routes';
 
@@ -38,13 +40,15 @@ type OnProjectRoute = (
 const PAGE = 60;
 
 interface Seeing {
+  /** They read the project's instructions too. */
+  inside: boolean;
   viewer: ProjectViewer;
   project: Project;
   tasks: ReadonlyMap<string, ProjectTaskView>;
 }
 
-function seeing(viewer: ProjectViewer, project: Project, boardOf: BoardOf): Seeing {
-  return { viewer, project, tasks: byNumber(boardOf(project)) };
+function seeing(viewer: ProjectViewer, { project, inside }: SeenProject, boardOf: BoardOf): Seeing {
+  return { viewer, project, inside, tasks: byNumber(boardOf(project)) };
 }
 
 /** A task under a post, for someone who may see it. One without a number is known by its thread. */
@@ -54,8 +58,10 @@ function refSeen({ viewer, project, tasks }: Seeing, ref: Pick<ChatTaskRef, 'tas
 }
 
 /** `old`: of an older file. It is only read there: nobody asks it again or starts its suggestions. */
-function postJson(see: Seeing, post: ChatPost, old: boolean) {
-  const { userId, state, error, files, cut, answers } = post;
+function postJson(see: Seeing, state: Readonly<ChatState>, post: ChatPost, old: boolean) {
+  const { userId, error, files, cut, answers } = post;
+  const decided = decidedSeen(see, state, post.decided);
+  const results = resultsSeen(see, post.results);
   const tasks = post.tasks?.filter((ref) => refSeen(see, ref));
   const suggestions = post.suggestions?.filter(({ taskId }) => !taskId || refSeen(see, { taskId }));
   return {
@@ -64,7 +70,7 @@ function postJson(see: Seeing, post: ChatPost, old: boolean) {
     by: post.by,
     text: post.text,
     ...(old ? { old: true as const } : {}),
-    ...(post.by === 'person' ? { name: ownerNameOf(userId), state } : {}),
+    ...(post.by === 'person' ? { name: ownerNameOf(userId), state: post.state } : {}),
     ...(post.by === 'person' && userId === see.viewer.userId ? { mine: true as const } : {}),
     // The page's own copy of what it sent goes when this comes.
     ...(post.requestId && userId === see.viewer.userId ? { requestId: post.requestId } : {}),
@@ -73,6 +79,8 @@ function postJson(see: Seeing, post: ChatPost, old: boolean) {
     ...(answers?.length ? { answers } : {}),
     ...(cut ? { cut } : {}),
     ...(tasks?.length ? { tasks } : {}),
+    ...(decided?.length ? { decided } : {}),
+    ...(results?.length ? { results } : {}),
     ...(suggestions?.length
       ? {
           suggestions: suggestions.map((each) => {
@@ -90,6 +98,47 @@ function postJson(see: Seeing, post: ChatPost, old: boolean) {
   };
 }
 
+/** What the project answered, for whoever sees the task; the person's words only for who sees where they wrote them. */
+function decidedSeen(see: Seeing, { posts }: Readonly<ChatState>, decided: ChatPost['decided']) {
+  return decided
+    ?.filter(({ taskId }) => refSeen(see, { taskId }))
+    .map(({ said, ...each }) => {
+      const post = said && posts.find(({ id }) => id === said.postId);
+      const open = said?.postId === INSTRUCTIONS ? see.inside : !!post && seesPost(see.viewer, see.project, post, see.tasks);
+      return { ...each, ...(said ? { said: { at: said.at, ...(open ? { words: said.words } : {}) } } : {}) };
+    });
+}
+
+/** What tasks made, with how a pull request stands now. */
+const resultsSeen = (see: Seeing, results: ChatPost['results']) =>
+  results
+    ?.filter(({ taskId }) => refSeen(see, { taskId }))
+    .map((each) => {
+      const state = see.tasks.get(each.taskId)?.links.find(({ url }) => url === each.url)?.state;
+      return { ...each, ...(state ? { state } : {}) };
+    });
+
+/**
+ * The requests this viewer can answer now, each as its task shows it: those the project has left to its person, and
+ * what a person has to do with their own hands, which no project does for them.
+ */
+function requestsSeen(chats: ProjectChats, { viewer, project, tasks }: Seeing) {
+  if (project.status !== 'active') return [];
+  const open = new Set([...chats.requests(project.id).keys()].map((name) => tasks.get(name)?.taskId ?? name));
+  return [...new Set(tasks.values())].flatMap((task) => {
+    if (task.group !== 'answer' || !seesTask(viewer, project, task)) return [];
+    const asked = askOfTask(viewer, task.taskId);
+    if (!asked) return [];
+    const { ask } = asked;
+    const byHand = ask.kind === 'card' && ask.what === 'user-action';
+    const may =
+      ask.kind === 'permission'
+        ? ask.mine === true || viewer.isAdmin === true
+        : projectVault().mayInstruct(project, viewer.userId, task.taskId);
+    return may && (byHand || open.has(task.taskId)) ? [{ taskId: task.taskId, ...asked }] : [];
+  });
+}
+
 const NOTHING_YET = { posts: [], more: false };
 
 /** The last posts the viewer sees, or those before one of them. None: the bot's chats are not up yet. */
@@ -99,9 +148,10 @@ export function chatView(viewer: ProjectViewer, seen: SeenProject, boardOf: Boar
   if (!chats) return undefined;
   const chat = chats.chat(project.id);
   if (!chat.exists()) return NOTHING_YET;
-  const see = seeing(viewer, project, boardOf);
+  const see = seeing(viewer, seen, boardOf);
   const visible = (post: ChatPost) => seesPost(viewer, project, post, see.tasks);
-  const { turn, rolled, posts } = chat.read();
+  const state = chat.read();
+  const { turn, rolled, posts } = state;
   const endIn = (all: readonly ChatPost[]) =>
     before === undefined ? all.length : all.findIndex((post) => post.id === before);
   let all = posts.filter(visible);
@@ -109,9 +159,11 @@ export function chatView(viewer: ProjectViewer, seen: SeenProject, boardOf: Boar
   let left = rolled;
   for (; left > 0 && endIn(all) <= PAGE; left -= 1) all = [...chat.olderFile(left).filter(visible), ...all];
   const end = Math.max(endIn(all), 0);
+  const requests = before === undefined ? requestsSeen(chats, see) : [];
   return {
-    posts: all.slice(Math.max(end - PAGE, 0), end).map((post) => postJson(see, post, !posts.includes(post))),
+    posts: all.slice(Math.max(end - PAGE, 0), end).map((post) => postJson(see, state, post, !posts.includes(post))),
     more: end > PAGE || left > 0,
+    ...(requests.length ? { requests } : {}),
     ...(turn
       ? { busy: { turn: turn.id, kind: turn.kind, at: turn.at, stops: mayStop(viewer, project, turn.userId) } }
       : {}),
@@ -250,9 +302,9 @@ export function registerProjectChatRoutes(
   server.get<OnProject>(
     '/api/projects/:id/chat/files/:file',
     read,
-    onChat((chats, project, request, reply, viewer) => {
+    onChat((chats, project, request, reply, viewer, seen) => {
       const chat = chats.chat(project.id);
-      const see = seeing(viewer, project, boardsOnce());
+      const see = seeing(viewer, seen, boardsOnce());
       const has = (post: ChatPost) => post.files?.some((file) => file.id === request.params.file);
       const post = chat.exists() ? (chat.read().posts.find(has) ?? chat.older().find(has)) : undefined;
       const file = post?.files?.find(({ id }) => id === request.params.file);

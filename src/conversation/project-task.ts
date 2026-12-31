@@ -58,6 +58,8 @@ export interface TaskPost {
   mine?: true;
   /** The project's chat sent it: `text` is the person's words, `added` what the project wrote with them. */
   fromChat?: true;
+  /** … and `text` is the project's own: its answer to a question of the task. */
+  decided?: true;
   added?: string;
   /** Names of the files that came with it. */
   files?: string[];
@@ -192,10 +194,19 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean,
     name: (turn.userId ? ownerNameOf(turn.userId) : '') || turn.userName || '',
     ...(turn.userId === viewer.userId ? { mine: true as const } : {}),
     ...(order ? { fromChat: true as const } : {}),
+    ...(order?.decided ? { decided: true as const } : {}),
     ...(order?.added ? { added: order.added } : {}),
     ...(turn.attachments?.length ? { files: turn.attachments.map(({ name }) => name) } : {}),
     ...refOf(turn, viewer),
   };
+}
+
+/** What a task asks now, as this viewer gets it, and the session an answer goes to. None: nothing, or it is closed. */
+export function askOfTask(viewer: ProjectViewer, taskId: string): { sessionKey: string; ask: TaskAsk } | undefined {
+  const sessionKey = sessionKeyOfTask(taskId);
+  const live = sessionKey ? liveCardOf(sessionKey) : undefined;
+  const ask = live && live.session.trashed !== true ? askOf(live, viewer) : undefined;
+  return sessionKey && ask ? { sessionKey, ask } : undefined;
 }
 
 function askOf(live: NonNullable<ReturnType<typeof liveCardOf>>, viewer: ProjectViewer): TaskAsk | undefined {
