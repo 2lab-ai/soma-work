@@ -37,7 +37,8 @@ export interface TaskNow {
   queue: { id: string; text: string; epoch: number }[];
   turnEpoch: number;
   /** Instructions of others that wait for its owner. */
-  letIn: { id: string; from: string; text: string }[];
+  /** `revision`: how many instructions of theirs it shows; an answer is for those, and not for one that came since. */
+  letIn: { id: string; from: string; text: string; revision: number }[];
   /** It waits in its person's own line for another task to end. */
   line?: string;
 }
@@ -108,7 +109,9 @@ const letIn =
   (decision: 'approve' | 'deny') =>
   ({ letIn: all }: TaskNow, { id }: ActArgs): Ask | string => {
     const item = all.find((each) => each.id === id) ?? (all.length === 1 ? all[0] : undefined);
-    return item ? post('/instruction-approval', { requestId: item.id, decision }) : all.length ? NO_ID : 'None waits.';
+    if (!item) return all.length ? NO_ID : 'None waits.';
+    const { id: requestId, revision } = item;
+    return post('/instruction-approval', { requestId, decision, revision });
   };
 const processAct =
   (op: 'pause' | 'resume') =>

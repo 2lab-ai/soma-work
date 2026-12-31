@@ -76,6 +76,7 @@ export function taskNowOf(
       id: each.requestId,
       from: each.requesterName ?? each.requesterId,
       text: each.preview,
+      revision: each.count,
     })),
     ...(userQueue ? { line: userQueue.entryId } : {}),
   };
