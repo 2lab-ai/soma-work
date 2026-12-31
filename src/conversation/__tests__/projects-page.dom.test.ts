@@ -2010,6 +2010,25 @@ describe('a task beside the chat', () => {
     expect($('#ts-composer').value).toBe('Go on\n\nfrom there');
   });
 
+  it('what another window makes of the words a refusal gave back is what the task shows', async () => {
+    await open(viewOf([task('t1', 'running'), task('t2', 'running')]), memoryOf(), {
+      talks: { t1: { posts: [] }, t2: { posts: [] } },
+    });
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    await write('Go on');
+    const refused = last();
+    click('.pt-title[data-task="t2"]');
+    await flush();
+    await refused.answer(409, { error: 'full' });
+    const key = Object.keys(localStorage).find((each) => /^soma-project-task:.*:t1$/.test(each)) as string;
+    const kept = JSON.parse(localStorage.getItem(key) as string);
+    localStorage.setItem(key, JSON.stringify({ ...kept, text: 'Go on, but slowly' }));
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    expect($('#ts-composer').value).toBe('Go on, but slowly');
+  });
+
   it('one that had arrived further back than what is shown here is over', async () => {
     await openOne({ posts: [said('z')] });
     await write('Go on');

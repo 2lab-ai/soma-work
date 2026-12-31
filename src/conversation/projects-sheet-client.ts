@@ -481,7 +481,10 @@ function tsGiveBack(taskId, item, why, byHand) {
     kept.sending = kept.sending.filter(function (s) { return s.id !== item.id; });
   });
   if (there && _ts.at === taskId) _ts.base = text;
-  else if (there) _ts.drafts[taskId].text = now;
+  else if (there) {
+    _ts.drafts[taskId].text = now;
+    _ts.drafts[taskId].stored = true;
+  }
   tsPaint();
 }
 function tsItem(btn) {
