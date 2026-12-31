@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="#슬랙에서-시키기">슬랙에서 시키기</a> · <a href="#대시보드에서-확인하기">대시보드에서 확인</a> · <a href="#카드에서-이어서-시키기">이어서 시키기</a> · <a href="#지켜보기">지켜보기</a> · <a href="#대시보드에서-바로-시키기">바로 시키기</a> · <a href="#끼어들기">끼어들기</a> · <a href="#실행하기">실행하기</a> · <a href="#문서">문서</a> · <a href="./README.md">English</a>
+  <a href="#슬랙에서-시키기">슬랙에서 시키기</a> · <a href="#대시보드에서-확인하기">대시보드에서 확인</a> · <a href="#카드에서-이어서-시키기">이어서 시키기</a> · <a href="#지켜보기">지켜보기</a> · <a href="#대시보드에서-바로-시키기">바로 시키기</a> · <a href="#끼어들기">끼어들기</a> · <a href="#프로젝트-실험">프로젝트</a> · <a href="#실행하기">실행하기</a> · <a href="#문서">문서</a> · <a href="./README.md">English</a>
 </p>
 
 [![41초 데모 영상: 슬랙에서 시킨 일이 대시보드에 카드로 뜨고, 카드에서 이어서 시키면 작업 목록과 작업 로그가 움직이고, 말로도 일을 맡긴다](assets/readme/ko/demo-poster.png)](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-v0.3-demo-ko.mp4)
@@ -24,9 +24,9 @@
 
 <p align="center"><sub>▶ <a href="https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-llmux-demo-ko.mp4">실제 사용 데모, 73초</a>: 슬랙에서 시키고, 카드에서 이어 가고, 말로 맡기고, 여러 모델에 나눠 맡기고, 요청 원문과 비용까지 봅니다. ▶ <a href="https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-x-llmux-ko.mp4">soma-work × llmux, 51초</a>: 에이전트의 모든 호출은 <a href="https://github.com/2lab-ai/llmux">llmux</a>를 거치고, 하나하나 열어 볼 수 있습니다. (영문판: <a href="https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-llmux-demo-en.mp4">데모</a> · <a href="https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-x-llmux-en.mp4">soma-work × llmux</a>)</sub></p>
 
-![soma-work 대시보드: 응답 필요·실행 중·완료 세 열에 작업 카드가 놓이고, 카드마다 상태·PR·비용·슬랙 채널이 보인다](assets/readme/ko/board.png)
+![soma-work 대시보드: 맨 위에 프로젝트가 있고, 그 아래 응답 필요·실행 중·완료 세 열에 작업 카드가 놓인다. 카드마다 상태·슬랙 채널·비용이 보이고, 질문에 버튼으로 답하는 카드와 PR·TL;DR이 붙은 카드가 있다](assets/readme/ko/board.png)
 
-<sub>실제 대시보드 화면입니다. 이 저장소 카드만 걸러 보여 주고, 비공개 카드는 숨겼습니다.</sub>
+<sub>예시 데이터로 찍은 대시보드입니다. 아래 녹화들은 2026년 11월의 실제 세션이라, 화면의 작은 부분은 지금과 조금 다를 수 있습니다.</sub>
 
 ## 슬랙에서 시키기
 
@@ -51,12 +51,14 @@
 - **대화:** 내 지시와 에이전트의 답이 차례로 보입니다.
 - **작업:** 에이전트의 계획. 단계마다 완료·진행 중·대기가 표시됩니다.
 - **작업 로그:** 도구 호출 하나하나가 실행되는 대로, 작업별로 묶여 쌓입니다(내 작업만, 관리자는 전부).
+- **변경점:** 그 작업이 코드에서 바꾼 것을 봅니다.
 
 ![카드를 열면 대화, 작업 목록, 라이브 작업 로그 순서로 보인다](assets/readme/ko/work.gif)
 
 ## 대시보드에서 바로 시키기
 
 - **새 작업:** 쓰고 **작업 시작**을 누릅니다. 고른 채널에 슬랙 스레드가 생깁니다.
+- **계획:** 새 작업에서 켜면 에이전트가 계획부터 씁니다. 내가 시작해야 일이 시작됩니다.
 - **받아쓰기:** 새 작업이나 카드 입력창에서 누르고 말하면, 말하는 대로 글자가 써집니다.
 
 ![새 작업에 지시를 입력해 보내면, 같은 문장 그대로 카드가 보드에 올라온다](assets/readme/ko/ask.gif)
@@ -74,6 +76,19 @@
 - 작업의 PR·이슈·문서가 카드에 붙습니다. PR과 이슈는 상태도 보입니다.
 - 일이 끝나면 TL;DR이 붙습니다.
 - 카드마다 비용·토큰·모델이 보입니다.
+
+## 프로젝트 (실험)
+
+며칠에 걸쳐 작업이 여럿 필요한 일을 위한 것입니다. 채팅 하나가 일을 나눠 시키고 결과를 알려 줍니다.
+
+[![프로젝트: 채팅에 한 번 시키면 작업 둘이 생기고, 둘 다 끝나면 글 하나로 알려 준다](assets/readme/ko/projects.gif)](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-ko.mp4)
+
+- **한 번만 말합니다.** 프로젝트가 작업을 새로 시작하거나, 그 일을 아는 작업에 이어서 시킵니다.
+- **한곳에서 듣습니다.** 작업이 끝나거나 내가 할 일이 생기면 같은 채팅에서 알려 줍니다.
+- **기억합니다.** 모든 작업이 프로젝트의 목표와 지침, 메모리에서 시작합니다.
+- **결정은 내가 합니다.** 나 대신 승인하지 않고, 동료의 지시는 내가 허락할 때까지 기다립니다.
+
+▶ [프로젝트 영상, 49초](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-ko.mp4) ([영문 UI](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-en.mp4)). 예시 데이터로 찍었습니다. 답변은 미리 써 둔 것이고, 작업은 실제로 일하지 않습니다. **[프로젝트가 무엇이고 어떻게 써 보는지](docs/misc/guides/projects.ko.md)**. 기본은 꺼져 있습니다. 봇에게 `projects on`을 보내면 켜집니다.
 
 ## 실행하기
 
@@ -106,6 +121,7 @@ soma-work의 에이전트 워크플로우 `zworkflow`는 Claude Code 플러그�
 ## 문서
 
 - [soma-work 실행](docs/misc/guides/setup.ko.md): 설치, 설정, 배포, GitHub, 문제 해결
+- [프로젝트](docs/misc/guides/projects.ko.md): 일 하나에 채팅 하나 (실험)
 - [명령어](docs/misc/guides/commands.ko.md): `/z`, `%`, `$`, 접두어 없는 명령어
 - [기능과 아키텍처](docs/misc/guides/features.ko.md): 기능 전체
 - [soma-work 개발](docs/misc/guides/contributing.ko.md): 프로젝트 구조, 설계 원칙, 테스트

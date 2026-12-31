@@ -17,7 +17,7 @@ var CH_WAIT_MS = 90000;
 var CH_NEAR = 120;
 // posts: every one the page has, the oldest first. sending: what the server has not taken yet, { id, text, files, at,
 // state, error }. reply: what is being written, { text, doing }.
-var _ch = { posts: [], more: false, reached: false, busy: null, reply: null, sending: [], line: Promise.resolve(), seen: 0, loaded: false, md: null, follow: true };
+var _ch = { posts: [], more: false, reached: false, busy: null, reply: null, sending: [], line: Promise.resolve(), seen: 0, loaded: false, wrote: '', md: null, follow: true };
 
 // ── What came from the server ──
 function chTake(chat) {
@@ -35,7 +35,7 @@ function chTake(chat) {
   if (!_ch.busy) _ch.reply = null;
   _ch.loaded = true;
   _ch.sending = _ch.sending.filter(function (s) { return !pjFind(next, 'requestId', s.id); });
-  chKeep();
+  chKeep(function (kept) { kept.sending = kept.sending.filter(function (s) { return !pjFind(next, 'requestId', s.id); }); });
   chPaint();
 }
 function chMessage(m) {
@@ -70,30 +70,85 @@ PJ_ACTS.chMore = async function (btn) {
 
 // ── Saying something ──
 function chStore() {
-  return 'soma-project-chat:' + _pp.id;
+  return 'soma-project-chat:' + _pjMe + ':' + _pp.id;
 }
-function chKeep() {
-  var box = pjEl('ch-composer');
-  var kept = {
-    text: (box && box.value) || '',
-    // Files are not kept: without them the words come back to be sent anew.
-    sending: _ch.sending.map(function (s) { return { id: s.id, text: s.text, at: s.at, files: s.files.length }; }),
-  };
+// Every window of the same person has the one store: so each change is made to what is there, never to all of it.
+// Whether it is there now.
+function chKeep(change) {
+  if (!_pjMe) return false;
+  var kept = chKept(chStore());
+  kept = { text: typeof kept.text === 'string' ? kept.text : '', sending: (Array.isArray(kept.sending) ? kept.sending : []).filter(Boolean) };
+  var was = JSON.stringify(kept);
+  change(kept);
   try {
+    if (JSON.stringify(kept) === was) return true;
     if (!kept.text && !kept.sending.length) localStorage.removeItem(chStore());
     else localStorage.setItem(chStore(), JSON.stringify(kept));
-  } catch (_e) {}
+    return true;
+  } catch (_e) { return false; }
 }
+function chKeepText() {
+  var box = pjEl('ch-composer');
+  _ch.wrote = (box && box.value) || '';
+  return chKeep(function (kept) { kept.text = (box && box.value) || ''; });
+}
+function chKeepItems(items, text) {
+  return chKeep(function (kept) {
+    items.forEach(function (s) {
+      // Files are not kept: without them the words come back to be sent anew.
+      kept.sending = kept.sending.filter(function (each) { return each.id !== s.id; }).concat({ id: s.id, text: s.text, at: s.at, files: s.files.length, old: s.old });
+    });
+    if (text !== undefined) kept.text = text;
+  });
+}
+function chKept(key) {
+  try { return JSON.parse(localStorage.getItem(key) || 'null') || {}; } catch (_e) { return {}; }
+}
+// Before this it was kept for whoever used the browser. Whose it is nobody can tell any more: it is shown to nobody and
+// goes nowhere by itself, until somebody asks for it or puts it away.
+function chOldStore() {
+  return 'soma-project-chat:' + _pp.id;
+}
+function chOld() {
+  var kept = chKept(chOldStore());
+  var sending = (Array.isArray(kept.sending) ? kept.sending : []).filter(function (s) { return !!s && typeof s.text === 'string' && !!s.text; });
+  // One that may have arrived keeps its number, or it would be said twice. Without its files it can only be written anew.
+  var again = sending.filter(function (s) { return !s.files && /^pj-[0-9a-f]+$/.test(String(s.id)); });
+  var words = sending.filter(function (s) { return again.indexOf(s) < 0; }).map(function (s) { return s.text; }).concat(typeof kept.text === 'string' ? kept.text : '');
+  return { again: again, text: words.filter(Boolean).join('\n\n') };
+}
+function chOldGone() {
+  try { localStorage.removeItem(chOldStore()); } catch (_e) {}
+  chPaint();
+}
+function chUnsure(s) {
+  return { id: s.id, text: s.text, at: Number(s.at) || Date.now(), files: [], old: true, state: 'failed', error: '보냈는지 확인하지 못했습니다' };
+}
+PJ_ACTS.chOldTake = function () {
+  var box = pjEl('ch-composer');
+  var old = chOld();
+  box.value = tsBoth(old.text, box.value || '');
+  old.again.forEach(function (s) {
+    if (!pjFind(_ch.sending, 'id', s.id)) _ch.sending.push(chUnsure(s));
+  });
+  // Only what is kept here by now is taken from there.
+  if (chKeepItems(_ch.sending, box.value)) chOldGone();
+  chPaint();
+  box.focus();
+};
+PJ_ACTS.chOldDrop = async function () {
+  if (await confirmDialog({ title: '전에 쓰던 글을 지울까요?', body: '이 브라우저에서 이 프로젝트에 쓰다 만 글입니다. 지우면 되돌릴 수 없습니다.', action: '지우기', danger: true })) chOldGone();
+};
 function chRestore() {
-  var kept = null;
-  try { kept = JSON.parse(localStorage.getItem(chStore()) || 'null'); } catch (_e) {}
-  kept = kept || {};
+  var kept = chKept(chStore());
   var text = typeof kept.text === 'string' ? kept.text : '';
   var sending = Array.isArray(kept.sending) ? kept.sending : [];
   for (var i = 0; i < sending.length; i++) {
     var s = sending[i];
     if (!s || typeof s.text !== 'string' || !/^pj-[0-9a-f]+$/.test(String(s.id))) continue;
     if (s.files) { text = [text, s.text].filter(Boolean).join('\n\n'); continue; }
+    // One that nobody can tell the writer of goes only when somebody presses, also after a reload.
+    if (s.old === true) { _ch.sending.push(chUnsure(s)); continue; }
     var item = { id: s.id, text: s.text, at: Number(s.at) || Date.now(), files: [], state: 'sending', error: '' };
     _ch.sending.push(item);
     chQueue(item);
@@ -146,7 +201,11 @@ function chGiveBack(item, why) {
   if (!box.value) box.value = item.text;
   if (item.files.length && box.addFiles) box.addFiles(item.files);
   chNote('fail', why);
-  chKeep();
+  chKeep(function (kept) {
+    kept.sending = kept.sending.filter(function (s) { return s.id !== item.id; });
+    // Written in another window since: it stays, after this.
+    kept.text = kept.text && kept.text !== box.value && kept.text !== item.text ? tsBoth(box.value, kept.text) : box.value;
+  });
   chPaint();
 }
 function chSay(text, files) {
@@ -154,7 +213,9 @@ function chSay(text, files) {
   var item = { id: chNewId(), text: text, files: files || [], at: Date.now(), state: 'sending', error: '' };
   _ch.sending.push(item);
   _ch.follow = true;
-  chKeep();
+  // The field is empty now, and so is what this window has kept of it; another one's writing stays.
+  if (chKept(chStore()).text === _ch.wrote) { _ch.wrote = pjEl('ch-composer').value || ''; chKeepItems([item], _ch.wrote); }
+  else chKeepItems([item]);
   chPaint();
   chQueue(item);
 }
@@ -359,26 +420,40 @@ function chPaintField() {
     box._chData = key;
     box.data = data;
   }
-  pjPaint(pjEl('ch-about'), ppArchived() || !guest ? '' : admin ? '<p>관리자 모드라서 묻지 않고 바로 답합니다. 지시한 작업의 허락 목록에 내 이름이 올라갑니다.</p>'
-    : '<p>프로젝트를 만든 ' + esc(ppOwnerName()) + '님에게 먼저 묻습니다. 허락하면 내 계정과 비용으로 답하고 작업을 시킵니다.</p>' + (_pjAdmin ? peAdminBtn() : ''));
+  var old = !_pjMe || ppArchived() || !(chOld().text || chOld().again.length) ? '' : '<p>' + '이 브라우저에 전에 쓰다 만 글이 있습니다. 누가 썼는지는 알 수 없습니다.' + '</p><button type="button" class="ui-btn is-sm" data-act="chOldTake">' + '불러오기' + '</button><button type="button" class="ui-btn is-sm" data-act="chOldDrop">' + '지우기' + '</button>';
+  pjPaint(pjEl('ch-about'), old + (ppArchived() || !guest ? '' : admin ? '<p>관리자 모드라서 묻지 않고 바로 답합니다. 지시한 작업의 허락 목록에 내 이름이 올라갑니다.</p>'
+    : '<p>프로젝트를 만든 ' + esc(ppOwnerName()) + '님에게 먼저 묻습니다. 허락하면 내 계정과 비용으로 답하고 작업을 시킵니다.</p>' + (_pjAdmin ? peAdminBtn() : '')));
 }
 PJ_ACTS.chOpen = function (el) {
   tsOpen(el.getAttribute('data-task'));
 };
 
-function chInit() {
+// Whose the page is, is known only a moment after it: then what they had written is there again, and goes on its way.
+function chWhose() {
   var box = pjEl('ch-composer');
   var kept = chRestore();
-  if (kept) {
-    // Before the element is there its text is what it starts with.
-    if (window.customElements && customElements.whenDefined && !customElements.get('ui-composer')) customElements.whenDefined('ui-composer').then(function () { if (!box.value) box.value = kept; });
-    else box.value = kept;
+  function put() {
+    if (kept) box.value = tsBoth(kept, box.value || '');
+    // What came back is here now, and in one place: without their files they are words to send anew.
+    _ch.wrote = box.value || '';
+    chKeep(function (all) {
+      all.text = _ch.wrote;
+      all.sending = all.sending.filter(function (s) { return !s.files; });
+    });
+    chKeepItems(_ch.sending);
   }
+  // Before the element is there its text is what it starts with.
+  if (window.customElements && customElements.whenDefined && !customElements.get('ui-composer')) customElements.whenDefined('ui-composer').then(put);
+  else put();
+  chPaint();
+}
+function chInit() {
+  var box = pjEl('ch-composer');
   box.addEventListener('ui-submit', function (e) {
     if (ppArchived()) { e.preventDefault(); return; }
     chSay(e.detail.text, e.detail.files);
   });
-  box.addEventListener('ui-input', function () { chNote('', ''); chKeep(); });
+  box.addEventListener('ui-input', function () { chNote('', ''); chKeepText(); });
   var list = pjEl('ch-scroll');
   list.addEventListener('scroll', function () {
     _ch.follow = list.scrollHeight - list.scrollTop - list.clientHeight < CH_NEAR;
@@ -387,7 +462,7 @@ function chInit() {
   // Pictures and fonts come later than the words.
   if (window.ResizeObserver) new ResizeObserver(function () { if (_ch.follow) chEnd(); }).observe(pjEl('ch-posts'));
   var lib = pjEl('ch-posts').getAttribute('data-md');
-  if (lib) import(lib).then(function (md) { _ch.md = md; chPaint(); }).catch(function () {});
+  if (lib) import(lib).then(function (md) { _ch.md = md; chPaint(); tsPaint(); }).catch(function () {});
   chRead();
 }
 `;

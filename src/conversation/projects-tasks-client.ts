@@ -70,6 +70,7 @@ function ppPaint() {
   crPaint();
   usPaint();
   pjMeasureClamps();
+  tsWarmRows();
 }
 
 // ── The projects beside it ──
@@ -207,6 +208,8 @@ PJ_ACTS.ppReopen = async function (btn) {
   await pjRefresh();
   pjToast({ title: '작업을 다시 열었습니다', description: '하던 대화가 이어집니다. 작업 폴더의 파일은 되돌아오지 않습니다', tone: 'success', duration: 6000 });
   tsOpen(String(r.data.taskId || id));
+  // Under the number it had it was open already, as a closed one.
+  tsRead();
 };
 
 // ── Settings, archiving and deleting ──
@@ -271,8 +274,14 @@ async function ppDelete() {
 // ── What stands beside the chat, a tab each. On a narrow page the chat is the first of them ──
 var PP_TABS = ['chat', 'tasks', 'context', 'crons', 'usage', 'people'];
 var PP_WIDE = window.matchMedia ? window.matchMedia('(min-width: 900px)') : { matches: true };
+// The row may be wider than its place, and scrolls: the tab that is chosen is always in sight.
+function ppShowTab() {
+  var on = pjEl('pp-tabs').querySelector('[aria-selected="true"]');
+  if (on && !on.hidden && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
 function ppTab(id, focus) {
   _pp.tab = id;
+  _pp.rowMoved = false;
   // Where the chat has a place of its own, its tab is the tasks'.
   var shown = id === 'chat' && PP_WIDE.matches ? 'tasks' : id;
   pjEl('pp').setAttribute('data-tab', shown);
@@ -283,6 +292,7 @@ function ppTab(id, focus) {
     tabs[i].tabIndex = on ? 0 : -1;
     if (on && focus) tabs[i].focus();
   }
+  ppShowTab();
   pjMeasureClamps();
   if (shown === 'chat' && _ch.follow) chEnd();
 }
@@ -291,22 +301,39 @@ function ppStep(by) {
   var at = 0;
   for (var i = 0; i < tabs.length; i++) if (tabs[i].getAttribute('aria-selected') === 'true') at = i;
   var next = tabs[(at + by + tabs.length) % tabs.length];
-  if (next) ppTab(next.getAttribute('data-tab'), true);
+  if (!next) return;
+  ppGo(next.getAttribute('data-tab'), true);
+}
+// Another tab, by a press or by its keys: it leaves the task that is open, and the address says so.
+function ppGo(id, focus) {
+  var to = id === 'chat' || (id === 'tasks' && PP_WIDE.matches) ? '' : id;
+  // Back to where the task was opened from: its step is undone, not followed by another of the same.
+  var back = !!_ts.id && _ts.from === to;
+  if (_ts.id) tsHide();
+  ppTab(id, focus);
+  if (back) history.back();
+  else ppHash(to);
 }
 PJ_ACTS.ppTab = function (el) {
   var id = el.getAttribute('data-tab');
-  // The tab again goes back from the task that is open to the list.
-  if (id === 'tasks' && _ts.id) tsClose();
-  ppTab(id);
-  ppHash(id === 'chat' || (id === 'tasks' && PP_WIDE.matches) ? '' : id);
+  // The tab again goes back from the task that is open to the list, as its own way back does. Any other leaves it.
+  if (_ts.id && id === 'tasks') { tsClose(); return; }
+  ppGo(id);
 };
-function ppHash(what) {
-  try { history.replaceState(null, '', location.pathname + (what ? '#' + what : '')); } catch (_e) {}
+// step: the browser's own way back leads to what was there before.
+// from: where a step of its own leads back to; the browser keeps it with the step, also for its way forward.
+function ppHash(what, step, from) {
+  try { history[step ? 'pushState' : 'replaceState'](step || (what.indexOf('task=') === 0 && typeof from === 'string') ? { from: from } : what === location.hash.slice(1) ? history.state : null, '', location.pathname + (what ? '#' + what : '')); } catch (_e) {}
 }
 // The address says what stands beside the chat: a tab, or a task (#task=<its number>).
 function ppFromHash() {
   var at = location.hash.slice(1);
-  if (at.indexOf('task=') === 0) { tsOpen(decodeURIComponent(at.slice(5))); return; }
+  if (at.indexOf('task=') === 0) {
+    var id = decodeURIComponent(at.slice(5));
+    if (id !== _ts.id) tsOpen(id);
+    return;
+  }
+  if (_ts.id) tsLeave();
   // What the instructions and the memory were under before.
   if (at === 'memory') at = 'context';
   ppTab(PP_TABS.indexOf(at) >= 0 ? at : 'chat');
@@ -322,7 +349,10 @@ function ppInit() {
   // Once the menu has closed and given the focus back to its button: there the dialog gives it back in turn.
   pjEl('pp-menu').addEventListener('ui-select', function (e) { setTimeout(PJ_ACTS[e.detail.value], 0); });
   pjEl('pp-tabs').addEventListener('keydown', function (e) {
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') ppStep(e.key === 'ArrowLeft' ? -1 : 1);
+    if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    // The row would scroll by itself as well, away from the tab that is chosen.
+    e.preventDefault();
+    ppStep(e.key === 'ArrowLeft' ? -1 : 1);
   });
   ppFromHash();
   window.addEventListener('hashchange', ppFromHash);
@@ -330,13 +360,28 @@ function ppInit() {
   pjEl('pp-del-name').addEventListener('input', function () { pjEl('pp-del-ok').disabled = !ppSameName(); });
   pjEl('pp-del-form').addEventListener('submit', function (e) { e.preventDefault(); ppDelete(); });
   window.addEventListener('resize', pjMeasureClamps);
+  // The counts come after the tab is chosen, each from its own answer, and push it along the row; and the row itself
+  // may get narrower.
+  if (window.ResizeObserver) {
+    // Whoever has scrolled the row themselves is looking for another tab.
+    var grown = new ResizeObserver(function () { if (!_pp.rowMoved) ppShowTab(); });
+    ['wheel', 'touchmove', 'pointerdown'].forEach(function (move) {
+      pjEl('pp-tabs').addEventListener(move, function (e) {
+        // A wheel that only goes up and down does not move the row.
+        if (move !== 'wheel' || e.deltaX || e.shiftKey) _pp.rowMoved = true;
+      }, { passive: true });
+    });
+    grown.observe(pjEl('pp-tabs'));
+    Array.prototype.forEach.call(pjEl('pp-tabs').children, function (tab) { grown.observe(tab); });
+  }
   pjContext().then(crPaint);
   pjLive({
     url: pjUrl(_pp.id),
     ws: '/ws/projects?id=' + encodeURIComponent(_pp.id),
     onView: ppOnView,
-    onMessage: chMessage,
-    onRead: chRead,
+    onMessage: function (m) { chMessage(m); tsMessage(m); },
+    onRead: function () { chRead(); if (_ts.told) tsLoad(_ts.told); },
+    onSocket: function () { tsTell(); if (_ts.told) tsLoad(_ts.told); },
     onGone: function () {
       if (_pp.left) return;
       _pp.left = true;

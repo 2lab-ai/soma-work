@@ -51,6 +51,10 @@ export class ConversationStorage {
     }
   }
 
+  has(id: string): boolean {
+    return fs.existsSync(this.filePath(id));
+  }
+
   /**
    * Load a conversation record from disk
    */

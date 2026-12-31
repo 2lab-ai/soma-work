@@ -43,7 +43,7 @@ const order = (over: Partial<ChatOrder> = {}): ChatOrder => ({
   userId: OWNER,
   how: 'new',
   title: 'Paint it',
-  text: orderText('paint the rocket', 'Blue.'),
+  text: orderText('paint the rocket', 'Blue.', 'ko'),
   state: 'begun',
   ...over,
 });
@@ -94,6 +94,7 @@ beforeEach(() => {
     reopen: async (_project, taskId) => ({ ok: true, taskId }),
     leaveFor: () => undefined,
     nameOf: (userId) => `name of ${userId}`,
+    langOf: () => 'ko',
     account: async () => ({ env: {} }),
     modelOf: () => ({ model: 'm' }),
     think: async () => ({ end: 'done', text: '' }),
@@ -286,7 +287,7 @@ describe('what is known of a task', () => {
   it('its last answer and what was said to it are read when its session is gone too', async () => {
     test.join(project, 'a', { conversationId: 'c1' });
     turns.set('c1', [
-      { role: 'user', timestamp: 1, userId: OWNER, rawContent: orderText('paint it', 'Blue.') },
+      { role: 'user', timestamp: 1, userId: OWNER, rawContent: orderText('paint it', 'Blue.', 'ko') },
       { role: 'assistant', timestamp: 2, rawContent: 'ok' },
       { role: 'user', timestamp: 3, rawContent: 'go on', origin: { by: 'system' } },
     ]);

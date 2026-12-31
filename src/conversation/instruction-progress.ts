@@ -13,6 +13,8 @@
  *   delivered      that run's first SDK event — the prompt is in the model's hands
  *   not-delivered  that run ended before the model had it (an error, a stop)
  *   done           that run ended after the model had it (answered, stopped or failed): no stage left to show
+ *   answered       a command took it whole and answered in the thread: there is no turn, and none to come
+ *   refused        nothing kept it: the follow-up queue was full, or could not be written
  *   followup       sent into a running turn: the follow-up queue owns it from here (its rows carry their own states —
  *                  대기 중 · 처리 중 · 반영됨); the chat shows no stage of this record for it (review on #1468)
  *
@@ -32,7 +34,9 @@ export type InstructionStage =
   | 'delivered'
   | 'not-delivered'
   | 'done'
-  | 'followup';
+  | 'answered'
+  | 'followup'
+  | 'refused';
 
 export interface InstructionProgress {
   /** The panel's ref of the instruction (its optimistic turn id, recorded on the user turn it becomes). */
@@ -53,8 +57,10 @@ const RANK: Record<InstructionStage, number> = {
   delivered: 5,
   'not-delivered': 6,
   done: 6,
+  answered: 6,
   // The follow-up queue owns it: nothing of this record moves it on.
   followup: 7,
+  refused: 8,
 };
 
 /** Records kept by this process in all (oldest dropped first), and per session on its card. */
@@ -87,8 +93,31 @@ function changed(sessionKey: string): void {
   }
 }
 
+/** The stages of the instructions somebody waits for, kept also when the few records of a session have no room for them. */
+const followed = new Map<string, { stage?: InstructionStage; by: number }>();
+
+/** Follow `ref` until `end`: where it is, whatever else is sent to the session meanwhile. */
+export function followInstruction(
+  sessionKey: string,
+  ref: string,
+): { stage(): InstructionStage | undefined; end(): void } {
+  const key = keyOf(sessionKey, ref);
+  const entry = followed.get(key) ?? { by: 0 };
+  entry.by += 1;
+  followed.set(key, entry);
+  return {
+    stage: () => entry.stage,
+    end() {
+      entry.by -= 1;
+      if (entry.by === 0) followed.delete(key);
+    },
+  };
+}
+
 function put(rec: Rec): void {
   const key = keyOf(rec.sessionKey, rec.ref);
+  const entry = followed.get(key);
+  if (entry) entry.stage = rec.stage;
   byRef.delete(key); // re-insert: the newest write is last in line for eviction
   byRef.set(key, rec);
   const refs = (bySession.get(rec.sessionKey) ?? []).filter((r) => r !== rec.ref);
@@ -123,6 +152,18 @@ export function noteInstructionStage(
   const cur = byRef.get(keyOf(sessionKey, ref));
   if (cur && RANK[stage] <= RANK[cur.stage]) return;
   put({ ref, sessionKey, stage, at: now, ...(stage === 'starting' && epoch !== undefined ? { epoch } : {}) });
+}
+
+/** The instruction `ref` is on its way again: what became of its last try is no answer to this one. */
+export function forgetInstructionRefusal(sessionKey: string, ref: string): void {
+  const key = keyOf(sessionKey, ref);
+  const stage = byRef.get(key)?.stage;
+  if (stage !== 'refused' && stage !== 'not-delivered') return;
+  byRef.delete(key);
+  bySession.set(
+    sessionKey,
+    (bySession.get(sessionKey) ?? []).filter((each) => each !== ref),
+  );
 }
 
 /**
@@ -172,6 +213,11 @@ export function instructionStagesOf(sessionKey: string): InstructionProgress[] {
   return out;
 }
 
+/** The numbers of the instructions whose turn ended before the model had them. */
+export function undeliveredRefs(sessionKey: string): ReadonlySet<string> {
+  return new Set(instructionStagesOf(sessionKey).flatMap(({ ref, stage }) => (stage === 'not-delivered' ? [ref] : [])));
+}
+
 /** The session's most recently moved instruction, if this process recorded one. */
 export function instructionProgressOf(sessionKey: string): InstructionProgress | undefined {
   return instructionStagesOf(sessionKey)[0];
@@ -180,5 +226,6 @@ export function instructionProgressOf(sessionKey: string): InstructionProgress |
 export function resetInstructionProgressForTests(): void {
   byRef.clear();
   bySession.clear();
+  followed.clear();
   listener = undefined;
 }

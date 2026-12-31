@@ -106,6 +106,7 @@ async function oneRun(run: number): Promise<void> {
     reopen: async (_project, taskId) => ({ ok: true, taskId }),
     leaveFor: () => undefined,
     nameOf: () => 'Kim',
+    langOf: () => 'ko',
     account: async () => ({ model, env: { ...buildQueryEnv().env, HOME: dataDir } }),
     think: async (input) => {
       const started = Date.now();

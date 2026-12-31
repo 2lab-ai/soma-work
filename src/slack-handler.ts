@@ -56,6 +56,7 @@ import {
   noteInstructionStage,
 } from './conversation/instruction-progress';
 import { assistantThreadVoice, captureUserMedia, getConversation, recordUserTurn } from './conversation/recorder';
+import { isLastSaid } from './conversation/turns-left';
 import { readWorkLog } from './conversation/work-log';
 import { FileHandler, type ProcessedFile } from './file-handler';
 import { buildIncidentAttemptOutput } from './incident/attempt-output';
@@ -99,6 +100,7 @@ import {
 } from './remote-node-transcripts';
 import { retryReasonLine } from './retry-reason';
 import { formatStoppedAgents, type StoppedAgentRef } from './session/agent-registry';
+import { addAnsweredSend } from './session/answered-sends';
 import {
   activeChainFilter,
   buildRollbackPointsView,
@@ -155,6 +157,7 @@ import {
   provenFollowupClick,
   registerFollowupActions,
 } from './slack/actions/followup-actions';
+import { askedQuestionOf } from './slack/asked-question';
 import { createAssistantContainer } from './slack/assistant-container';
 import { buildAutoskillFire } from './slack/autoskill-fire';
 import { requestBotDelete } from './slack/bot-delete-decision';
@@ -479,12 +482,20 @@ interface NodeRetryWait {
   readonly since: number;
 }
 
+/** Slack sends a message again within minutes, not later. */
+const NOT_RUN_KEEP_MS = 30 * 60_000;
+
 /**
  * #1535 (review round 3 of #1571) — the line's hold on the node request a message is (its entry's id, `taken` in the
  * task-queue ledger) while the ingress has the message: cleared once the hold ends or is handed back to main.
  */
 interface NodeRequestHold {
   id?: string;
+}
+
+/** The question a held answer closed as it went in, and how it is asked again when nothing kept the answer. */
+interface TakenQuestion {
+  giveBack?: () => void;
 }
 
 export class SlackHandler {
@@ -2327,8 +2338,13 @@ export class SlackHandler {
     // of the ingress ends that hold: its run ends it (started, or let go), the fallback hands it back to main, or it is
     // let go here — before the message is handed anywhere else (one owner), and at the latest when this returns.
     const nodeHold: NodeRequestHold = { id: userTaskAdmitted ? this.heldNodeRequestOf(event) : undefined };
+    const taken: TakenQuestion = {};
     try {
-      await this.admitMessage(event, say, hasSlackMessage, userTaskAdmitted, nodeHold);
+      await this.admitMessage(event, say, hasSlackMessage, userTaskAdmitted, nodeHold, taken);
+    } catch (error) {
+      // Nothing kept the answer: its question is asked again.
+      if (error instanceof AnswerNotKeptError) taken.giveBack?.();
+      throw error;
     } finally {
       this.letGoNodeRequest(nodeHold);
     }
@@ -2341,6 +2357,7 @@ export class SlackHandler {
     hasSlackMessage: boolean,
     userTaskAdmitted: boolean,
     nodeHold: NodeRequestHold,
+    taken: TakenQuestion,
   ): Promise<void> {
     // First admission point: restored items are only trustworthy once the
     // startup reconcile has run against the registry.
@@ -2358,6 +2375,13 @@ export class SlackHandler {
         threadTs: event.thread_ts || event.ts,
         user: event.user,
       });
+      return;
+    }
+
+    const waits = this.waitsForItsTask(event);
+    if (waits === 'copy') return;
+    if (waits) {
+      this.tellNotRun(event);
       return;
     }
 
@@ -2393,6 +2417,28 @@ export class SlackHandler {
       return;
     }
 
+    // Asked here once more, whoever asked before: it may have waited for a word, for Slack or in a line since. Without an
+    // `await` wherever it can be: messages let in together keep their order, the first answer closes its question before
+    // the second is looked at, and the place the person's line gave is not given to the next one too.
+    if (event.meantFor) {
+      const { after } = event.meantFor;
+      const still =
+        this.isStillMeant(event, event.meantFor, userTaskAdmitted) &&
+        (after === undefined || userTaskAdmitted || (await this.isStillLast(event, after)));
+      if (!still) {
+        this.letGoNodeRequest(nodeHold);
+        await this.refuseOutdated(event);
+        return;
+      }
+      // Its question is closed here, in the same breath: a second answer let in with this one finds none open. And it is
+      // the answer, whatever it says: "help" is no command there.
+      if (!userTaskAdmitted && event.meantFor.question !== undefined && event.questionAnswer !== true) {
+        taken.giveBack = this.takeHeldQuestion(event);
+        event = { ...event, questionAnswer: true };
+      }
+      if (after !== undefined) event = { ...event, meantFor: { ...event.meantFor, turn: this.standsAt(event) } };
+    }
+
     // Shutdown has begun recording its state: DISPATCHING now would start a
     // turn the process is about to kill. The instruction itself is still
     // parked durably — see below.
@@ -2404,6 +2450,11 @@ export class SlackHandler {
         return;
       }
       this.letGoNodeRequest(nodeHold);
+      // A next step is for now: put aside, it would run after answers that nobody has read yet.
+      if (event.meantFor?.after !== undefined) {
+        await this.refuseOutdated(event);
+        return;
+      }
       await this.parkDuringShutdownPreparation(event);
       return;
     }
@@ -2454,6 +2505,12 @@ export class SlackHandler {
         : undefined;
     const busy = slotOwner !== undefined;
     const queueable = this.isQueueableFollowup(event);
+    // The answer it goes on from is not the last word: a turn runs that nothing has been recorded of yet.
+    if (busy && event.meantFor?.after !== undefined) {
+      this.letGoNodeRequest(nodeHold);
+      await this.refuseOutdated(event);
+      return;
+    }
     if (busy) {
       // Review round 3 of #1571 — a node request that meets a busy thread is steered, queued behind it or dropped: the
       // line lets go of it first (the follow-up queue keeps it now, or it went into the running turn).
@@ -2647,7 +2704,7 @@ export class SlackHandler {
       const detail = (started as { detail?: string }).detail ?? 'queue transaction failed';
       this.logger.error('Follow-up dispatch could not be opened — message NOT run', { sessionKey, detail });
       // #1474 — an answer that did not run is not kept: its question goes back (round 3, astra).
-      await this.refuseFollowup(event, 'dispatch_open_failed', async () => {
+      await this.refuseFollowup(sessionKey, event, 'dispatch_open_failed', async () => {
         await this.slackApi.addReaction(event.channel, event.ts, 'warning');
         await this.slackApi.postSystemMessage(
           event.channel,
@@ -3176,13 +3233,16 @@ export class SlackHandler {
         // The handler CRASHED while consuming the message (router-caught; the
         // failure notice is already posted). `error`, not `safe`: a drained
         // item must land `failed` with a Retry, never `resolved`.
+        noteInstructionStage(this.resolveFollowupSessionKey(event), event.dashboardClientRef, 'not-delivered');
         return { result: 'error', reason: commandError };
       }
       if (awaitingPermission) {
         // A cross-user `$skill` is parked until its owner answers the
         // permission request: nothing ran and the message is not answered yet,
         // so it is `blocked` (a drained item stays `uncertain`). The grant path
-        // re-dispatches the original text later.
+        // re-dispatches the original text later. What was asked for stands in the thread: it is not refused, and sent
+        // again it would run twice.
+        this.noteAnswered(event);
         return { result: 'blocked', reason: 'skill permission pending' };
       }
       // `safe`, not `blocked`: the command answered the message in full —
@@ -3199,6 +3259,8 @@ export class SlackHandler {
       // supposed to finish the active goal never resumed (team-host dev,
       // 2026-10-01 11:25Z).
       this.logger.info('Command consumed the message — no turn to run', { channel, threadTs: originalThreadTs });
+      // Its run ends without the model, and that is no failure: the answer is in the thread.
+      this.noteAnswered(event);
       return { result: 'safe' };
     }
 
@@ -3338,6 +3400,7 @@ export class SlackHandler {
       if (sessionResult.halted) {
         // Never taken (#853), the compaction stash included: it lives in memory only, and a
         // restart drops it — a plan start counted as taken there could be lost with no way back.
+        if (sessionResult.outdated) await this.refuseOutdated(event);
         this.mark(channel, ts, { off: 'eyes' });
         // Halted covers the acceptance gate too (`session-initializer.ts:403-440`)
         // — never a success, so the drain stays shut.
@@ -4373,6 +4436,64 @@ export class SlackHandler {
 
   private readonly startRefusalWaiters = new Map<string, (notice: string) => void>();
 
+  /** A thread was just opened for a project's new task ({@link waitsForItsTask}). Returns what gives it back. */
+  keepThreadForNewTask(sessionKey: string): () => void {
+    this.openingThreads.add(sessionKey);
+    return () => void this.openingThreads.delete(sessionKey);
+  }
+
+  private readonly openingThreads = new Set<string>();
+
+  /**
+   * A thread made for a project's new task is that task's until it starts: while it is opened, while it waits in its
+   * owner's line, and while the project's owner is asked for it. Other words would start ordinary work there first, and
+   * the project's would then join it: outside the project, maybe outside the sandbox (#1758). Asked ahead of the owner's
+   * approval: a yes to words that then do not run would be for nothing.
+   *
+   * `copy`: Slack sent again what was not run.
+   */
+  private waitsForItsTask(event: MessageEvent): boolean | 'copy' {
+    // The task itself, and what an owner's yes sends back into the thread.
+    const route = event.routeContext as { instructionApprovalId?: string } | undefined;
+    if (event.projectId !== undefined || event.synthetic || route?.instructionApprovalId) return false;
+    const told = this.notRun.get(`${event.channel}:${event.ts}`);
+    if (told !== undefined && Date.now() - told < NOT_RUN_KEEP_MS) return 'copy';
+    const sessionKey = this.resolveFollowupSessionKey(event);
+    if (!sessionKey || this.claudeHandler.getSessionByKey?.(sessionKey)) return false;
+    // It is starting: what comes now goes behind it.
+    if (this.occupancy.slotHeld(sessionKey)) return false;
+    const waits =
+      this.openingThreads.has(sessionKey) ||
+      this.instructionApprovals?.newTaskOnItsWay?.(sessionKey) === true ||
+      this.userTaskQueue?.projectWaitsFor?.(sessionKey) === true;
+    // A mention without words may be the first half of one with a file.
+    const bare = !(event.text ?? '').trim() && !event.files?.length;
+    return waits && (bare || this.isQueueableFollowup(event));
+  }
+
+  /**
+   * The messages {@link waitsForItsTask} did not run, by `channel:ts`: their senders were told to send them again, so a
+   * second copy of one from Slack (a mention, then the same with its files) must not run once the task has started.
+   */
+  private readonly notRun = new Map<string, number>();
+
+  private tellNotRun(event: MessageEvent): void {
+    const now = Date.now();
+    for (const [id, at] of this.notRun) if (now - at > NOT_RUN_KEEP_MS) this.notRun.delete(id);
+    this.notRun.set(`${event.channel}:${event.ts}`, now);
+    this.logger.info('A message in the thread of a project’s task that has not started: not run', {
+      channel: event.channel,
+      threadTs: event.thread_ts,
+    });
+    this.show('project thread notice', () =>
+      this.slackApi.postSystemMessage(
+        event.channel,
+        '⏳ 이 스레드에서 시작할 작업이 아직 시작하지 않아서 이 메시지는 실행하지 않았습니다. 작업이 시작한 뒤에 다시 보내 주세요.',
+        { threadTs: event.thread_ts || event.ts },
+      ),
+    );
+  }
+
   /** The new card `sessionKey` may not start (see {@link onStartRefused}): its waiter, once. Never throws. */
   private noteStartRefused(sessionKey: string, notice: string): void {
     const waiter = this.startRefusalWaiters.get(sessionKey);
@@ -4825,6 +4946,93 @@ export class SlackHandler {
     }
   }
 
+  /**
+   * Whether what the message was written to is still there: the task, and the question it answers. After its sender's line
+   * the question is not asked again, its answer closed it when it got in line; the answer it goes on from is looked at by
+   * where the thread stood then, for the conversation takes a wait to read.
+   */
+  private isStillMeant(
+    event: MessageEvent,
+    { task, after, question, turn }: NonNullable<MessageEvent['meantFor']>,
+    fromTheLine: boolean,
+  ): boolean {
+    const session = this.sessionOfEvent(event);
+    if (task !== undefined && session?.taskId !== task) return false;
+    // A question that was asked since is answered first: a next step would be taken for its answer.
+    const { waitingForChoice, pendingQuestion } = session?.actionPanel ?? {};
+    if (after !== undefined && (waitingForChoice === true || pendingQuestion !== undefined)) return false;
+    if (!fromTheLine) return question === undefined || askedQuestionOf(session) === question;
+    return after === undefined || (turn !== undefined && this.standsAt(event) === turn);
+  }
+
+  /** Whether `after` is the last thing said in the message's task, which is still the same one after the reading. */
+  private async isStillLast(event: MessageEvent, after: string): Promise<boolean> {
+    const session = this.sessionOfEvent(event);
+    return !!session && (await isLastSaid(session, after)) && this.sessionOfEvent(event) === session;
+  }
+
+  private sessionOfEvent(event: MessageEvent): ConversationSession | undefined {
+    const key = this.resolveFollowupSessionKey(event);
+    return key ? this.claudeHandler.getSessionByKey(key) : undefined;
+  }
+
+  /** Where the message's thread stands: its last turn, its rollbacks, and the model's own conversation (`new` ends it). */
+  private standsAt(event: MessageEvent): string | undefined {
+    const key = this.resolveFollowupSessionKey(event);
+    const epoch = key ? this.followupDispatcher?.snapshot(key).turnEpoch : undefined;
+    if (epoch === undefined) return undefined;
+    const { pendingRewind, contextRewinds, sessionId } = this.sessionOfEvent(event) ?? {};
+    return [epoch, pendingRewind?.requestedAt ?? '', contextRewinds?.length ?? 0, sessionId ?? ''].join(':');
+  }
+
+  /**
+   * Close the question a held answer is for, as an answer given at once does, and tell how to open it again: for one that
+   * nothing kept after all.
+   */
+  private takeHeldQuestion(event: MessageEvent): () => void {
+    const key = this.resolveFollowupSessionKey(event);
+    const panel = this.sessionOfEvent(event)?.actionPanel;
+    if (!key || !panel) return () => {};
+    const { waitingForChoice, pendingQuestion, pendingChoice, choiceMessageTs, choiceMessageLink, choiceBlocks } =
+      panel;
+    const was = { waitingForChoice, pendingQuestion, pendingChoice, choiceMessageTs, choiceMessageLink, choiceBlocks };
+    this.recordTypedAnswer(key, this.isFollowupTurnBusy(key) ? 'working' : 'idle');
+    return () => {
+      const now = this.sessionOfEvent(event)?.actionPanel;
+      // Another one may be asked by now.
+      if (!now || now.waitingForChoice || now.pendingQuestion || now.pendingChoice) return;
+      Object.assign(now, was);
+      this.claudeHandler.setActivityStateByKey?.(key, 'waiting');
+      this.claudeHandler.broadcastSessionUpdate?.();
+    };
+  }
+
+  /** A command took the message whole: its number is kept with the session, or sent again it would run twice. */
+  private noteAnswered(event: MessageEvent): void {
+    const key = this.resolveFollowupSessionKey(event);
+    const ref = event.dashboardClientRef;
+    noteInstructionStage(key, ref, 'answered');
+    const session = this.sessionOfEvent(event);
+    if (!session || !isClientRef(ref) || !addAnsweredSend(session, { ref, by: event.user })) return;
+    try {
+      this.claudeHandler.saveSessions();
+    } catch (error) {
+      this.logger.warn('The number of an answered message was not saved', { sessionKey: key, error });
+    }
+  }
+
+  /** What the message was written to has passed: it does not go in, and the thread that shows it says so. */
+  private async refuseOutdated(event: MessageEvent): Promise<void> {
+    const sessionKey = this.resolveFollowupSessionKey(event);
+    this.logger.info('A message whose task, answer or question has passed was not taken', { sessionKey, ts: event.ts });
+    noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
+    await this.slackApi
+      .postSystemMessage(event.channel, '_이 작업이 그사이 다른 것을 기다리게 되어 위의 지시는 전하지 않았습니다._', {
+        threadTs: event.thread_ts,
+      })
+      .catch((error) => this.logger.warn('A message that was not taken was not said to be dropped', { error }));
+  }
+
   /** Hold the message for the owner (`ownerApprovalHold` decided it): ask, tell the thread. */
   private async holdForOwnerApproval(
     event: MessageEvent,
@@ -4869,6 +5077,7 @@ export class SlackHandler {
       created: held.created,
     });
     if (held.refused === 'full') {
+      noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
       await this.slackApi.postSystemMessage(
         event.channel,
         `⚠️ <@${event.user}>님의 승인 대기 중인 지시가 너무 많아 이 메시지는 보관하지 않았습니다. 소유자가 응답한 뒤 다시 보내 주세요.`,
@@ -5174,6 +5383,8 @@ export class SlackHandler {
     };
     const files = event.files?.length ? event.files : undefined;
     let filesCarried = false;
+    // The goal this message set has a turn, which carries the message's number.
+    let opened = false;
     let result: Awaited<ReturnType<CommandRouter['route']>>;
     try {
       result = await this.commandRouter.route({
@@ -5208,6 +5419,7 @@ export class SlackHandler {
           if (typeof admission !== 'object') {
             if (carry) filesCarried = true;
             if (opening.cause === 'set') {
+              opened = true;
               const seen = this.goalIntakeSeen.get(`${event.channel}:${event.ts}`);
               if (seen) seen.setGoalId = opening.goalId;
             }
@@ -5235,6 +5447,8 @@ export class SlackHandler {
       this.logger.error('Goal command returned a prompt despite admitOpening — dropped', { sessionKey });
     }
     // From here the goal change is done: Slack writes are best effort.
+    if (result.error) noteInstructionStage(sessionKey, event.dashboardClientRef, 'not-delivered');
+    else if (!opened) this.noteAnswered(event);
     if (files && !filesCarried && !result.error) {
       await this.postGoalNoticeBestEffort(
         channel,
@@ -5728,6 +5942,7 @@ export class SlackHandler {
     const threadTs = event.thread_ts || event.ts;
 
     if (!queue || !dispatcher || this.followupReadFailed) {
+      noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
       await this.slackApi.addReaction(event.channel, event.ts, 'warning');
       await this.slackApi.postSystemMessage(
         event.channel,
@@ -5752,6 +5967,7 @@ export class SlackHandler {
         ...this.followupCounts(sessionKey),
         reason: 'persist_failed',
       });
+      noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
       await this.slackApi.addReaction(event.channel, event.ts, 'warning');
       await this.slackApi.postSystemMessage(
         event.channel,
@@ -5768,6 +5984,7 @@ export class SlackHandler {
         uncertainCount: this.followupCounts(sessionKey).uncertainCount,
         reason: 'capacity',
       });
+      noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
       await this.slackApi.addReaction(event.channel, event.ts, 'warning');
       await this.slackApi.postSystemMessage(
         event.channel,
@@ -6082,7 +6299,13 @@ export class SlackHandler {
    * It is refused at once — the notice runs on its own. Any other message ends here as before, after the thread
    * was told it was not kept.
    */
-  private async refuseFollowup(event: MessageEvent, reason: string, notify: () => Promise<unknown>): Promise<void> {
+  private async refuseFollowup(
+    sessionKey: string,
+    event: MessageEvent,
+    reason: string,
+    notify: () => Promise<unknown>,
+  ): Promise<void> {
+    noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
     if (event.questionAnswer !== true) {
       await notify();
       return;
@@ -6188,7 +6411,7 @@ export class SlackHandler {
         reason: 'queue_degraded',
       });
       const degradedReason = this.followupDegradedReason ?? 'queue unavailable';
-      await this.refuseFollowup(event, 'queue_degraded', async () => {
+      await this.refuseFollowup(sessionKey, event, 'queue_degraded', async () => {
         await this.slackApi.addReaction(event.channel, event.ts, 'warning');
         await this.slackApi.postSystemMessage(
           event.channel,
@@ -6221,7 +6444,7 @@ export class SlackHandler {
         ...this.followupCounts(sessionKey),
         reason: 'persist_failed',
       });
-      await this.refuseFollowup(event, 'persist_failed', async () => {
+      await this.refuseFollowup(sessionKey, event, 'persist_failed', async () => {
         await this.slackApi.addReaction(event.channel, event.ts, 'warning');
         await this.slackApi.postSystemMessage(
           event.channel,
@@ -6241,7 +6464,7 @@ export class SlackHandler {
         reason: 'capacity',
       });
       const { pending, capacity } = result;
-      await this.refuseFollowup(event, 'capacity', async () => {
+      await this.refuseFollowup(sessionKey, event, 'capacity', async () => {
         await this.slackApi.addReaction(event.channel, event.ts, 'warning');
         await this.slackApi.postSystemMessage(
           event.channel,
@@ -8097,6 +8320,7 @@ export class SlackHandler {
       // back while its words wait in the queue for the restart's Resume).
       this.noteTurnAccepted(event.channel, event.ts);
     } else {
+      noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
       this.logger.warn('Message refused — shutdown preparation in progress', {
         channel: event.channel,
         ts: event.ts,

@@ -3,6 +3,7 @@
  * to think on. `src/projects/chat/host.ts` is the bot's; the tests have one of their own.
  */
 
+import type { DisplayLang } from '@soma/common/i18n';
 import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
 import type { ProjectBoard } from '../board';
 import type { Project } from '../vault';
@@ -74,6 +75,8 @@ export interface ChatHost {
    */
   leaveFor(project: Project, post: ChatPost): { by: string } | 'refused' | undefined;
   nameOf(userId: string): string;
+  /** The language this person has chosen to read, if they have. */
+  langOf(userId: string): DisplayLang | undefined;
   /** The account a turn runs on. Throws `LlmuxUnavailableError`, whose words are for the person. */
   account(project: Project, userId: string): Promise<Pick<HostToolTurnInput, 'env' | 'model' | 'effort'>>;
   think(input: Omit<HostToolTurnInput, 'cwd' | 'prices'>): Promise<HostToolTurnResult>;

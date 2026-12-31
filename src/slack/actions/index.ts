@@ -3,6 +3,7 @@ import { registerAdminApprovalAdapter } from '../../admin-approvals';
 import { isAdminUser } from '../../admin-utils';
 import { getInstructionApprovals } from '../../instruction-approval';
 import { Logger } from '../../logger';
+import { setOpenQuestions } from '../asked-question';
 import { registerAuthActions } from '../auth/actions';
 import { botDeleteAdminApprovalAdapter, reconcileBotDeletes } from '../bot-delete-decision';
 import { defaultTabCache } from '../commands/usage-carousel-cache';
@@ -78,6 +79,7 @@ setActionHandlersProviders({
       },
       stores.formStore as any,
     );
+    setOpenQuestions((session, questions) => choiceHandler.openQuestionsOf(session, questions));
 
     const formHandler = new FormActionHandler(
       {

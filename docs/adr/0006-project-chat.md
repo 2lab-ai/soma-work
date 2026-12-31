@@ -99,3 +99,5 @@ reviews: [`.prd/51-project-chat-architecture.md`](../../.prd/51-project-chat-arc
 - Tests: `src/projects/chat/__tests__/`, `src/conversation/__tests__/project-chat.test.ts`,
   `src/agent-runtime/__tests__/host-tool-turn.test.ts`.
 - Killed at random moments: `scripts/verification/probe-project-chat-kill.ts`.
+
+> **2026-12-30.** The task beside the chat is no longer the dashboard’s card in a frame: the project page draws the conversation itself (`src/conversation/project-task.ts`, `projects-sheet-client.ts`). The frame loaded the whole dashboard at every press (0.8 s and 88 requests on an idle machine). It stays behind **자세히** for the plan, the goal, the work log and the code changes.

@@ -188,6 +188,17 @@ function dashboardTaskEvent(overrides: Record<string, unknown> = {}) {
 }
 
 describe('dashboard task session (per-task overrides)', () => {
+  it('a message of a task that was closed meanwhile opens no new one in its thread, and changes none', async () => {
+    const forTask = { ...mentionEvent(), meantFor: { task: 'task-1' } } as any;
+    const gone = await sessionInitializer.initialize(forTask, '/tmp', 'go on');
+    expect(gone).toMatchObject({ halted: true, outdated: true });
+    expect(mockClaudeHandler.createSession).not.toHaveBeenCalled();
+    mockClaudeHandler.getSession.mockReturnValue({ ...createdSession, taskId: 'task-2' });
+    expect(await sessionInitializer.initialize(forTask, '/tmp', 'go on')).toMatchObject({ outdated: true });
+    mockClaudeHandler.getSession.mockReturnValue({ ...createdSession, taskId: 'task-1' });
+    expect(await sessionInitializer.initialize(forTask, '/tmp', 'go on')).not.toHaveProperty('outdated');
+  });
+
   beforeEach(() => {
     createdSession.threadTs = ROOT_TS;
   });

@@ -2,6 +2,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { parseDisplayLang } from '@soma/common/i18n';
 import { clampEffortToSupported, EFFORT_LEVELS } from 'soma-lib';
 import { runHostToolTurn } from '../../agent-runtime/host-tool-turn';
 import { assertLlmuxAnswers } from '../../auth/llmux-reachable';
@@ -106,6 +107,7 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
     reopen: (project, taskId, by) => reopenProjectTask(project.id, taskId, by),
     leaveFor,
     nameOf: ownerNameOf,
+    langOf: (userId) => parseDisplayLang(userSettingsStore.getUserSettings(userId)?.displayLanguage) ?? undefined,
     account: async (userId) => {
       await assertLlmuxAnswers();
       return buildQueryEnv({ llmuxTenant: await userTenantKey(userId) });

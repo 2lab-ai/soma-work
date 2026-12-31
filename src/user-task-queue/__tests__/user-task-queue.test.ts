@@ -452,6 +452,15 @@ describe('UserTaskQueue.bypass (먼저 진행)', () => {
 });
 
 describe('UserTaskQueue.cancel and reads', () => {
+  it('projectWaitsFor: a project’s new task in line for a thread, also behind an ordinary message', () => {
+    const h = harness();
+    h.running.set('U1', [taskA]);
+    h.queue.gate(input());
+    expect(h.queue.projectWaitsFor('C1:2.0')).toBe(false);
+    h.queue.gate(input({ message: { user: 'U1', channel: 'C1', ts: '2.1', text: 'x', projectId: 'p-1' } }));
+    expect(['C1:2.0', 'C1:3.0'].map((key) => h.queue.projectWaitsFor(key))).toEqual([true, false]);
+  });
+
   it('cancel takes the entry out of line and says so', () => {
     const h = harness();
     h.running.set('U1', [taskA]);
@@ -477,6 +486,30 @@ describe('UserTaskQueue.cancel and reads', () => {
     expect(h.queue.waitingEntryFor('C1:3.0')?.id).toBe('t2');
     expect(h.queue.waitingEntryFor('C1:1.0')).toBeUndefined();
     expect(h.queue.usersWaiting()).toEqual(['U1']);
+  });
+
+  it('waitsAs: any of the messages that wait for a thread is found by its page’s number', () => {
+    const h = harness();
+    h.running.set('U1', [taskA]);
+    for (const n of [1, 2]) {
+      h.queue.gate(
+        input({ message: { user: 'U1', channel: 'C1', ts: `2.${n}`, text: `${n}`, dashboardClientRef: `pj-${n}` } }),
+      );
+    }
+    expect(['pj-1', 'pj-2', 'pj-3'].map((ref) => h.queue.waitsAs('C1:2.0', ref))).toEqual([true, true, false]);
+    expect(h.queue.waitsAs('C1:3.0', 'pj-1')).toBe(false);
+  });
+
+  it('tookOut: a message that was cancelled is known by its number, also after a restart, until it stands in line again', () => {
+    const h = harness();
+    h.running.set('U1', [taskA]);
+    const sent = { message: { user: 'U1', channel: 'C1', ts: '2.1', text: 'a', dashboardClientRef: 'pj-1' } };
+    h.queue.gate(input(sent));
+    expect(h.queue.waitingFor('C1:2.0', 'U1').map(({ id }) => id)).toEqual(['t1']);
+    expect([h.queue.waitingFor('C1:2.0', 'U2'), h.queue.tookOut('C1:2.0', 'pj-1')]).toEqual([[], false]);
+    h.queue.cancel('t1', 'U1');
+    expect([h.queue.tookOut('C1:2.0', 'pj-1'), h.queue.tookOut('C1:3.0', 'pj-1')]).toEqual([true, false]);
+    expect(h.queue.snapshot().records?.pop()).toMatchObject({ end: 'cancelled', ref: 'pj-1' });
   });
 
   it('setNotice remembers where the Slack notice is', () => {

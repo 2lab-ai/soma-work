@@ -81,8 +81,11 @@ export interface UserTaskLedger {
   version: 1;
   entries: UserTaskEntry[];
   /** What left the line, oldest first (`LINE_RECORDS_KEEP`); absent on a ledger saved before records. */
-  records?: LineRecord[];
+  records?: UserTaskRecord[];
 }
+
+/** With the number a page gave the message, and its thread: sent again under it, it is known that it was taken out. */
+export type UserTaskRecord = LineRecord & { ref?: string; sessionKey?: string };
 
 /** The entry as the shared line sees it: an admitted entry holds a place, as a running one does. */
 export function lineItemOf(e: UserTaskEntry): LineItem {
@@ -101,7 +104,7 @@ export function recordOf(
   end: LineRecord['end'],
   now: number,
   extra: { reason?: string; startedAt?: number } = {},
-): LineRecord {
+): UserTaskRecord {
   return {
     id: e.id,
     queue: personQueueId(e.userId),
@@ -113,6 +116,9 @@ export function recordOf(
     endedAt: now,
     end,
     ...(extra.reason ? { reason: extra.reason } : {}),
+    ...(typeof e.message?.dashboardClientRef === 'string'
+      ? { ref: e.message.dashboardClientRef, sessionKey: e.sessionKey }
+      : {}),
   };
 }
 

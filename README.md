@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="#ask-in-slack">ask in Slack</a> · <a href="#pick-it-up-on-the-dashboard">pick it up</a> · <a href="#keep-going-from-the-card">keep going</a> · <a href="#watch-it-work">watch</a> · <a href="#or-start-on-the-dashboard">start on the dashboard</a> · <a href="#step-in">step in</a> · <a href="#run-it">run it</a> · <a href="#docs">docs</a> · <a href="./README.ko.md">한국어</a>
+  <a href="#ask-in-slack">ask in Slack</a> · <a href="#pick-it-up-on-the-dashboard">pick it up</a> · <a href="#keep-going-from-the-card">keep going</a> · <a href="#watch-it-work">watch</a> · <a href="#or-start-on-the-dashboard">start on the dashboard</a> · <a href="#step-in">step in</a> · <a href="#projects-experimental">projects</a> · <a href="#run-it">run it</a> · <a href="#docs">docs</a> · <a href="./README.ko.md">한국어</a>
 </p>
 
 [![Demo film, 44 seconds: a request asked in Slack, the same request as a dashboard card, a follow-up from the card with its task list and work log, then a task given by voice](assets/readme/en/demo-poster.png)](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-v0.3-demo-en.mp4)
@@ -24,9 +24,9 @@
 
 <p align="center"><sub>▶ <a href="https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-llmux-demo-en.mp4">Real-use demo, 76 s</a>: ask in Slack, keep going from the card, say a task, split one across several models, then open every request and what it cost. ▶ <a href="https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-x-llmux-en.mp4">soma-work × llmux, 51 s</a>: every call the agent makes goes through <a href="https://github.com/2lab-ai/llmux">llmux</a>, and you can open each one. (Korean versions: <a href="https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-llmux-demo-ko.mp4">demo</a> · <a href="https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-x-llmux-ko.mp4">soma-work × llmux</a>. The multi-model part is the same Korean session in both.)</sub></p>
 
-![The soma-work dashboard: three columns (needs response, running, done) of task cards, each with its status, PRs, cost and Slack channel](assets/readme/en/board.png)
+![The soma-work dashboard: a row of projects, then three columns (needs response, running, done) of task cards, each with its status, Slack channel and cost; one asks a question with buttons to answer, one shows its pull request and TL;DR](assets/readme/en/board.png)
 
-<sub>The real dashboard, filtered to this repository (private cards hidden). It starts in Korean: press EN at the top right, or send the bot `lang en`. Card titles and TL;DRs are written by the agent, so some are in Korean.</sub>
+<sub>The dashboard with example data. It starts in Korean: press **KO** at the top right to switch to English, or send the bot `lang en`. The recordings below are real sessions from November 2026, so some titles are in Korean and small details of the screen have changed since.</sub>
 
 ## Ask in Slack
 
@@ -51,12 +51,14 @@ Write your next instruction in the card's message box. It goes into the same Sla
 - **Conversations:** your instructions and the agent's answers.
 - **Tasks:** the agent's plan. Each step is done, running or waiting.
 - **Work log:** every tool call as it runs, grouped by task (your own tasks; admins see all).
+- **Changes:** what the task changed in the code.
 
 ![The opened card: the conversation, then the task list, then the live work log](assets/readme/en/work.gif)
 
 ## Or start on the dashboard
 
 - **New task:** type, **Start task**. It starts a Slack thread in the channel you pick.
+- **Plan:** switch it on in New task, and the agent writes a plan first. Nothing starts until you start the plan.
 - **Dictation:** press it in New task or a card's message box and speak; the words appear as you talk.
 
 ![Typing an instruction into New task and sending it; the card lands on the board in the same words](assets/readme/en/ask.gif)
@@ -74,6 +76,19 @@ Write your next instruction in the card's message box. It goes into the same Sla
 - The PRs, issues and docs of the work, on the card. PRs and issues show their state.
 - A TL;DR when the work ends.
 - Cost, tokens and model, per card.
+
+## Projects (experimental)
+
+For work that takes many tasks over days: one chat that hands it out and reports back.
+
+[![A project: one request in the chat becomes two tasks, and one post tells when both are finished](assets/readme/en/projects.gif)](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-en.mp4)
+
+- **Say it once.** The project starts the tasks, or continues the one that already has the background.
+- **Hear back in one place.** When tasks finish or need you, it tells you in the same chat.
+- **It remembers.** Every task starts from the project's goal, instructions and memory.
+- **You stay in charge.** It approves nothing for you, and a colleague's request waits until you allow it.
+
+▶ [Projects film, 52 s](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-en.mp4) ([Korean UI](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-ko.mp4)), on example data: the replies are scripted and the tasks are stand-ins. **[What projects are and how to try them](docs/misc/guides/projects.md)**. Off by default: send the bot `projects on`.
 
 ## Run it
 
@@ -106,6 +121,7 @@ Details: [zworkflow plugin README](./src/local/README.md).
 ## Docs
 
 - [Running soma-work](docs/misc/guides/setup.md): install, configuration, deployment, GitHub, troubleshooting
+- [Projects](docs/misc/guides/projects.md): one chat for one piece of work (experimental)
 - [Commands](docs/misc/guides/commands.md): `/z`, `%`, `$` and bare commands
 - [Features and architecture](docs/misc/guides/features.md): every feature in detail
 - [Working on soma-work](docs/misc/guides/contributing.md): project structure, design principles, tests

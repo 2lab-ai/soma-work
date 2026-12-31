@@ -533,6 +533,58 @@ describe('StreamExecutor — a failed model-command call at minimal (spec 10 §3
       ts: expect.any(Number),
     });
   });
+
+  it.each([
+    ['told of already: nothing more', { told: true }, []],
+    ['not told of: the command and the code', { told: false }, ['❌ MCP UNKNOWN 실패: INVALID_ARGS']],
+  ])('a memory’s refusal %s, and never what it quotes', async (_name, memory, said) => {
+    const deps = createDeps(failedCommandTurn());
+    deps.toolEventProcessor.memoryCall = vi.fn(() => memory);
+    const executor = new StreamExecutor(deps) as unknown as {
+      handleModelCommandToolResults(results: object[], session: object, context: object): Promise<unknown>;
+    };
+    const error = { code: 'INVALID_ARGS', message: 'got: PRIVATE WORDS' };
+    const text = JSON.stringify({ type: 'model_command_result', commandId: 'UNKNOWN', ok: false, error });
+    const result = { toolUseId: 'tu_1', toolName: 'mcp__model-command__run', result: [{ type: 'text', text }] };
+    const context = { sessionKey: 'C1:1.1', threadTs: '1.1', say: vi.fn(async () => ({})), workLog: vi.fn() };
+    await executor.handleModelCommandToolResults([result], createSession(getVerbosityFlags('detail')), context);
+    expect(context.say.mock.calls.map(([message]: unknown[]) => (message as { text: string }).text)).toEqual(said);
+    expect(context.workLog).toHaveBeenCalledWith({ kind: 'error', text: '❌ MCP UNKNOWN 실패: INVALID_ARGS' });
+  });
+
+  it('nor what a subagent’s call of a memory quotes, or one that broke off without an answer in its form', async () => {
+    const body = { type: 'model_command_result', commandId: 'UNKNOWN', ok: false };
+    const answers = [
+      JSON.stringify({ ...body, error: { code: 'INVALID_ARGS', message: 'got: PRIVATE WORDS' } }),
+      'Error: PRIVATE WORDS',
+    ];
+    const deps = createDeps(() =>
+      (async function* () {
+        for (const [n, text] of answers.entries()) {
+          const of = { toolCallId: `tu_${n}`, parentToolUseId: 'agent_1' };
+          const input = { commandId: 'SAVE_MEMORY', params: { action: 'add', target: 'PRIVATE WORDS' } };
+          yield { type: 'tool_call', ...of, name: 'mcp__model-command__run', input };
+          yield { type: 'tool_result', ...of, content: [{ type: 'text', text }], isError: true };
+        }
+        yield { type: 'assistant_delta', text: FINAL };
+        yield { type: 'result', stopReason: 'end_turn', finalText: FINAL };
+      })(),
+    );
+    setStreamExecutorProviders({
+      parseModelCommandRunResponse: (raw: unknown) => {
+        const text = (raw as Array<{ text: string }>)[0].text;
+        return text.startsWith('{') ? JSON.parse(text) : null;
+      },
+    });
+    const params = createParams(createSession(getVerbosityFlags('detail')));
+    await new StreamExecutor(deps).execute(params);
+    await settle();
+    const errors = appendWorkLog.mock.calls.flatMap(([, entry]) => (entry.kind === 'error' ? [entry.text] : []));
+    expect(errors).toEqual(['❌ MCP UNKNOWN 실패: INVALID_ARGS', '❌ MCP MEMORY 실패: UNREADABLE']);
+    expect(JSON.stringify([appendWorkLog.mock.calls, params.say.mock.calls])).not.toContain('PRIVATE WORDS');
+    const posted = params.say.mock.calls.map((call: Array<{ text?: string }>) => call[0]?.text ?? '');
+    expect(posted.filter((text: string) => text.includes('실패'))).toEqual(errors);
+  });
 });
 
 describe('StreamExecutor — a leak after narration still reaches the recovery rail', () => {

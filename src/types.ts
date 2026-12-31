@@ -280,6 +280,11 @@ export interface NodePlacement {
   readonly checkout?: { readonly root: string; readonly path: string };
 }
 
+/** One message of a page that a command answered: its number, and who sent it. */
+export interface AnsweredSend {
+  ref: string;
+  by: string;
+}
 export interface ConversationSession {
   /**
    * SSOT 2026-11-02 T7 — the TL;DR of the Executive Summary the thread head shows, for the
@@ -826,6 +831,11 @@ export interface ConversationSession {
   pendingRewind?: PendingRewind;
   /** Context rollback (#744) — what applied rollbacks dropped, for the dashboard's marks. */
   contextRewinds?: ContextRewindRecord[];
+  /**
+   * The numbers of a page's messages that a command took whole: there is no turn to find them by, and sent again they
+   * would run twice. The newest last, at most `ANSWERED_SENDS_KEEP`.
+   */
+  answeredSends?: AnsweredSend[];
   /** Rollback mode (2026-11-03) — Redo: the waiting rollbacks each request replaced, until the next turn. */
   rewindRedo?: Array<PendingRewind | null>;
   // Compaction Tracking (#617):

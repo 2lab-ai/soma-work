@@ -12,6 +12,8 @@ vi.mock('../slack/autoskill-fire', () => ({ buildAutoskillFire: vi.fn(() => null
 
 import type { FollowupQueueSnapshot } from '@soma/slack/followup-queue';
 import { resetAdminUsersCache } from '../admin-utils';
+import { instructionProgressOf, resetInstructionProgressForTests } from '../conversation/instruction-progress';
+import * as turnsLeft from '../conversation/turns-left';
 import { InstructionApprovals } from '../instruction-approval';
 import { getMetricsEmitter } from '../metrics/event-emitter';
 import { archiveProject, setTaskSessions } from '../projects/lifecycle';
@@ -197,6 +199,126 @@ describe('SlackHandler — a project’s task', () => {
     await handler.handleMessage(message(), say);
     expect(turn).toHaveBeenCalledTimes(1);
     expect(told()).toEqual([]);
+  });
+
+  describe('what a message was written to is asked again when it is taken', () => {
+    const asked = (turnId: string) => ({ pendingChoice: { turnId, createdAt: 1 } });
+
+    it('the same task and the same question: it goes in', async () => {
+      session.actionPanel = asked('turn-1');
+      await handler.handleMessage(message({ meantFor: { task: TASK, question: 'turn-1:1' } }), say);
+      expect(turn).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['another task has the thread', { task: 'task_b' }],
+      ['another question is asked', { question: 'turn-0:1' }],
+      ['the answer it goes on from is not the last', { after: 'turn-9' }],
+      ['its question was answered', { question: 'turn-5:' }],
+    ])('%s: it does not, and the thread says so', async (_name, meantFor) => {
+      resetInstructionProgressForTests();
+      // The turn that asked keeps its number after the answer.
+      session.actionPanel =
+        'question' in meantFor && meantFor.question === 'turn-5:' ? { questionTurnId: 'turn-5' } : asked('turn-1');
+      await handler.handleMessage(message({ meantFor, dashboardClientRef: 'pj-0a1b2c' }), say);
+      expect(turn).not.toHaveBeenCalled();
+      expect(told()).toEqual([expect.stringContaining('전하지 않았습니다')]);
+      expect(instructionProgressOf(KEY)).toMatchObject({ stage: 'refused' });
+    });
+
+    it('also into a turn that runs', async () => {
+      const { end } = await startTurn();
+      await handler.handleMessage(message({ ts: '900.012', meantFor: { task: 'task_b' } }), say);
+      // Nor a next step: what runs there is newer than the answer that offered it.
+      vi.spyOn(turnsLeft, 'isLastSaid').mockResolvedValue(true);
+      await handler.handleMessage(message({ ts: '900.013', meantFor: { task: TASK, after: 'turn-1' } }), say);
+      expect([steerTurn.mock.calls.length, queued().length]).toEqual([0, 0]);
+      await end();
+      expect(turn).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('an answer that was held for the owner’s word', () => {
+    const open = () => ({
+      waitingForChoice: true,
+      pendingQuestion: { type: 'user_choice', question: 'Which?' },
+      pendingChoice: { kind: 'single', turnId: 'turn-1', createdAt: 1 },
+    });
+    const answer = (text: string, ts: string) => message({ ts, text, meantFor: { question: 'turn-1:1' } });
+
+    it('is the answer whatever it says, and the first one let in is the one', async () => {
+      session.actionPanel = open();
+      const held = heldTurn();
+      const both = ['help', '2'].map((text, n) => handler.handleMessage(answer(text, `900.02${n}`), say));
+      await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(1));
+      expect(turn.mock.calls[0][0]).toContain('help');
+      expect(inner.inputProcessor.routeCommand).not.toHaveBeenCalled();
+      expect(session.actionPanel.pendingQuestion).toBeUndefined();
+      expect(told()).toEqual([expect.stringContaining('전하지 않았습니다')]);
+      expect([steerTurn.mock.calls.length, queued().length]).toEqual([0, 0]);
+      held.finish();
+      await Promise.all(both);
+      expect(turn).toHaveBeenCalledTimes(1);
+    });
+
+    it('that nothing kept leaves its question open', async () => {
+      session.actionPanel = open();
+      vi.spyOn(inner.followupDispatcher, 'runInitial').mockReturnValue({ status: 'failed', detail: 'disk' });
+      await expect(handler.handleMessage(answer('1', '900.021'), say)).rejects.toThrow();
+      expect(session.actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
+    });
+  });
+
+  it('a next step gives way to a question that was asked since, and is not put aside at a shutdown', async () => {
+    vi.spyOn(turnsLeft, 'isLastSaid').mockResolvedValue(true);
+    const step = () => message({ meantFor: { task: TASK, after: 'turn-1' } });
+    session.actionPanel = { pendingQuestion: { type: 'user_choice', question: 'Which?' } };
+    await handler.handleMessage(step(), say);
+    expect([turn.mock.calls.length, told().length]).toEqual([0, 1]);
+    session.actionPanel = undefined;
+    inner.followupShutdownPreparing = true;
+    await handler.handleMessage(step(), say);
+    expect([queued().length, told().length]).toEqual([0, 2]);
+    inner.followupShutdownPreparing = false;
+  });
+
+  it('a command that fails is not called answered', async () => {
+    resetInstructionProgressForTests();
+    inner.inputProcessor.routeCommand.mockResolvedValueOnce({ handled: true, error: 'Slack said no' });
+    await handler.handleMessage(message({ text: 'help', dashboardClientRef: 'pj-0a1b2f' }), say).catch(() => {});
+    expect(instructionProgressOf(KEY)).toMatchObject({ stage: 'not-delivered' });
+    expect(session.answeredSends).toBeUndefined();
+  });
+
+  it('a command that takes a message whole leaves no word of a turn that never came', async () => {
+    resetInstructionProgressForTests();
+    inner.inputProcessor.routeCommand.mockResolvedValueOnce({ handled: true });
+    await handler.handleMessage(message({ text: '/compact', dashboardClientRef: 'pj-0a1b2d' }), say);
+    expect(turn).not.toHaveBeenCalled();
+    expect(instructionProgressOf(KEY)).toMatchObject({ stage: 'answered' });
+    // Kept with the session: sent again after a restart, it would run twice.
+    expect(session.answeredSends).toEqual([{ ref: 'pj-0a1b2d', by: OWNER }]);
+  });
+
+  it('a skill that waits for its owner’s word is asked for: what asked for it did not fail', async () => {
+    resetInstructionProgressForTests();
+    inner.inputProcessor.routeCommand.mockResolvedValueOnce({ handled: true, awaitingPermission: true });
+    await handler.handleMessage(message({ text: '$other:skill', dashboardClientRef: 'pj-0a1b2e' }), say);
+    expect(instructionProgressOf(KEY)).toMatchObject({ stage: 'answered' });
+  });
+
+  it('messages let in together keep their order', async () => {
+    const held = heldTurn();
+    steerTurn.mockReturnValue(false);
+    const both = [
+      handler.handleMessage(message({ ts: '900.011', text: 'first', meantFor: { task: TASK } }), say),
+      handler.handleMessage(message({ ts: '900.012', text: 'second' }), say),
+    ];
+    await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(1));
+    expect(turn.mock.calls[0][0]).toContain('first');
+    held.finish();
+    await Promise.all(both);
+    expect(turn.mock.calls[1][0]).toContain('second');
   });
 
   describe('what the disk knows of a turn that runs', () => {
@@ -530,6 +652,161 @@ describe('SlackHandler — a project’s task', () => {
         throw new Error('the page is gone');
       });
       expect(() => refuse(KEY, 'not started')).not.toThrow();
+    });
+  });
+
+  describe('a thread whose new task of a project has not started yet', () => {
+    const NOT_YET =
+      '⏳ 이 스레드에서 시작할 작업이 아직 시작하지 않아서 이 메시지는 실행하지 않았습니다. 작업이 시작한 뒤에 다시 보내 주세요.';
+    const started = () => inner.sessionInitializer.initialize;
+    let task: any;
+
+    beforeEach(() => {
+      task = session;
+      session = undefined;
+      started().mockImplementation(async () => {
+        session = task;
+        return {
+          session,
+          sessionKey: KEY,
+          isNewSession: true,
+          userName: 'Someone',
+          workingDirectory: '/tmp/work',
+          abortController: new AbortController(),
+          halted: false,
+        };
+      });
+    });
+    const lineWith = (entry: Record<string, unknown>) => {
+      inner.userTaskQueue = {
+        gate: vi.fn(() => ({ action: 'run' })),
+        takeAdmission: vi.fn(() => true),
+        dropSession: vi.fn(),
+        projectWaitsFor: vi.fn((key: string) => key === KEY && (entry.message as any).projectId !== undefined),
+      };
+    };
+
+    it('while it is opened: nobody’s words start other work there, and they are told; the task itself starts', async () => {
+      const letGo = handler.keepThreadForNewTask(KEY);
+      for (const user of [OTHER, OWNER]) await handler.handleMessage(message({ user, ts: `900.1${user}` }), say);
+      expect(started()).not.toHaveBeenCalled();
+      expect(told()).toEqual([NOT_YET, NOT_YET]);
+
+      await handler.handleMessage(message({ ts: '900.011', projectId: project.id }), say);
+      expect(turn).toHaveBeenCalledTimes(1);
+      letGo();
+    });
+
+    it('a start that did not come gives the thread back', async () => {
+      handler.keepThreadForNewTask(KEY)();
+      await handler.handleMessage(message(), say);
+      expect(started()).toHaveBeenCalledTimes(1);
+      expect(told()).not.toContain(NOT_YET);
+    });
+
+    it('while it waits in its owner’s line: nobody’s words start anything, its owner’s neither', async () => {
+      lineWith({ id: 't1', userId: OWNER, message: { projectId: project.id } });
+      for (const user of [OTHER, OWNER]) await handler.handleMessage(message({ user, ts: `900.1${user}` }), say);
+      expect(inner.userTaskQueue.gate).not.toHaveBeenCalled();
+      expect(told()).toEqual([NOT_YET, NOT_YET]);
+    });
+
+    it('a copy of words that did not run, sent again by Slack, does not run either; the sender’s own second try does', async () => {
+      const letGo = handler.keepThreadForNewTask(KEY);
+      await handler.handleMessage(message(), say);
+      letGo();
+      session = task;
+      await handler.handleMessage(message({ files: [{ id: 'F1' }] }), say);
+      expect(started()).not.toHaveBeenCalled();
+      expect(told()).toEqual([NOT_YET]);
+      await handler.handleMessage(message({ ts: '900.012' }), say);
+      expect(turn).toHaveBeenCalledTimes(1);
+    });
+
+    it('an ordinary task that waits in line keeps its thread open to others, as before', async () => {
+      lineWith({ id: 't1', userId: OWNER, message: {} });
+      await handler.handleMessage(message({ user: OTHER }), say);
+      expect(inner.userTaskQueue.gate).toHaveBeenCalledTimes(1);
+      expect(told()).not.toContain(NOT_YET);
+    });
+
+    it('while the project’s owner is asked for it: nobody’s words start anything, its requester’s neither', async () => {
+      await handler.handleMessage(message({ user: OTHER, projectId: project.id }), say);
+      expect(approvals.newTaskWaiting(KEY)).toEqual({ projectId: project.id });
+      // The requester may instruct the whole project by now: their words would start beside the task that waits.
+      vault.vault.allow(project.id, { userId: OTHER, by: OWNER });
+      const senders = [OWNER, ADMIN, OTHER];
+      for (const user of senders) await handler.handleMessage(message({ user, ts: `900.1${user}` }), say);
+      expect(started()).not.toHaveBeenCalled();
+      expect(told()).toEqual(senders.map(() => NOT_YET));
+      // Nor is the owner asked about words that would not run after a yes.
+      expect(approvals.pendingFor(KEY)).toEqual([expect.objectContaining({ count: 1 })]);
+    });
+
+    it('a project that is gone by now keeps no thread', async () => {
+      await handler.handleMessage(message({ user: OTHER, projectId: project.id }), say);
+      expect(approvals.newTaskOnItsWay(KEY)).toBe(true);
+      expect(vault.vault.delete(project.id)).toBe(true);
+      expect(approvals.newTaskOnItsWay(KEY)).toBe(false);
+    });
+
+    it('let in, until its words are back: the thread stays its own; what a yes sends back runs', async () => {
+      await handler.handleMessage(message({ user: OTHER, projectId: project.id }), say);
+      let back = () => {};
+      release.mockImplementationOnce(() => new Promise<void>((resolve) => (back = resolve)));
+      const { requestId } = approvals.pendingFor(KEY)[0];
+      const answered = approvals.answer({ requestId, decision: 'approve', actor: OWNER, surface: 'dashboard' });
+      await handler.handleMessage(message({ ts: '900.012' }), say);
+      expect(told()).toEqual([NOT_YET]);
+      expect(started()).not.toHaveBeenCalled();
+      // Also words that were added to it and held before this was so: they have no project of their own.
+      const replay = message({ user: OTHER, ts: '900.013', routeContext: { instructionApprovalId: requestId } });
+      await handler.handleMessage(replay, say);
+      expect(started()).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(release).toHaveBeenCalled());
+      back();
+      if (answered.ok) await answered.done;
+      expect(approvals.newTaskOnItsWay(KEY)).toBe(false);
+    });
+
+    it('once it has its slot, words wait behind it and are not sent away, also before its card is there', async () => {
+      const letGo = handler.keepThreadForNewTask(KEY);
+      let ready = () => {};
+      const card = started().getMockImplementation() as () => Promise<unknown>;
+      started().mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => (ready = resolve));
+        return card();
+      });
+      const starting = handler.handleMessage(message({ ts: '900.011', projectId: project.id }), say);
+      await vi.waitFor(() => expect(started()).toHaveBeenCalledTimes(1));
+      expect(session).toBeUndefined();
+      await handler.handleMessage(message({ ts: '900.012', text: 'And the date' }), say);
+      expect(told()).not.toContain(NOT_YET);
+      ready();
+      await starting;
+      letGo();
+      await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(2));
+    });
+
+    it('a mention whose file comes after the start does not run by its second half', async () => {
+      const letGo = handler.keepThreadForNewTask(KEY);
+      await handler.handleMessage(message({ text: '' }), say);
+      expect(told()).toEqual([NOT_YET]);
+      letGo();
+      session = task;
+      await handler.handleMessage(message({ text: '', files: [{ id: 'F1' }] }), say);
+      expect(turn).not.toHaveBeenCalled();
+      expect(told()).toEqual([NOT_YET]);
+    });
+
+    it('a command that only answers still answers, and starts nothing', async () => {
+      handler.keepThreadForNewTask(KEY);
+      inner.commandRouter = { classifyText: () => 'control' };
+      inner.inputProcessor.routeCommand.mockResolvedValue({ handled: true });
+      await handler.handleMessage(message({ user: OTHER, text: 'help' }), say);
+      expect(inner.inputProcessor.routeCommand).toHaveBeenCalledTimes(1);
+      expect(started()).not.toHaveBeenCalled();
+      expect(told()).toEqual([]);
     });
   });
 
