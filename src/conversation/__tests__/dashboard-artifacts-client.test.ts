@@ -853,6 +853,7 @@ describe('T3 — the viewer: @2lab.ai/ui <ui-artifact-viewer tiles="none"> over 
       size: 2048,
       time: 1792733001000,
       url: '/api/dashboard/session/c/artifacts/A2/content',
+      actions: [{ id: 'mark', label: '표시하고 지시하기' }],
     });
     expect(api().artViewItem('c', answer)).toMatchObject({ id: 'A4', kind: 'markdown' });
     expect(api().artViewItem('c', answer)).not.toHaveProperty('kindLabel');
@@ -871,9 +872,8 @@ describe('T3 — the viewer: @2lab.ai/ui <ui-artifact-viewer tiles="none"> over 
     ]);
     expect(api().artViewItem('c', { ...bigMov, permalink: 'javascript:alert(1)' })).not.toHaveProperty('actions');
     // A stored file with a permalink gets the action beside the element's 새 탭 / 다운로드.
-    expect(
-      api().artViewItem('c', { ...png, permalink: 'https://example.slack.com/files/U/F2/chart.png' }).actions,
-    ).toHaveLength(1);
+    const both = api().artViewItem('c', { ...png, permalink: 'https://example.slack.com/files/U/F2/chart.png' });
+    expect((both.actions as { id: string }[]).map(({ id }) => id)).toEqual(['mark', 'slack']);
   });
 
   it("D6b (0.12.0, D4 G5-1 / G5-2): the model's html runs its scripts in the element's frame (items[].scripts — never a user's upload); a stored pdf is framed (items[].frame); the page slots no body", () => {
