@@ -661,10 +661,14 @@ describe('redactLogSecrets: properties', () => {
         turns += 1;
       }
     })();
-    const answer = await redactLogOutput(long);
-    done = true;
-    spy.mockRestore();
-    await others;
+    let answer: string;
+    try {
+      answer = await redactLogOutput(long);
+    } finally {
+      done = true;
+      spy.mockRestore();
+      await others;
+    }
     expect(answer).toBe(redactLogSecrets(long));
     expect(turns).toBeGreaterThan(3);
   });

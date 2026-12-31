@@ -46,6 +46,7 @@ describe('right after this host started', () => {
     try {
       const { quietAtStartMs: _none, ...timing } = TIMING;
       updates = new NodeAgentUpdates({ served: () => served, now: () => clock, timing });
+      vi.advanceTimersByTime(20 * 60_000); // a slow start: no node could connect yet
       for (const cause of ['hello', 'turn-ended', 'tick'] as const) {
         expect(updates.offer('node_a', '0.5.0', true, cause)).toBeUndefined();
       }

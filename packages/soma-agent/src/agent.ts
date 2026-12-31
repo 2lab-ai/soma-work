@@ -157,6 +157,8 @@ export interface AgentTiming {
   readonly resumeRetryMs: number;
   /** How long a turn waits for the CLI of an earlier turn of its session to end, before it is refused. */
   readonly earlierTurnWaitMs: number;
+  /** How often it looks meanwhile. */
+  readonly earlierTurnLookMs: number;
 }
 
 export const DEFAULT_AGENT_TIMING: AgentTiming = {
@@ -173,10 +175,8 @@ export const DEFAULT_AGENT_TIMING: AgentTiming = {
   resumeAnswerMs: RESUME_ANSWER_TIMEOUT_MS,
   resumeRetryMs: RESUME_RETRY_MS,
   earlierTurnWaitMs: 20_000,
+  earlierTurnLookMs: 100,
 };
-
-/** How often a turn that waits for its session's earlier one looks again (ms). */
-const EARLIER_TURN_LOOK_MS = 100;
 
 /** The largest frame a data connection takes from the main side (a spawn frame carries the CLI's whole argument list). */
 const DATA_MAX_PAYLOAD = 16 * 1024 * 1024;
@@ -629,7 +629,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
   };
   const retrySweep = () => {
     retryTimer = undefined;
-    void sweep(timing.killGraceMs, 'sweep').catch((error) => log(`sweep: ${(error as Error).message}`));
+    void sweep(timing.killGraceMs, 'sweep').catch((error) => {
+      log(`sweep: ${(error as Error).message}`);
+      scheduleRetrySweep();
+    });
   };
 
   // ── data connections ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -649,9 +652,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
     return kept;
   };
 
+  const endUnconfirmed = (ref: TurnRef) => [...unconfirmed.values()].includes(ref.sessionKey);
   /** Whether the CLI of a turn this agent opened earlier for the same session has not ended, as far as it can tell. */
   const earlierTurnRuns = (turn: TurnState) => {
-    if ([...unconfirmed.values()].includes(turn.ref.sessionKey)) return true;
+    if (endUnconfirmed(turn.ref)) return true;
     for (const other of turns.values()) {
       if (other === turn) return false;
       if (other.pid !== undefined && other.ref.sessionKey === turn.ref.sessionKey) return true;
@@ -907,17 +911,20 @@ export function startAgent(options: AgentOptions): RunningAgent {
     // The same for one that ended without a sign that its processes are gone; the sweep that looks again comes now then.
     const waitsSince = performance.now();
     let swept = false;
-    while (usable() && earlierTurnRuns(turn)) {
-      if (retryTimer && !swept) {
+    const stopped = () => waiting.some((held) => held.type === 'kill');
+    while (usable() && !stopped() && earlierTurnRuns(turn)) {
+      if (retryTimer && !swept && endUnconfirmed(turn.ref)) {
         swept = true;
         clearTimeout(retryTimer);
         retrySweep();
       }
-      if (waiting.some((held) => held.type === 'kill')) refuseInput('the turn was stopped before its CLI started');
-      else if (performance.now() - waitsSince < timing.earlierTurnWaitMs) {
-        await new Promise((resolve) => setTimeout(resolve, EARLIER_TURN_LOOK_MS));
+      if (performance.now() - waitsSince < timing.earlierTurnWaitMs) {
+        await new Promise((resolve) => setTimeout(resolve, timing.earlierTurnLookMs));
       } else refuseInput('an earlier turn of this session has not ended on this node');
     }
+    // Asked last, so that a stop in the last moment of the wait (or while the CLI was fetched) counts too: handed on
+    // after the spawn it would only reach a CLI that is starting.
+    if (usable() && stopped()) refuseInput('the turn was stopped before its CLI started');
     if (!usable() || refused) {
       // Closed, refused, or its control lost while the CLI was fetched: what waited is dropped, and nothing starts.
       waiting.length = 0;

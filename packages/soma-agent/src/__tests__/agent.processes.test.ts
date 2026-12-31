@@ -325,6 +325,25 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
   });
 
+  it('a sweep that fails as a whole (the records cannot be read) is tried again', async () => {
+    const marker = 'marker-unread';
+    const child = escapedChild(marker);
+    leftTurn(marker, 'sess-unread', 'unread-1');
+    h.start({
+      timing: { ...FAST, orphanRetryMs: 300, cleanupDeadlineMs: 300 },
+      processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
+    });
+    await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-unread' && !e.cleared, 15_000);
+    fs.chmodSync(h.paths.run, 0o000);
+    try {
+      process.kill(child, 'SIGKILL');
+      await waitFor(() => h.logs.some((line) => /^sweep: .*EACCES/.test(line)), 10_000, 'a sweep to fail');
+    } finally {
+      fs.chmodSync(h.paths.run, 0o700);
+    }
+    await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-unread' && e.cleared, 20_000);
+  });
+
   it('an ack of an older report (cleared:false) does not drop the newer one (cleared:true) for the same turn', async () => {
     const marker = 'marker-late-ack';
     const child = escapedChild(marker);

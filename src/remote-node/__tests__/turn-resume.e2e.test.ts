@@ -20,6 +20,7 @@ import * as path from 'node:path';
 import type { ChannelClose, Frame, FrameChannel } from '@soma/remote-node';
 import { connectionLostReason } from '@soma/remote-node/turn-link';
 import { type AgentTiming, type RunningAgent, startAgent } from '@soma/soma-agent/agent';
+import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS } from '@soma/soma-agent/backoff';
 import type { NodeCredentials } from '@soma/soma-agent/credentials';
 import { agentPaths } from '@soma/soma-agent/paths';
 import { registerNode } from '@soma/soma-agent/register';
@@ -363,8 +364,37 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     expect(cliPid('second')).toBeUndefined();
   });
 
+  it('… also when the earlier one ends before the node looks again', async () => {
+    await startNode(60_000, { earlierTurnLookMs: 4_000 });
+    const first = await startEchoTurn('first', 'thread');
+    first.input('line-1');
+    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    const second = await startEchoTurn('second', 'thread');
+    await new Promise((r) => setTimeout(r, 500)); // it has looked once, and sleeps
+    second.channel.send({ type: 'kill', signal: 'SIGTERM' });
+    first.channel.send({ type: 'stdin-end' });
+    await waitFor(() => second.closes.length === 1, 15_000, 'the second turn refused');
+    expect(first.exits).toHaveLength(1);
+    expect(second.errors.join()).toContain('the turn was stopped before its CLI started');
+    expect(cliPid('second')).toBeUndefined();
+  });
+
+  it('the first resume of a main host that is back finds the node there, with the settings the agent ships with', async () => {
+    await startNode(60_000, { reconnectInitialMs: RECONNECT_INITIAL_MS, reconnectMaxMs: RECONNECT_MAX_MS });
+    await waitFor(() => agent.status().connection === 'online', 5_000, 'the node to hear that it is taken');
+    proxy.block(true);
+    proxy.cut();
+    // After the attempts at 1 and 3 s the back-off alone would look again at 7 s.
+    await new Promise((r) => setTimeout(r, 3_500));
+    proxy.block(false);
+    await new Promise((r) => setTimeout(r, 1_500));
+    const resumed = await startEchoTurn('resumed'); // not told whether the node is there
+    resumed.input('line-1');
+    await waitFor(() => resumed.stdout().includes('line-1\n'), 15_000, 'the turn to answer');
+  });
+
   it('an earlier turn that ended without a sign that its processes are gone holds the next one back, until a sweep has it', async () => {
-    await startNode(60_000, { orphanRetryMs: 60_000, earlierTurnWaitMs: 1_500 });
+    await startNode(60_000, { orphanRetryMs: 60_000, earlierTurnWaitMs: 5_000 });
     const first = await startEchoTurn('first', 'thread');
     findMarked = async () => {
       throw new Error('ps failed');
@@ -386,5 +416,25 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     next.input('line-1');
     await waitFor(() => next.stdout().includes('line-1\n'), 10_000, 'the next turn to answer');
     expect(cleared).toContain('first');
+  });
+
+  it('… and what another session left behind does not use up the sweep that comes for it', async () => {
+    await startNode(60_000, { orphanRetryMs: 60_000, earlierTurnLookMs: 1_000 });
+    const stray = await startEchoTurn('stray');
+    const first = await startEchoTurn('first', 'thread');
+    first.input('line-1');
+    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    findMarked = async () => {
+      if (first.exits.length === 0) throw new Error('ps failed');
+      return [];
+    };
+    stray.channel.send({ type: 'stdin-end' });
+    await waitFor(() => stray.exits.length === 1, 15_000, 'the other session’s turn to end');
+    const next = await startEchoTurn('next', 'thread');
+    next.input('line-2');
+    await new Promise((r) => setTimeout(r, 1_500)); // it has looked while the first one ran
+    first.channel.send({ type: 'stdin-end' });
+    await waitFor(() => next.stdout().includes('line-2\n'), 15_000, 'the next turn to answer');
+    expect(first.exits[0]).toMatchObject({ cleared: false });
   });
 });

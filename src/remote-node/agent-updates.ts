@@ -71,7 +71,7 @@ export interface AgentUpdateTiming {
   readonly answerTimeoutMs: number;
   /** A node `updating` that has not come back on the new version within this is `failed (not-updated)`. */
   readonly restartTimeoutMs: number;
-  /** Nothing is offered this long after this host started (ms). */
+  /** Nothing is offered this long after the first node came to this host (ms). */
   readonly quietAtStartMs: number;
 }
 
@@ -115,7 +115,8 @@ export class NodeAgentUpdates {
   private readonly now: () => number;
   private readonly timing: AgentUpdateTiming;
   private readonly entries = new Map<string, Entry>();
-  private readonly startedAt = performance.now();
+  /** When the first node was there: a start can take many minutes before one can connect. */
+  private firstNodeAt: number | undefined;
 
   constructor(options: AgentUpdatesOptions) {
     this.served = options.served;
@@ -130,7 +131,8 @@ export class NodeAgentUpdates {
    */
   offer(nodeId: string, agentVersion: string, idle: boolean, cause: OfferCause = 'tick'): UpdateFrame | undefined {
     // This host resumes the turns its restart cut: no node restarts into an update meanwhile. A later round offers it.
-    if (performance.now() - this.startedAt < this.timing.quietAtStartMs) return undefined;
+    this.firstNodeAt ??= performance.now();
+    if (performance.now() - this.firstNodeAt < this.timing.quietAtStartMs) return undefined;
     let served: ServedAgent | undefined;
     try {
       served = this.served();

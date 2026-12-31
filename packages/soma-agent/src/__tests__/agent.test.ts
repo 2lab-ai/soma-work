@@ -342,6 +342,21 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     expect(back.at - dropped).toBeLessThan(900);
   });
 
+  it('… and so does the wait after a refusal that follows', async () => {
+    main.refuseAuth(true);
+    const agent = start({ ...FAST, reconnectInitialMs: 80, reconnectMaxMs: 2_560 });
+    await waitFor(() => main.count('auth') >= 6, 15_000, 'six refused attempts');
+    main.refuseAuth(false);
+    await waitFor(() => agent.status().connection === 'online', 10_000, 'the agent to be online');
+    main.refuseAuth(true);
+    const before = main.count('connect');
+    main.dropControl(credentials.nodeId);
+    await waitFor(() => main.count('connect') >= before + 2, 10_000, 'a refused attempt and the next one');
+    const [refused, next] = main.events.filter((e) => e.type === 'connect').slice(before);
+    expect(next.at - refused.at).toBeLessThan(1_000); // the first step (80 ms), not the one it had reached (2560 ms)
+    main.refuseAuth(false);
+  });
+
   describe('the main host goes away and this node had been accepted by it', () => {
     const TIMING = { ...FAST, reconnectInitialMs: 100, reconnectMaxMs: 20_000, reconnectSoonStepMs: 60 };
     /** What the log says of each wait before the next attempt. */
@@ -366,6 +381,10 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
       const back = await main.waitFor('auth', (e) => e.at >= returned && e.verdict === 'ok', 10_000);
       expect(back.at - returned).toBeLessThan(600);
       expect(waits()).toEqual([60]); // one line, not one for each look
+      const looks = main.events.filter((e) => e.type === 'connect' && e.at <= back.at).map((e) => e.at);
+      const gaps = looks.slice(2).map((at, i) => at - looks[i + 1]); // from the first look after the loss on
+      expect(gaps.length).toBeGreaterThan(5);
+      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(50);
     });
 
     it('it backs off as ever once the main host stays away longer than a restart takes', async () => {
