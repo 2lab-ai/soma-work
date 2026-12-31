@@ -92,6 +92,7 @@ export class TurnTools {
   /** The tasks it met: only these become links. */
   readonly met = new Set<string>();
   readonly refs: ChatTaskRef[] = [];
+  private giving: Promise<unknown> = Promise.resolve();
   readonly suggestions: ChatSuggestion[] = [];
   /** It ran into a limit of the host's. */
   limited = false;
@@ -283,7 +284,14 @@ export class TurnTools {
     return `Given already for this message: ${before.map((order) => `“${order.title}”`).join(', ')}. Only if this is other work, call again with \`other_work: true\`.`;
   }
 
-  private async give(input: {
+  /** One after the other: where one goes decides what the next one may say. */
+  private give(input: Parameters<TurnTools['giveNow']>[0]): Promise<Answer> {
+    const given = this.giving.then(() => this.giveNow(input));
+    this.giving = given.catch(() => undefined);
+    return given;
+  }
+
+  private async giveNow(input: {
     task?: ProjectTaskView;
     title: string;
     context?: string;
@@ -380,8 +388,8 @@ export class TurnTools {
     // A private task was given of the same message, in this turn or an earlier one: a part of it is for that one.
     const tasks = this.scope.host.board(this.scope.project).tasks;
     const told = chat.read().orders.some((order) => {
-      if ((order.state === 'refused' && !order.hidden) || !(order.posts ?? [order.rootPostId]).includes(post.id))
-        return false;
+      // Also one that was refused: its words may stand in the thread all the same.
+      if (!(order.posts ?? [order.rootPostId]).includes(post.id)) return false;
       const task = tasks.find((each) => isOrderOf(order, each));
       return order.hidden === true || (!!task && isPrivate(task));
     });

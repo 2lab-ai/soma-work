@@ -209,6 +209,8 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     startTask: async (project, order, files, goes): Promise<OrderSent> => {
       const context = await deps.newTasks.context(order.userId, { fresh: true });
       const place = placeOf(project, context);
+      // It was meant for a private channel, also when that is out of reach: what is said of it stays with who may know.
+      if (typeof place === 'string' && isPrivateTask(project.channelId)) goes(project.channelId as string);
       const no = typeof place === 'string' ? place : goes(place.channelId);
       if (typeof place === 'string' || no) return { state: 'refused', message: no ?? '' };
       try {
@@ -285,17 +287,19 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     account: async (project, userId) => ({ ...(await deps.account(userId)), ...deps.modelOf(project, userId) }),
     think: deps.think,
     reads: deps.reads,
-    remind: async (project, userId, waits) => {
+    remind: async (project, userId, waits, still = () => true) => {
       if (!deps.hears(userId)) return;
       const page = deps.pageOf(project.id);
       const linkOf = (taskId: string) => page && `${page}#task=${encodeURIComponent(taskId)}`;
       await deps.tell(userId, () => {
-        // Slack takes its time: they may have answered, or may not see it any more.
+        // Slack takes its time: they may have answered, or may not see it any more, or the project was put away.
+        if (!still()) return undefined;
         const tasks = byNumber(deps.board(project));
         const open = waits.flatMap((each): Reminder[] => {
           const task = tasks.get(each.taskId);
           const live = deps.live(each.taskId);
-          const wait = live && waitsOf(live).find(({ id }) => id === each.wait);
+          const wait =
+            live && waitsOf(live).find(({ id, kind, at }) => id === each.wait && kind === each.kind && at === each.at);
           if (!task || !wait || !deps.reads(project, userId, task)) return [];
           // Of a form that is answered in part only what is still open.
           return [each.kind === 'question' ? { ...each, text: wait.text } : each];

@@ -1267,6 +1267,10 @@ describe('private tasks (O17, S12)', () => {
       ['they say that they are private', { words: 'For the private review only, the budget is 5.' }, 'private'],
       ['they leave out that their sentence says so', { words: 'the deal will cost $9m.' }, 'whole sentences'],
       ['the heading over them says so', { words: '- We sell in May.' }, 'private'],
+      ['the heading over their list says so, with a line between', { words: '- It costs five.' }, 'private'],
+      ['a heading in another form says so', { words: '- We hire Kim.' }, 'private'],
+      ['they leave out a condition after a dash', { words: 'Send “Approved.”' }, 'whole sentences'],
+      ['they leave out what is said of a quote in Korean', { words: '이렇게 보내: "승인됨."' }, 'whole sentences'],
       ['they say so with hyphens', { words: 'Off-the-record: we sell.' }, 'private'],
       ['they leave out a condition after a quote', { words: 'Send "Approved."' }, 'whole sentences'],
       ['they leave out a condition on the next line', { words: 'Ship it,' }, 'whole sentences'],
@@ -1281,6 +1285,10 @@ describe('private tasks (O17, S12)', () => {
         deal: 'For the private review only, tell the people at Acme A.G. the deal will cost $9m. Paint it for the deal.',
         May: 'Private:\n- Nobody knows yet.\n- We sell in May.\n\nPaint it blue.',
         'Off-the': 'Off-the-record: we sell. Paint it blue.',
+        'It costs': 'Private:\n\n- It costs five.\n\nPublic:\n\n- Paint it blue.',
+        Kim: '## Confidential\n\n- We hire Kim.\n\n## Site\n\n- Paint it blue.',
+        '“Approved': 'Send “Approved.” — only after legal signs off.',
+        승인됨: '이렇게 보내: "승인됨." 라고, 법무가 끝난 뒤에만.',
         Approved: 'Send "Approved." only after legal signs off.',
         Ship: 'Ship it,\nOnce legal has signed.',
         確認: '先に確認！説明を更新！',
@@ -1291,6 +1299,83 @@ describe('private tasks (O17, S12)', () => {
       const said = own ?? (mixed ? MIXED : WORDS);
       expect((await calls('instruct_task', { task: 'open', context: '', ...words }, {}, said)).why).toContain(why);
       expect(arrived).toEqual([]);
+    });
+
+    it.each(['- Paint it blue.', '- Add a footer.'])('a line under a heading for all: %s', async (words) => {
+      const both = 'Private:\n\n- It costs five.\n\nPublic:\n- Paint it blue.\n- Add a footer.';
+      expect((await calls('instruct_task', { task: 'open', context: '', words }, {}, both)).ok).toBe(true);
+      expect(arrived.map(({ order }) => order.words)).toEqual([words]);
+    });
+
+    it('not all of a message that a private task was given in vain: its thread may show it', async () => {
+      let answer: { why?: string } = {};
+      onSend = ({ taskId }) =>
+        taskId === 'secret' ? { state: 'refused', message: 'it asks something now' } : undefined;
+      script = async ({ call }) => {
+        await call('instruct_task', { task: 'secret', context: '' });
+        answer = await call('instruct_task', { task: 'open', context: '', words: WORDS, all_of_it: true });
+        return 'ok';
+      };
+      await say(WORDS);
+      expect(answer.why).toContain('private task');
+      expect(arrived).toEqual([]);
+    });
+
+    it('nor when the private one is started in the same moment', async () => {
+      placeOf = () => CLOSED;
+      let answer: { why?: string } = {};
+      script = async ({ call }) => {
+        [, answer] = await Promise.all([
+          call('start_task', { title: 'Hush', context: '' }),
+          call('instruct_task', { task: 'open', context: '' }),
+        ]);
+        return 'ok';
+      };
+      await say(WORDS);
+      expect(answer.why).toContain('private task');
+      expect(arrived.map(({ order }) => order.how)).toEqual(['new']);
+    });
+
+    it('nor when the first try had read it and given nothing yet', async () => {
+      script = async ({ call }) => {
+        await call('read_task', { task: 'secret' });
+        throw new Error('the model is away');
+      };
+      const id = chats.say(project, { userId: OWNER, text: WORDS })?.post.id as string;
+      await settle(LOOK_AGAIN_MS);
+      let next: { why?: string } = {};
+      script = async ({ call }) => {
+        next = await call('instruct_task', { task: 'open', context: '' });
+        return 'ok';
+      };
+      chats.sayAgain(project.id, id);
+      await settle(LOOK_AGAIN_MS);
+      expect(next.why).toContain('private task');
+      expect(arrived).toEqual([]);
+    });
+
+    it('nor when a pressed suggestion took it to the private one', async () => {
+      put('other');
+      script = async ({ call }) => {
+        await call('read_task', { task: 'secret' });
+        await call('instruct_task', { task: 'open', context: '', words: 'Paint the login page blue.' });
+        await call('suggest_tasks', { items: [{ title: 'Go on', context: '', task: 'secret' }] });
+        throw new Error('the model is away');
+      };
+      const id = chats.say(project, { userId: OWNER, text: WORDS })?.post.id as string;
+      await settle(LOOK_AGAIN_MS);
+      const suggestion = written().flatMap((post) => post.suggestions ?? [])[0];
+      expect(suggestion?.taskId).toBe('secret');
+      await chats.start(project, suggestion.id, OWNER);
+      let next: { why?: string } = {};
+      script = async ({ call }) => {
+        next = await call('instruct_task', { task: 'other', context: '', words: WORDS, all_of_it: true });
+        return 'ok';
+      };
+      chats.sayAgain(project.id, id);
+      await settle(LOOK_AGAIN_MS);
+      expect(next.why).toContain('private task');
+      expect(arrived.map(({ order }) => order.taskId)).toEqual(['open', 'secret']);
     });
 
     it('a sentence of a message of which another one asks for the private task', async () => {

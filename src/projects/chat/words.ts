@@ -179,13 +179,7 @@ export function partOf(
       const before = all.slice(0, index);
       const after = all.slice(index + text.length);
       if (endsHere(before, text) && endsHere(text, after)) {
-        // The lines over it that say what the ones below are: “Private:”.
-        const under = (
-          before
-            .split(/\n\s*\n/)
-            .pop()
-            ?.match(/^.*[:：][ \t]*$/gm) ?? []
-        ).join('\n');
+        const under = headingsOver(before, text);
         return { text: original(index, index + text.length), whole: text === all.trim(), under };
       }
       cut = true;
@@ -194,16 +188,43 @@ export function partOf(
   return cut ? 'cut' : undefined;
 }
 
+/** A line that says what the ones below it are: “Private:”, “## Private”, “**Private**”. */
+const HEADING = /^[ \t]*(#{1,6}[ \t].*|\*\*.+\*\*[:：]?|.*[:：][*_]*)[ \t]*$/gm;
+
+/** The headings a part stands under, also over an empty line. Rather one too many than one too few. */
+function headingsOver(before: string, text: string): string {
+  const blocks = before.split(/\n[ \t]*\n/);
+  const found: string[] = [];
+  let own = true;
+  for (const block of blocks.reverse()) {
+    const headings = block.match(HEADING) ?? [];
+    const only = headings.length > 0 && !block.replace(HEADING, '').trim();
+    // Over these there was one already: what comes before it is another section.
+    if (!own && found.length && !only) break;
+    // Its lines are under it; after an empty line that is so for a list that goes on.
+    if (own || only || /^\s*([-*•]|\d+[.)])\s/.test(text)) found.push(...headings);
+    own = false;
+  }
+  return found.join('\n');
+}
+
 /**
- * Whether a sentence or a line is over between these two. Rather no than yes: what goes on in a small letter, or after a
- * comma, may say when or for whom, and the stop of a quote inside a sentence, a number ("0.5") or a short form is none.
+ * Whether a sentence or a line is over between these two. Rather no than yes: what goes on in a small letter, after a
+ * comma or a dash may say when or for whom, and the stop of a quote inside a sentence, a number ("0.5") or a short form
+ * is none.
  */
 function endsHere(before: string, after: string): boolean {
   if (!before.trim() || !after.trim()) return true;
   const gap = `${before.match(/\s*$/)?.[0]}${after.match(/^\s*/)?.[0]}`;
+  const line = gap.includes('\n');
+  if (/[,;、，；]\s*$/.test(before) || /^\s*[–—(（,;:、，：；]/.test(after)) return false;
   if (/\n\s*\n/.test(gap)) return true;
-  if (/^\s*\p{Ll}/u.test(after) || /[,:;、，：；]\s*$/.test(before)) return false;
-  if (gap.includes('\n') || /[。！？]["'”’」』)\]]*\s*$/.test(before)) return true;
+  if (/^\s*\p{Ll}/u.test(after)) return false;
+  if (line) return true;
+  // Within one line after a quote or a bracket only a capital letter is surely the next sentence.
+  if (/["'”’」』)\]]\s*$/.test(before) && !/^\s*\p{Lu}/u.test(after)) return false;
+  if (/^\s*-/.test(after)) return false;
+  if (/[。！？]["'”’」』)\]]*\s*$/.test(before)) return true;
   return gap !== '' && /[.!?…]["'”’)\]]*\s*$/.test(before) && !SHORT_FORM.test(before);
 }
 

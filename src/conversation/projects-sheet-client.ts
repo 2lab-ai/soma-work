@@ -480,8 +480,11 @@ function tsGiveBack(taskId, item, why, byHand) {
     now = kept.text = more ? tsBoth(text, more) : text;
     kept.sending = kept.sending.filter(function (s) { return s.id !== item.id; });
   });
-  if (there && _ts.at === taskId) _ts.base = text;
-  else if (there) {
+  if (there && _ts.at === taskId) {
+    // Shown too: the next letter here stores what is in the field.
+    if (now !== text) box.value = now;
+    _ts.base = now;
+  } else if (there) {
     _ts.drafts[taskId].text = now;
     _ts.drafts[taskId].stored = true;
   }
