@@ -251,7 +251,9 @@ export class TurnTools {
       if (!this.results.some((known) => sameResult(known, made))) this.results.push(result);
     }
     const before = chat.read().posts.flatMap((post) => post.results ?? []);
-    const again = this.results.filter((each) => before.some((known) => sameResult(known, each))).map(({ title }) => title);
+    const again = this.results
+      .filter((each) => before.some((known) => sameResult(known, each)))
+      .map(({ title }) => title);
     return reply({
       ok: true,
       shown: this.results.length,
@@ -276,7 +278,9 @@ export class TurnTools {
     });
     this.limited ||= limited === true;
     if (ok && eventId) this.decided.add(eventId);
-    return ok ? reply({ ok: true, note: 'The page shows under your post what you answered and why.' }) : refuse(why ?? '');
+    return ok
+      ? reply({ ok: true, note: 'The page shows under your post what you answered and why.' })
+      : refuse(why ?? '');
   }
 
   // ── What a person can do with tasks ──
@@ -312,7 +316,9 @@ export class TurnTools {
         lastActive: new Date(lastActivityAt).toISOString(),
         ...(closed ? { closed: true } : {}),
       })),
-      ...(found.length > shown.length ? { more: found.length - shown.length, note: 'Look again with other words.' } : {}),
+      ...(found.length > shown.length
+        ? { more: found.length - shown.length, note: 'Look again with other words.' }
+        : {}),
       ...(found.length < all.length ? { leftOut: OUTSIDE_LEFT_OUT } : {}),
       of: host.nameOf(userId),
       project: project.name,
@@ -344,7 +350,8 @@ export class TurnTools {
   }): Promise<Answer> {
     const { host, project, userId, said, chat, turnId, desk } = this.scope;
     const act = actOf(args.act);
-    const outside = args.act === 'take_in' ? new Map(host.outside(userId).map((each) => [each.taskId, each])) : undefined;
+    const outside =
+      args.act === 'take_in' ? new Map(host.outside(userId).map((each) => [each.taskId, each])) : undefined;
     const found: { taskId: string; title: string; task?: ProjectTaskView }[] = [];
     for (const number of new Set(args.tasks)) {
       const other = outside?.get(number);
@@ -370,7 +377,10 @@ export class TurnTools {
       each.ref === given.id &&
       each.tasks.some((task) => task.taskId === taskId);
 
-    const offer = this.offered(args.act, found.map(({ taskId }) => taskId));
+    const offer = this.offered(
+      args.act,
+      found.map(({ taskId }) => taskId),
+    );
     const copied = args.their_words?.trim() || said?.words;
     const deeds = act.deeds ?? [];
     const groups = new Map<string, { said?: ChatAct['said']; items: typeof found }>();
@@ -411,7 +421,9 @@ export class TurnTools {
         ...base,
         id: newChatId('x'),
         tasks: named(items),
-        ...(ground ? { said: { ...ground, words: ground.words.replace(/\s+/g, ' ').trim().slice(0, BECAUSE_MAX) } } : {}),
+        ...(ground
+          ? { said: { ...ground, words: ground.words.replace(/\s+/g, ' ').trim().slice(0, BECAUSE_MAX) } }
+          : {}),
         at: chat.now(),
         state: 'doing',
       };
@@ -422,6 +434,7 @@ export class TurnTools {
         if (result.ok) {
           went.push(item);
           last = result.body;
+          if (args.act === 'fork') this.showFork(result.body);
         } else failed.push({ task: item.title, why: result.message });
       }
       done.push(...went.map(({ title }) => title));
@@ -441,6 +454,13 @@ export class TurnTools {
       }),
       ...(failed.length && !done.length && !unasked.length ? { isError: true as const } : {}),
     };
+  }
+
+  /** The new task is under the post, as one that was started is. */
+  private showFork({ taskId, threadKey }: Record<string, unknown>): void {
+    if (typeof threadKey !== 'string') return;
+    this.refs.push({ how: 'new', threadKey, ...(typeof taskId === 'string' ? { taskId } : {}) });
+    if (typeof taskId === 'string') this.met.add(taskId);
   }
 
   private async doOne(act: ActName, { taskId, task }: { taskId: string; task?: ProjectTaskView }, args: ActArgs) {
@@ -650,7 +670,9 @@ export class TurnTools {
     if (task.taskId.startsWith('line:')) return refuse('It has not started yet: it waits in its person’s line.');
     const wait = this.scope.host.waitsFor(task.taskId);
     if (wait?.kind === 'permission') {
-      return refuse(`It waits for a permission: ${link}. Nothing was sent. See \`read_task\`, and use \`answer_request\`.`);
+      return refuse(
+        `It waits for a permission: ${link}. Nothing was sent. See \`read_task\`, and use \`answer_request\`.`,
+      );
     }
     if (wait) {
       return refuse(
@@ -695,10 +717,18 @@ export class TurnTools {
         )
       : undefined;
     if (ground && 'why' in ground) {
-      return refuse(`This cannot be taken back, so its person says it in so many words, or presses: ${link}. ${ground.why}`);
+      return refuse(
+        `This cannot be taken back, so its person says it in so many words, or presses: ${link}. ${ground.why}`,
+      );
     }
     const own = { ...(words ? { words } : {}), ...(allOfIt ? { allOfIt } : {}) };
-    return this.give({ task, title: task.title || task.request, answers: wait.id, ...(ground ? { leave: ground.words } : {}), ...own });
+    return this.give({
+      task,
+      title: task.title || task.request,
+      answers: wait.id,
+      ...(ground ? { leave: ground.words } : {}),
+      ...own,
+    });
   }
 
   private suggest(items: { title: string; context: string; task?: string; after_task?: string }[]): Answer {
@@ -851,12 +881,16 @@ export class TurnTools {
           answer: z
             .string()
             .max(2_000)
-            .describe('A question: the answer, one of its choices word for word where one fits. A permission: `approve` or `deny`.'),
+            .describe(
+              'A question: the answer, one of its choices word for word where one fits. A permission: `approve` or `deny`.',
+            ),
           because: z.string().min(1).max(300).describe('Why, one line in the language of the person, who reads it.'),
           their_words: z
             .string()
             .optional()
-            .describe('The person’s sentence that says it, copied exactly. Leave it out when the answer is your own judgment.'),
+            .describe(
+              'The person’s sentence that says it, copied exactly. Leave it out when the answer is your own judgment.',
+            ),
         },
         (args) => this.answerRequest(args),
       ),
@@ -869,7 +903,10 @@ export class TurnTools {
               z.object({
                 task: z.string(),
                 id: z.string().describe('As `read_task` or the news names it.'),
-                title: z.string().optional().describe('What it is, in a few words, where its own name does not say it.'),
+                title: z
+                  .string()
+                  .optional()
+                  .describe('What it is, in a few words, where its own name does not say it.'),
               }),
             )
             .min(1)
@@ -891,11 +928,16 @@ export class TurnTools {
         'find_tasks_outside',
         'The tasks of the person who speaks that are in no project, running and closed: to take them in. Look several times, with other words for the same thing, the names of repositories, issues and pull requests; without words it lists all, the last active first.',
         {
-          words: z.string().optional().describe('Only tasks with all of these words in title, request, result or links.'),
+          words: z
+            .string()
+            .optional()
+            .describe('Only tasks with all of these words in title, request, result or links.'),
           private_too: z
             .boolean()
             .optional()
-            .describe('With those in private conversations: only when the person asks for one of them or for everything there is.'),
+            .describe(
+              'With those in private conversations: only when the person asks for one of them or for everything there is.',
+            ),
         },
         ({ words, private_too }) => this.findOutside(words ?? '', private_too === true),
       ),
@@ -911,7 +953,9 @@ export class TurnTools {
           their_words: z
             .string()
             .optional()
-            .describe('The person’s sentence that orders it, copied exactly, when it is not the whole of this message.'),
+            .describe(
+              'The person’s sentence that orders it, copied exactly, when it is not the whole of this message.',
+            ),
         },
         (args) => this.act(args),
       ),
@@ -961,7 +1005,8 @@ const threadOf = ({ threadKey, taskId }: Record<string, unknown>): string | unde
 const LEAVE_OUT = 'Leave `their_words` out to offer it to the person instead.';
 const OFFERED =
   'The person did not order this, so it is not done: under your post they can say yes or no. Do not ask them in words too.';
-const NO_OUTSIDE = 'The person who speaks has no such task outside of projects. `find_tasks_outside` names those there are.';
+const NO_OUTSIDE =
+  'The person who speaks has no such task outside of projects. `find_tasks_outside` names those there are.';
 const ONLY_QUOTED =
   'You have read a private task, and others read this one: `value` may only be words the person wrote in this message.';
 const OUTSIDE_LEFT_OUT =

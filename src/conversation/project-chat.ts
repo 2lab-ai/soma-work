@@ -109,7 +109,11 @@ function decidedSeen(see: Seeing, { posts }: Readonly<ChatState>, decided: ChatP
     .map(({ said, ...each }) => ({ ...each, ...wordsSeen(see, posts, said) }));
 }
 
-function wordsSeen(see: Seeing, posts: readonly ChatPost[], said: { postId: string; words: string; at: number } | undefined) {
+function wordsSeen(
+  see: Seeing,
+  posts: readonly ChatPost[],
+  said: { postId: string; words: string; at: number } | undefined,
+) {
   if (!said) return {};
   const post = posts.find(({ id }) => id === said.postId);
   const open = said.postId === INSTRUCTIONS ? see.inside : !!post && seesPost(see.viewer, see.project, post, see.tasks);
@@ -130,7 +134,9 @@ const actsSeen = (see: Seeing, { posts }: Readonly<ChatState>, acts: ChatPost['a
     ...(by ? { by: ownerNameOf(by) } : {}),
     ...(error ? { error } : {}),
     // An offer is there for whoever may instruct the project, once.
-    ...(state === 'open' && !old && projectVault().mayInstruct(see.project, see.viewer.userId) ? { may: true as const } : {}),
+    ...(state === 'open' && !old && projectVault().mayInstruct(see.project, see.viewer.userId)
+      ? { may: true as const }
+      : {}),
   }));
 
 /** What tasks made, with how a pull request stands now. */

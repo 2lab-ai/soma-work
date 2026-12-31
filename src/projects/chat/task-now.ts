@@ -27,7 +27,15 @@ export function taskNowOf(
   live: { key: string; card: ActCard; turn?: number } | undefined,
 ): TaskNow {
   const { taskId } = task;
-  const about = { taskId, title: task.title || task.request, goals: [], byHand: [], queue: [], turnEpoch: 0, letIn: [] };
+  const about = {
+    taskId,
+    title: task.title || task.request,
+    goals: [],
+    byHand: [],
+    queue: [],
+    turnEpoch: 0,
+    letIn: [],
+  };
   if (!live) return taskId.startsWith(LINE) ? { ...about, line: taskId.slice(LINE.length) } : about;
   const { key, card, turn } = live;
   const { goal, pendingGoalDecision: asked, taskPlan, followups, userQueue } = card;

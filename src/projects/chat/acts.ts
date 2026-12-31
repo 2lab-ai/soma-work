@@ -150,10 +150,15 @@ export const ACTS = {
   },
   title: {
     about: 'give it another title; value: the title',
-    tells: true, name: '제목 변경',
+    tells: true,
+    name: '제목 변경',
     ask: (_now, { value }) => (value?.trim() ? post('/title', { title: value.trim() }) : NO_VALUE),
   },
-  star: { about: 'pin it on the board, and keep it awake', name: '즐겨찾기', ask: () => post('/star', { starred: true }) },
+  star: {
+    about: 'pin it on the board, and keep it awake',
+    name: '즐겨찾기',
+    ask: () => post('/star', { starred: true }),
+  },
   unstar: { about: 'unpin it', name: '즐겨찾기 해제', ask: () => post('/star', { starred: false }) },
   stop: {
     about: 'stop what it does now, and its goal with it; it can take more afterwards',
@@ -161,7 +166,11 @@ export const ACTS = {
     name: '하던 일 멈춤',
     ask: ({ taskId, turn, goals }) => {
       const goal = goals.find(({ state }) => state === 'active');
-      return post('/stop', { task: taskId, ...(turn === undefined ? {} : { turn }), ...(goal ? { pauseGoalId: goal.id } : {}) });
+      return post('/stop', {
+        task: taskId,
+        ...(turn === undefined ? {} : { turn }),
+        ...(goal ? { pauseGoalId: goal.id } : {}),
+      });
     },
   },
   close: {
@@ -194,12 +203,21 @@ export const ACTS = {
       });
     },
   },
-  rollback_cancel: { about: 'take back a rollback that waits for its next turn', name: '되돌리기 취소', ask: () => post('/rollback', { cancel: true }) },
-  rollback_redo: { about: 'undo the last rollback', name: '되돌린 대화 복원', ask: () => post('/rollback', { redo: true }) },
+  rollback_cancel: {
+    about: 'take back a rollback that waits for its next turn',
+    name: '되돌리기 취소',
+    ask: () => post('/rollback', { cancel: true }),
+  },
+  rollback_redo: {
+    about: 'undo the last rollback',
+    name: '되돌린 대화 복원',
+    ask: () => post('/rollback', { redo: true }),
+  },
   fork: {
     about:
       'start another task that knows all this one knows; value: what the new one is to do; id: only up to this point (`part: rollback`)',
-    tells: true, name: '작업 복제',
+    tells: true,
+    name: '작업 복제',
     first: () => ({ method: 'GET', path: '/rollback-points' }),
     ask: (_now, { id, value }, known) => {
       if (!value?.trim()) return NO_VALUE;
@@ -208,13 +226,23 @@ export const ACTS = {
       return post('/fork', { message: value.trim(), ...(point ? { anchor: point.anchor } : {}) });
     },
   },
-  goal_add: { about: 'give it a goal to work towards by itself; value: the goal', tells: true, name: '목표 추가', ask: (_now, { value }) => (value?.trim() ? post('/goal', { action: 'add', objective: value }) : NO_VALUE) },
+  goal_add: {
+    about: 'give it a goal to work towards by itself; value: the goal',
+    tells: true,
+    name: '목표 추가',
+    ask: (_now, { value }) => (value?.trim() ? post('/goal', { action: 'add', objective: value }) : NO_VALUE),
+  },
   goal_edit: {
     about: 'change a goal that waits; id, value',
-    tells: true, name: '목표 수정',
+    tells: true,
+    name: '목표 수정',
     ask: (now, { id, value }) => {
       const goal = goalOf(now, id, 'queued');
-      return !goal ? 'It has no such goal.' : value?.trim() ? post('/goal', { action: 'edit', goalId: goal.id, objective: value }) : NO_VALUE;
+      return !goal
+        ? 'It has no such goal.'
+        : value?.trim()
+          ? post('/goal', { action: 'edit', goalId: goal.id, objective: value })
+          : NO_VALUE;
     },
   },
   goal_move: {
@@ -222,7 +250,9 @@ export const ACTS = {
     name: '목표 순서 변경',
     ask: (now, { id, value }) => {
       const goal = goalOf(now, id, 'queued');
-      return goal && /^\d{1,3}$/.test(value ?? '') ? post('/goal', { action: 'move', goalId: goal.id, to: Number(value) }) : NO_ID;
+      return goal && /^\d{1,3}$/.test(value ?? '')
+        ? post('/goal', { action: 'move', goalId: goal.id, to: Number(value) })
+        : NO_ID;
     },
   },
   goal_pause: { about: 'pause its goal', deeds: ['stop'], name: '목표 멈춤', ask: goalAct('pause', 'active') },
@@ -237,31 +267,74 @@ export const ACTS = {
       return goal ? post('/goal', { action: 'delete', goalId: goal.id, expect }) : 'It has no such goal.';
     },
   },
-  goal_continue: { about: 'say yes when it asks whether its goal goes on', deeds: ['go-on'], name: '목표 계속', ask: decide('continue') },
+  goal_continue: {
+    about: 'say yes when it asks whether its goal goes on',
+    deeds: ['go-on'],
+    name: '목표 계속',
+    ask: decide('continue'),
+  },
   goal_give_up: { about: 'say no to that', deeds: ['cancel'], name: '목표 그만두기', ask: decide('cancel') },
   plan_start: { about: 'let its plan start', deeds: ['start'], name: '계획대로 시작', ask: planAct('start') },
   plan_cancel: { about: 'turn its plan down', deeds: ['cancel'], name: '계획 취소', ask: planAct('cancel') },
-  by_hand_done: { about: 'what it asked its person to do by hand is done, as they said; id', deeds: ['hand-done'], name: '직접 할 일 완료', ask: byHand('done') },
-  by_hand_failed: { about: '… or did not work, as they said; id', deeds: ['hand-done'], name: '직접 할 일 안 됨', ask: byHand('failed') },
+  by_hand_done: {
+    about: 'what it asked its person to do by hand is done, as they said; id',
+    deeds: ['hand-done'],
+    name: '직접 할 일 완료',
+    ask: byHand('done'),
+  },
+  by_hand_failed: {
+    about: '… or did not work, as they said; id',
+    deeds: ['hand-done'],
+    name: '직접 할 일 안 됨',
+    ask: byHand('failed'),
+  },
   queue_now: { about: 'give it a waiting message now; id', name: '대기 중인 말 바로 전달', ask: queueAct('promote') },
-  queue_edit: { about: 'change a waiting message; id, value', tells: true, name: '대기 중인 말 수정', ask: queueAct('edit') },
-  queue_cancel: { about: 'take a waiting message out; id', deeds: ['cancel'], name: '대기 중인 말 취소', ask: queueAct('cancel') },
+  queue_edit: {
+    about: 'change a waiting message; id, value',
+    tells: true,
+    name: '대기 중인 말 수정',
+    ask: queueAct('edit'),
+  },
+  queue_cancel: {
+    about: 'take a waiting message out; id',
+    deeds: ['cancel'],
+    name: '대기 중인 말 취소',
+    ask: queueAct('cancel'),
+  },
   line_first: {
     about: 'let it go first in its person’s own line',
     deeds: ['start'],
     name: '먼저 진행',
-    ask: ({ line }) => (line ? post(`/api/dashboard/user-queue/${encodeURIComponent(line)}/bypass`) : 'It waits in no line.'),
+    ask: ({ line }) =>
+      line ? post(`/api/dashboard/user-queue/${encodeURIComponent(line)}/bypass`) : 'It waits in no line.',
   },
   line_cancel: {
     about: 'take it out of that line: it does not start',
     deeds: ['cancel'],
     name: '대기 취소',
-    ask: ({ line }) => (line ? post(`/api/dashboard/user-queue/${encodeURIComponent(line)}/cancel`) : 'It waits in no line.'),
+    ask: ({ line }) =>
+      line ? post(`/api/dashboard/user-queue/${encodeURIComponent(line)}/cancel`) : 'It waits in no line.',
   },
-  let_in: { about: 'let in an instruction somebody else sent it; id', deeds: ['let-in'], name: '다른 사람의 지시 허락', ask: letIn('approve') },
+  let_in: {
+    about: 'let in an instruction somebody else sent it; id',
+    deeds: ['let-in'],
+    name: '다른 사람의 지시 허락',
+    ask: letIn('approve'),
+  },
   turn_away: { about: 'turn it down; id', deeds: ['cancel'], name: '다른 사람의 지시 거절', ask: letIn('deny') },
-  process_pause: { about: 'pause a process it runs; id: the pid', deeds: ['stop'], name: '프로세스 일시중지', first: () => ({ method: 'GET', path: '/processes' }), ask: processAct('pause') },
-  process_resume: { about: 'let it go on', name: '프로세스 재개', first: () => ({ method: 'GET', path: '/processes' }), ask: processAct('resume') },
+  process_pause: {
+    about: 'pause a process it runs; id: the pid',
+    deeds: ['stop'],
+    name: '프로세스 일시중지',
+    first: () => ({ method: 'GET', path: '/processes' }),
+    ask: processAct('pause'),
+  },
+  process_resume: {
+    about: 'let it go on',
+    name: '프로세스 재개',
+    first: () => ({ method: 'GET', path: '/processes' }),
+    ask: processAct('resume'),
+  },
   start_over: {
     about: 'empty its conversation, which it then goes on without; value: `renew` keeps a summary, `new` nothing',
     deeds: ['start-over'],
@@ -270,10 +343,13 @@ export const ACTS = {
       value === 'renew' || value === 'new' ? post('/command', { message: `/${value}`, task: taskId }) : NO_VALUE,
   },
   command: {
-    about: 'a command of the task’s own field, such as `/compact --yes`, `/context`, `%verbosity detail`, `%thinking off`; value. Its answer is in the thread',
+    about:
+      'a command of the task’s own field, such as `/compact --yes`, `/context`, `%verbosity detail`, `%thinking off`; value. Its answer is in the thread',
     name: '명령 보내기',
     ask: ({ taskId }, { value }) =>
-      COMMANDS.test(value?.trim() ?? '') ? post('/command', { message: value?.trim(), task: taskId }) : 'Not a command of a task.',
+      COMMANDS.test(value?.trim() ?? '')
+        ? post('/command', { message: value?.trim(), task: taskId })
+        : 'Not a command of a task.',
   },
 } satisfies Record<string, Act>;
 
@@ -281,7 +357,11 @@ export type TaskActName = keyof typeof ACTS;
 
 /** What is done with the project's list, and not with the task: no route of the task's own. */
 export const LIST_ACTS = {
-  take_in: { about: 'take tasks into this project; their ids: `find_tasks_outside`', deeds: ['take-in'], name: '프로젝트에 추가' },
+  take_in: {
+    about: 'take tasks into this project; their ids: `find_tasks_outside`',
+    deeds: ['take-in'],
+    name: '프로젝트에 추가',
+  },
   take_out: {
     about: 'take them out of it; they go on as ordinary tasks of their person',
     deeds: ['take-out'],

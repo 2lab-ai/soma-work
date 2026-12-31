@@ -211,12 +211,17 @@ export async function answerRequest(
   const wanted = wait.on && decision === 'deny' ? (['cancel'] as const) : deeds;
   const copied = given.theirWords?.trim();
   if (!free && !copied) return no(`Copy in \`their_words\` where they said it. ${LEFT}`);
-  const found = copied ? groundOf(scope, task, { asked, deeds: free ? [] : wanted, toThis: isAnswerTo(scope, task, wait, asked) }, copied) : undefined;
+  const found = copied
+    ? groundOf(scope, task, { asked, deeds: free ? [] : wanted, toThis: isAnswerTo(scope, task, wait, asked) }, copied)
+    : undefined;
   if (found && 'why' in found) return no(free ? found.why : `${found.why} ${LEFT}`);
   // They are quoted in the task, where others may read them.
   if (found && saidPrivate(found.words)) return no(`These words say themselves that something is private. ${LEFT}`);
   if (!found && chat.ownDecisions() >= OWN_DECISIONS_MAX) {
-    return { ...no(`You have answered ${OWN_DECISIONS_MAX} requests by yourself since a person last wrote. ${LEFT}`), limited: true };
+    return {
+      ...no(`You have answered ${OWN_DECISIONS_MAX} requests by yourself since a person last wrote. ${LEFT}`),
+      limited: true,
+    };
   }
   if (wait.kind === 'question' && !projectVault().mayInstruct(project, asked, task.taskId)) return no(LEFT);
 

@@ -119,6 +119,7 @@ import {
 } from './remote-node-placement';
 import { haltSessionOnSafeguardFlag, type SafeguardHaltPorts } from './safeguard-external-halt';
 import { keepsFinalReply } from './session/context-rollback';
+import { stageFork } from './session/task-fork';
 import {
   type CrashRecoveredSession,
   type IncidentResultOwed,
@@ -1920,6 +1921,17 @@ export class ClaudeHandler implements TurnSteeringPort {
         }
       }
 
+      // A task made of another one: its first turn is that one's session, gone on with as a session of its own.
+      if (session?.forkFrom && !incident && !options.resume) {
+        const fork = session.forkFrom;
+        if (dispatch.kind === 'node') throw new Error('a copy of a task does not run on a node');
+        await stageFork(fork, options.cwd ?? process.cwd());
+        options.resume = fork.sessionId;
+        options.forkSession = true;
+        if (fork.uuid) options.resumeSessionAt = fork.uuid;
+        this.logger.info('The first turn goes on from another task’s conversation', { sessionKey, ...fork });
+      }
+
       if (incident) {
         // Never the whole options object: it carries `env` (the llmux key) and
         // the attempt's system prompt. Identity and budget only.
@@ -2501,6 +2513,7 @@ export class ClaudeHandler implements TurnSteeringPort {
             }
             if (session) {
               adoptSdkSessionId(session, message.session_id);
+              session.forkFrom = undefined;
               if (audioToCharge > 0 && (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null)) {
                 chargeAudio(session, message.session_id, audioToCharge);
                 audioToCharge = 0;

@@ -10,7 +10,16 @@ import type { ChatAct, ChatOrder, ChatPost } from './store';
  * What the host writes around the words, in the language of whoever they are from. `nothing` stands in place of an added
  * part where the words hold its heading themselves: the last one is always the host's.
  */
-type FramePart = 'delivered' | 'said' | 'pressed' | 'decided' | 'added' | 'nothing' | 'noLeave' | 'ownNoLeave' | 'leave';
+type FramePart =
+  | 'delivered'
+  | 'said'
+  | 'pressed'
+  | 'decided'
+  | 'added'
+  | 'nothing'
+  | 'noLeave'
+  | 'ownNoLeave'
+  | 'leave';
 const FRAME: Record<DisplayLang, Record<FramePart, string>> = {
   ko: {
     delivered: '[프로젝트 채팅에서 전달]',
@@ -36,7 +45,8 @@ const FRAME: Record<DisplayLang, Record<FramePart, string>> = {
       'This was answered in the chat, so it is no permission for anything that cannot be undone, such as a merge, a deployment or a deletion. Ask a person in this task before you do that.',
     ownNoLeave:
       'The project decided this without asking the person. It is no permission for anything that cannot be undone, such as a merge, a deployment or a deletion. Ask about that separately.',
-    leave: 'The person has approved what was asked here in the chat already. Their words, checked by the bot (word for word):',
+    leave:
+      'The person has approved what was asked here in the chat already. Their words, checked by the bot (word for word):',
   },
 };
 const RULE = '\n\n---\n';
@@ -115,7 +125,8 @@ export function orderParts(text: string): { words: string; added: string; decide
   const answers = allowed < 0 && body.endsWith(`${RULE}${noLeave}`);
   const end = allowed >= 0 ? allowed : body.lastIndexOf(answers ? `${RULE}${noLeave}` : heading);
   const first = end < 0 ? body : body.slice(0, end);
-  const added = end < 0 ? '' : answers || allowed >= 0 ? body.slice(end + RULE.length) : body.slice(end + heading.length);
+  const added =
+    end < 0 ? '' : answers || allowed >= 0 ? body.slice(end + RULE.length) : body.slice(end + heading.length);
   const words = first.startsWith(`${said}\n`) ? first.slice(said.length + 1) : first;
   return { words, added: added === nothing && quotesFrame(frame, words) ? '' : added };
 }

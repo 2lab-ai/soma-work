@@ -25,10 +25,14 @@ describe('the grade of a request', () => {
 
   it('a permission: ordinary only when the bot’s own look says yes and nothing in it is for good', () => {
     expect(gradeOfCall({ input: 'npm ci', advice: 'approve' })).toEqual({ deeds: [] });
-    expect(gradeOfCall({ input: 'gh pr merge 1', advice: 'approve', irreversible: 'pr-merge' })).toEqual({ deeds: ['merge'] });
+    expect(gradeOfCall({ input: 'gh pr merge 1', advice: 'approve', irreversible: 'pr-merge' })).toEqual({
+      deeds: ['merge'],
+    });
     // Nobody could tell.
     expect(gradeOfCall({ input: 'npm ci' })).toEqual({ deeds: ['other'] });
-    expect(gradeOfCall({ input: 'x', advice: 'approve', irreversible: 'one-we-do-not-know' })).toEqual({ deeds: ['other'] });
+    expect(gradeOfCall({ input: 'x', advice: 'approve', irreversible: 'one-we-do-not-know' })).toEqual({
+      deeds: ['other'],
+    });
     // The bot says no: its person may say yes all the same. What was not read whole takes their press.
     expect(gradeOfCall({ input: 'x', advice: 'deny' })).toEqual({ deeds: ['other'] });
     expect(gradeOfCall({ input: 'x', advice: 'approve', truncated: true }).never).toBe(true);
@@ -84,13 +88,20 @@ describe('words that want it', () => {
 
   it('a yes is one only as a short answer', () => {
     for (const yes of ['응', '진행해', '네 해주세요', 'go ahead', 'Yes, do it']) expect(saysYes(yes)).toBe(true);
-    for (const no of ['안 돼', '진행하지 마', '진행해?', 'golang으로 다시 써줘', `응 ${'그리고 다른 것도 '.repeat(8)}`]) {
+    for (const no of [
+      '안 돼',
+      '진행하지 마',
+      '진행해?',
+      'golang으로 다시 써줘',
+      `응 ${'그리고 다른 것도 '.repeat(8)}`,
+    ]) {
       expect(saysYes(no)).toBe(false);
     }
   });
 
   it('what is said of everything', () => {
-    for (const all of ['다 니가 판단해서 진행해서 배포해', '앞으로 머지는 묻지 말고 해', 'merge everything']) expect(saysAll(all)).toBe(true);
+    for (const all of ['다 니가 판단해서 진행해서 배포해', '앞으로 머지는 묻지 말고 해', 'merge everything'])
+      expect(saysAll(all)).toBe(true);
     for (const one of ['A를 배포해', '다음 것을 배포해', 'merge it']) expect(saysAll(one)).toBe(false);
   });
 

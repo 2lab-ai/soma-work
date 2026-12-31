@@ -1710,7 +1710,10 @@ describe('a task beside the chat', () => {
     own.value = 'after the tests';
     own.dispatchEvent(new dom.Event('input', { bubbles: true }));
     $('[data-asks="t1"] [data-fk="ask-one"]').click();
-    expect(last()).toMatchObject({ url: '/api/dashboard/session/C0PRIVATE-t1/answer-choice', body: { label: 'after the tests' } });
+    expect(last()).toMatchObject({
+      url: '/api/dashboard/session/C0PRIVATE-t1/answer-choice',
+      body: { label: 'after the tests' },
+    });
     $('[data-asks="t3"] [data-fk="ask-yes"]').click();
     await flush();
     expect(last()).toMatchObject({
@@ -1742,7 +1745,9 @@ describe('a task beside the chat', () => {
       more: false,
       posts: [
         post('a1', { decided: [decided('Colour?')] }),
-        post('a2', { decided: [decided('Bash', { kind: 'permission', answer: 'approve', said: { words: '배포해', at: 1 } })] }),
+        post('a2', {
+          decided: [decided('Bash', { kind: 'permission', answer: 'approve', said: { words: '배포해', at: 1 } })],
+        }),
         post('a3', {
           text: 'Done.',
           results: [

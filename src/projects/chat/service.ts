@@ -18,11 +18,11 @@ import { byNumber, type ProjectTaskView } from '../board';
 import { projectPromptOf } from '../prompt';
 import { type Project, projectVault, type TaskCut } from '../vault';
 import { isAtHome, isPrivate, seesPost } from './access';
+import { doAct } from './act-desk';
+import { ACT_NAMES, type ActName } from './acts';
 import { fileBlock, keepChatFile, readChatFile } from './files';
 import { OrderDesk, type OrderGiven } from './orders';
 import type { ChatFileData, ChatHost, Reminder, TaskWait } from './port';
-import { doAct } from './act-desk';
-import { type ActName, ACT_NAMES } from './acts';
 import { decidedSince } from './requests';
 import {
   type ChatAct,
@@ -314,7 +314,10 @@ export class ProjectChats {
     if (this.live.get(project.id) !== live) return refused(NO_ACT);
     const error = failed.join('\n');
     const none = failed.length === act.tasks.length;
-    const now = chat.moveAct(actId, 'doing', none ? 'open' : 'done', { ...(none ? {} : { by: userId }), ...(error ? { error } : {}) });
+    const now = chat.moveAct(actId, 'doing', none ? 'open' : 'done', {
+      ...(none ? {} : { by: userId }),
+      ...(error ? { error } : {}),
+    });
     this.changed(project.id);
     return none || !now ? refused(error) : { ok: true, act: now };
   }
@@ -594,7 +597,10 @@ export class ProjectChats {
     live.readySince ??= now;
     // From when the last of them came to rest, not from when its turn ended: a goal's next step may only be starting.
     const latest = Math.max(live.readySince, ...news.map((event) => event.at));
-    const at = Math.max(Math.min(latest + (waits.length ? WAIT_QUIET_MS : NEWS_QUIET_MS), live.readySince + NEWS_WAIT_MAX_MS), live.notBefore ?? 0);
+    const at = Math.max(
+      Math.min(latest + (waits.length ? WAIT_QUIET_MS : NEWS_QUIET_MS), live.readySince + NEWS_WAIT_MAX_MS),
+      live.notBefore ?? 0,
+    );
     if (at > now) {
       live.timer = setTimeout(() => this.poke(projectId), at - now);
       live.timer.unref?.();
@@ -746,7 +752,8 @@ export class ProjectChats {
     const empty = turn.kind === 'person' && result.end === 'done' && !said;
     const { events } = chat.read();
     const decided = events.flatMap((event) => (tools.decided.has(event.id) && event.decided ? [event.decided] : []));
-    const did = tools.refs.length + tools.suggestions.length + tools.results.length + tools.acts.length + decided.length > 0;
+    const did =
+      tools.refs.length + tools.suggestions.length + tools.results.length + tools.acts.length + decided.length > 0;
     const failed = result.end === 'failed' || (empty && !did);
     if (failed) logger.warn('A turn of a project’s chat failed', { projectId: project.id, error: result.error });
     // A failed turn says something only when it gave something to a task: whoever asked must know that.
@@ -779,7 +786,11 @@ export class ProjectChats {
       ...(tools.results.length ? { results: tools.results } : {}),
       // One that the bot died over may be done or not: it can be asked for again.
       ...(tools.acts.length
-        ? { acts: tools.acts.map((act) => (act.state === 'doing' ? { ...act, state: 'open' as const, error: CUT_ACT } : act)) }
+        ? {
+            acts: tools.acts.map((act) =>
+              act.state === 'doing' ? { ...act, state: 'open' as const, error: CUT_ACT } : act,
+            ),
+          }
         : {}),
       ...(cut ? { cut } : {}),
       ...(about.length ? { about } : {}),

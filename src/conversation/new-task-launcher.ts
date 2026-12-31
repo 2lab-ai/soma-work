@@ -27,7 +27,8 @@
 
 import { ADMIN_MODE_ROUTE } from '../instruction-approval';
 import { Logger } from '../logger';
-import { type ProjectOrderSend, projectOrderRoute } from '../projects/chat/order-route';
+import { projectOrderRoute } from '../projects/chat/order-route';
+import type { TaskFork } from '../session/task-fork';
 import { MessageFormatter } from '../slack/message-formatter';
 import { type SessionTheme, ThreadHeaderBuilder } from '../slack/thread-header-builder';
 import { settleWithin } from '../task-turn/thread-handover';
@@ -94,6 +95,8 @@ export interface NewTaskEvent {
   /** The project the new session belongs to. */
   projectId?: string;
   taskTitle?: string;
+  /** The conversation the new session starts with. */
+  forkFrom?: TaskFork;
   dashboardClientRef?: string;
   /** The thread root is the task's header: the new session is bot-initiated on it (absent for answer-only). */
   botThreadRoot?: true;
@@ -165,7 +168,7 @@ function reason(error: unknown): string {
 async function taskHeader(
   userId: string,
   prompt: string,
-  order: ProjectOrderSend | undefined,
+  order: { title: string } | undefined,
   deps: NewTaskLaunchDeps,
 ): Promise<{ text: string; blocks: unknown[] }> {
   let ownerName: string | undefined;
@@ -210,7 +213,9 @@ export async function launchNewTask(
     attachmentNames: submission.attachments.map((a) => a.name),
   });
   const onHeader = submission.answerOnly !== true;
-  const root = onHeader ? await taskHeader(userId, submission.prompt, submission.projectOrder, deps) : instruction;
+  const root = onHeader
+    ? await taskHeader(userId, submission.prompt, submission.projectOrder ?? submission.fork, deps)
+    : instruction;
   let rootTs: string | undefined;
   try {
     rootTs = (await deps.postMessage(channel, root.text, root.blocks))?.ts;
@@ -275,6 +280,7 @@ export async function launchNewTask(
     ...(submission.epic === true ? { epicOverride: true as const } : {}),
     ...(submission.projectId ? { projectId: submission.projectId } : {}),
     ...(order ? { taskTitle: order.title, dashboardClientRef: order.id } : {}),
+    ...(submission.fork ? { taskTitle: submission.fork.title, forkFrom: submission.fork.from } : {}),
     ...(onHeader ? { botThreadRoot: true as const } : {}),
     routeContext: {
       skipAutoBotThread: true,

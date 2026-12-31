@@ -12,15 +12,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setActiveUserTaskQueue } from '../../../user-task-queue/active';
 import { UserTaskQueue } from '../../../user-task-queue/user-task-queue';
 import type { ProjectTaskView } from '../../board';
-import { type Project, ProjectVault, setProjectVault } from '../../vault';
-import { NEW_TASKS_PER_TURN, ORDER_LOST_MS } from '../orders';
 import type { OutsideTask } from '../../outside';
+import { type Project, ProjectVault, setProjectVault } from '../../vault';
 import type { Ask } from '../acts';
+import { NEW_TASKS_PER_TURN, ORDER_LOST_MS } from '../orders';
 import type { Asked, ChatHost, OrderSent, TaskWait } from '../port';
-import { taskNowOf } from '../task-now';
 import { OWN_DECISIONS_MAX } from '../requests';
 import { LOOK_AGAIN_MS, NEWS_QUIET_MS, ProjectChats, REMIND_AFTER_MS, WAIT_QUIET_MS } from '../service';
 import type { ChatOrder, ChatPost, ChatResult } from '../store';
+import { taskNowOf } from '../task-now';
 import { OWN_ORDERS_MAX } from '../tools';
 import { NOTHING_NEW } from '../words';
 
@@ -138,7 +138,11 @@ function bot(): ProjectChats {
       if (done.ok) waits.delete(taskId);
       return done;
     },
-    now: (task) => taskNowOf(task, cards.has(task.taskId) ? { key: `k:${task.taskId}`, ...(cards.get(task.taskId) as Live) } : undefined),
+    now: (task) =>
+      taskNowOf(
+        task,
+        cards.has(task.taskId) ? { key: `k:${task.taskId}`, ...(cards.get(task.taskId) as Live) } : undefined,
+      ),
     ask: async (userId, _project, task, ask) => {
       requested.push({ userId, taskId: task.taskId, ...ask });
       return route(ask);
@@ -2441,7 +2445,11 @@ describe('a task’s request comes to the project first (O13)', () => {
     Object.assign(slack.get(taskId) as ProjectTaskView, { group: 'answer', note: over.kind ?? 'question' });
     waits.set(taskId, { kind: 'question', id: `q:${text}`, text, ...over });
   };
-  const wantsTo = (taskId: string, call: Partial<NonNullable<Awaited<ReturnType<ChatHost['callOf']>>>> = {}, over = {}) => {
+  const wantsTo = (
+    taskId: string,
+    call: Partial<NonNullable<Awaited<ReturnType<ChatHost['callOf']>>>> = {},
+    over = {},
+  ) => {
     asks(taskId, 'Bash', { kind: 'permission', id: `p:${call.input}`, ...over });
     calls.set(taskId, { tool: 'Bash', input: 'npm ci', advice: 'approve', ...call });
   };
@@ -2487,7 +2495,9 @@ describe('a task’s request comes to the project first (O13)', () => {
   it('an ordinary permission as well; it sees what would run, and the note does not say it', async () => {
     wantsTo('a', { input: 'rm build/a.txt' });
     await hears({ answer: 'approve' });
-    expect(turns[0].content.map((block) => (block.type === 'text' ? block.text : '')).join()).toContain('rm build/a.txt');
+    expect(turns[0].content.map((block) => (block.type === 'text' ? block.text : '')).join()).toContain(
+      'rm build/a.txt',
+    );
     expect(permitted).toEqual([{ taskId: 'a', userId: OWNER, decision: 'approve' }]);
     expect(last().decided).toMatchObject([{ what: 'Bash', answer: 'approve', state: 'done' }]);
     expect(JSON.stringify(last())).not.toContain('build/a.txt');
@@ -2510,7 +2520,11 @@ describe('a task’s request comes to the project first (O13)', () => {
 
   it.each([
     ['a question of what cannot be taken back', () => asks('a', 'PR #12를 머지할까요?'), 'yes'],
-    ['a call that cannot be taken back', () => wantsTo('a', { input: 'gh pr merge 12', irreversible: 'pr-merge' }), 'approve'],
+    [
+      'a call that cannot be taken back',
+      () => wantsTo('a', { input: 'gh pr merge 12', irreversible: 'pr-merge' }),
+      'approve',
+    ],
     ['a call nobody could judge', () => wantsTo('a', { advice: undefined }), 'approve'],
     ['a plan', () => asks('a', 'whether its plan may start', { kind: 'permission', on: 'plan' }), 'approve'],
   ])('%s is not its own to answer', async (_what, ask, answer) => {
@@ -2529,7 +2543,9 @@ describe('a task’s request comes to the project first (O13)', () => {
     const { order } = arrived[arrived.length - 1];
     expect(order.text).toContain('사용자가 채팅에서 이미 승인했습니다');
     expect(order.text).not.toContain('허락으로 보지 않습니다');
-    expect(last().decided?.[0]).toMatchObject({ said: { postId: posts()[0].id, words: '다 니가 판단해서 진행해서 배포해' } });
+    expect(last().decided?.[0]).toMatchObject({
+      said: { postId: posts()[0].id, words: '다 니가 판단해서 진행해서 배포해' },
+    });
     // And the permission that follows from it.
     wantsTo('a', { input: 'gh pr merge 12', irreversible: 'pr-merge' });
     await hears({ answer: 'approve', their_words: '다 니가 판단해서 진행해서 배포해' });
@@ -2573,7 +2589,10 @@ describe('a task’s request comes to the project first (O13)', () => {
     await settle(WAIT_QUIET_MS + 1);
     const goOn = async () => {
       script = async ({ call, read }) => {
-        answered = { read, ...(await call('answer_request', { task: 'a', answer: 'approve', because: 'x', their_words: '진행해' })) };
+        answered = {
+          read,
+          ...(await call('answer_request', { task: 'a', answer: 'approve', because: 'x', their_words: '진행해' })),
+        };
         return 'ok';
       };
       await say('진행해');
@@ -2706,7 +2725,11 @@ describe('what tasks made (O10a)', () => {
     script = async ({ call }) => {
       read = await call('read_task', { task: 'a' });
       shown = await call('show_results', {
-        items: [{ task: 'a', id: 'f1', title: 'The report' }, { task: 'a', id: 'https://evil.example' }, { task: 'a', id: 'f1' }],
+        items: [
+          { task: 'a', id: 'f1', title: 'The report' },
+          { task: 'a', id: 'https://evil.example' },
+          { task: 'a', id: 'f1' },
+        ],
       });
       return 'Here it is.';
     };
@@ -2737,11 +2760,20 @@ describe('what a person can do with a task, the project does for them (O24, O25)
   const paths = () => requested.map(({ path }) => path);
 
   it('what the person ordered is done at once, as them, and the post says so', async () => {
-    live('a', { goal: { current: { goalId: 'g1', status: 'active', objective: 'x' }, queue: [], paused: [] } as never }, 7);
+    live(
+      'a',
+      { goal: { current: { goalId: 'g1', status: 'active', objective: 'x' }, queue: [], paused: [] } as never },
+      7,
+    );
     await orders('그 작업 강제 종료해', { act: 'close' });
     expect(requested).toEqual([{ userId: OWNER, taskId: 'a', method: 'POST', path: '/close', body: {} }]);
     expect(acts()).toMatchObject([
-      { act: 'close', state: 'done', tasks: [{ taskId: 'a', title: 'Task a' }], said: { words: '그 작업 강제 종료해' } },
+      {
+        act: 'close',
+        state: 'done',
+        tasks: [{ taskId: 'a', title: 'Task a' }],
+        said: { words: '그 작업 강제 종료해' },
+      },
     ]);
     await orders('지금 하는 거 멈춰', { act: 'stop' });
     expect(requested[1].body).toEqual({ task: 'a', turn: 7, pauseGoalId: 'g1' });
@@ -2787,7 +2819,12 @@ describe('what a person can do with a task, the project does for them (O24, O25)
 
   it('what loses nothing is done when the person speaks, without the words for it', async () => {
     live('a');
-    await orders('더 똑똑하게 해봐', { act: 'model', value: 'opus' }, { act: 'effort', value: 'max' }, { act: 'title', value: '새 이름' });
+    await orders(
+      '더 똑똑하게 해봐',
+      { act: 'model', value: 'opus' },
+      { act: 'effort', value: 'max' },
+      { act: 'title', value: '새 이름' },
+    );
     expect(requested.map(({ path, body }) => [path, body])).toEqual([
       ['/model', { model: 'opus' }],
       ['/effort', { effort: 'max' }],
@@ -2800,7 +2837,12 @@ describe('what a person can do with a task, the project does for them (O24, O25)
     await say('go');
     script = async ({ call }) => {
       await call('act_on_tasks', { act: 'model', value: 'opus', tasks: ['a'], because: 'x' });
-      did = await call('act_on_tasks', { act: 'close', tasks: ['a'], because: 'x', their_words: '끝난 작업은 전부 닫아.' });
+      did = await call('act_on_tasks', {
+        act: 'close',
+        tasks: ['a'],
+        because: 'x',
+        their_words: '끝난 작업은 전부 닫아.',
+      });
       return 'News.';
     };
     await ended('a');
@@ -2812,7 +2854,12 @@ describe('what a person can do with a task, the project does for them (O24, O25)
     await orders('앞으로 끝난 작업은 전부 닫아.');
     await settle(1);
     script = async ({ call }) => {
-      did = await call('act_on_tasks', { act: 'close', tasks: ['a'], because: 'x', their_words: '앞으로 끝난 작업은 전부 닫아.' });
+      did = await call('act_on_tasks', {
+        act: 'close',
+        tasks: ['a'],
+        because: 'x',
+        their_words: '앞으로 끝난 작업은 전부 닫아.',
+      });
       return 'News.';
     };
     await ended('a');
@@ -2824,7 +2871,15 @@ describe('what a person can do with a task, the project does for them (O24, O25)
     live('a');
     route = ({ path }) => ({
       ok: true,
-      body: path === '/rollback-points' ? { inputs: [{ anchor: 'n2', label: 'second', at: 2 }, { anchor: 'n1', label: 'first', at: 1 }] } : {},
+      body:
+        path === '/rollback-points'
+          ? {
+              inputs: [
+                { anchor: 'n2', label: 'second', at: 2 },
+                { anchor: 'n1', label: 'first', at: 1 },
+              ],
+            }
+          : {},
     });
     let points: any;
     script = async ({ call }) => {
@@ -2834,7 +2889,10 @@ describe('what a person can do with a task, the project does for them (O24, O25)
       return 'ok';
     };
     await say('첫 지시 전으로 롤백해');
-    expect(points.points).toMatchObject([{ id: '1', before: 'first' }, { id: '2', before: 'second' }]);
+    expect(points.points).toMatchObject([
+      { id: '1', before: 'first' },
+      { id: '2', before: 'second' },
+    ]);
     const sent = requested.filter(({ method }) => method === 'POST');
     expect(sent).toMatchObject([
       { path: '/rollback', body: { anchor: 'n1', label: 'first', source: 'input', at: 1 } },
@@ -2887,7 +2945,12 @@ describe('what a person can do with a task, the project does for them (O24, O25)
   });
 
   it('“gather everything and manage it” takes the tasks in without asking; a private one is not told of', async () => {
-    outside = [other('x1'), other('x2', { closed: true }), other('x3', { request: 'billing' }), other('x4', { isPrivate: true })];
+    outside = [
+      other('x1'),
+      other('x2', { closed: true }),
+      other('x3', { request: 'billing' }),
+      other('x4', { isPrivate: true }),
+    ];
     let found: any;
     script = async ({ call }) => {
       found = await call('find_tasks_outside', { words: 'dark' });
@@ -2898,7 +2961,10 @@ describe('what a person can do with a task, the project does for them (O24, O25)
     expect(found.tasks.map(({ id }: { id: string }) => id)).toEqual(['x1', 'x2']);
     expect(found.leftOut).toBeTruthy();
     expect(did.done).toEqual(['Outside x1', 'Outside x2']);
-    expect(requested).toMatchObject([{ taskId: 'x1', path: 'in' }, { taskId: 'x2', path: 'in' }]);
+    expect(requested).toMatchObject([
+      { taskId: 'x1', path: 'in' },
+      { taskId: 'x2', path: 'in' },
+    ]);
     expect(last().about).toBeUndefined();
   });
 
@@ -2912,7 +2978,10 @@ describe('what a person can do with a task, the project does for them (O24, O25)
     };
     await say('요즘 어때?');
     expect(requested).toEqual([]);
-    expect(acts().map(({ act, state }) => [act, state])).toEqual([['take_in', 'open'], ['take_out', 'open']]);
+    expect(acts().map(({ act, state }) => [act, state])).toEqual([
+      ['take_in', 'open'],
+      ['take_out', 'open'],
+    ]);
     for (const { id } of acts()) expect((await chats.answerAct(project, id, OWNER, true)).ok).toBe(true);
     expect(paths()).toEqual(['in', 'out']);
   });
@@ -2932,11 +3001,18 @@ describe('what a person can do with a task, the project does for them (O24, O25)
     live('a', { pendingGoalDecision: { goalId: 'g', decisionId: 'd', objective: 'ship' } as never });
     waits.set('a', { kind: 'permission', id: 'd', text: 'whether its goal goes on', on: 'goal' });
     script = async ({ call }) => {
-      did = await call('answer_request', { task: 'a', answer: 'approve', because: 'x', their_words: '목표 계속 진행해' });
+      did = await call('answer_request', {
+        task: 'a',
+        answer: 'approve',
+        because: 'x',
+        their_words: '목표 계속 진행해',
+      });
       return 'ok';
     };
     await say('목표 계속 진행해');
     expect(did.ok).toBe(true);
-    expect(requested).toMatchObject([{ path: '/goal-decision', body: { goalId: 'g', decisionId: 'd', decision: 'continue' } }]);
+    expect(requested).toMatchObject([
+      { path: '/goal-decision', body: { goalId: 'g', decisionId: 'd', decision: 'continue' } },
+    ]);
   });
 });

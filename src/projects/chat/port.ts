@@ -6,8 +6,8 @@
 import type { DisplayLang } from '@soma/common/i18n';
 import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
 import type { ProjectBoard, ProjectTaskView } from '../board';
-import type { Project } from '../vault';
 import type { OutsideTask } from '../outside';
+import type { Project } from '../vault';
 import type { Ask, TaskNow } from './acts';
 import type { PermissionCall } from './leave';
 import type { ChatFile, ChatOrder, ChatPost, ChatResult } from './store';

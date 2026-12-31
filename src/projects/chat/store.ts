@@ -635,7 +635,9 @@ export class ChatStore {
         .map(({ rootPostId, words, at }) => ({ postId: rootPostId, words, at: this.post(rootPostId)?.at ?? at })),
       ...events.flatMap(({ taskId, decided }) => {
         const post = names.has(taskId) && decided?.said ? this.post(decided.said.postId) : undefined;
-        return post?.userId === userId && post.by === 'person' ? [{ postId: post.id, words: post.text, at: post.at }] : [];
+        return post?.userId === userId && post.by === 'person'
+          ? [{ postId: post.id, words: post.text, at: post.at }]
+          : [];
       }),
     ].sort((a, b) => b.at - a.at);
   }

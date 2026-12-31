@@ -264,7 +264,9 @@ function recordAnswer(
     const tool = String(pending.tool_name ?? '');
     const ai = pending.advice?.recommendation;
     const call = callSummary(pending.input);
-    const text = [line.head, tool, call, ai ? ADVICE_WORDS[ai] : '', byProject ? '프로젝트가 대신 답함' : ''].filter(Boolean).join(' · ');
+    const text = [line.head, tool, call, ai ? ADVICE_WORDS[ai] : '', byProject ? '프로젝트가 대신 답함' : '']
+      .filter(Boolean)
+      .join(' · ');
     recordConversationWorkLog(
       conversationId,
       {

@@ -7,8 +7,8 @@ import { cardGoesOn, liveCardOf } from '../conversation/dashboard';
 import { getNodeProcessSource } from '../conversation/node-process-routes';
 import { isPrivateTask } from '../conversation/task-visibility';
 import { getArchiveStore } from '../session-archive';
-import { getActiveUserTaskQueue } from '../user-task-queue/active';
 import type { ConversationSession } from '../types';
+import { getActiveUserTaskQueue } from '../user-task-queue/active';
 import { putArchivedIntoProject, putIntoProject, takeOutOfProject, taskRecordOf } from './task';
 import { projectMembershipOf } from './turn';
 
@@ -83,7 +83,12 @@ export async function nothingLeftOf(sessionKey: string): Promise<boolean> {
   const live = liveCardOf(sessionKey);
   if (!live || live.column === 'working' || live.card.turnBusy || cardGoesOn(sessionKey)) return false;
   if (live.card.followups?.items.length) return false;
-  if (getActiveUserTaskQueue()?.queue.snapshot().entries.some((entry) => entry.sessionKey === sessionKey)) return false;
+  if (
+    getActiveUserTaskQueue()
+      ?.queue.snapshot()
+      .entries.some((entry) => entry.sessionKey === sessionKey)
+  )
+    return false;
   const source = getNodeProcessSource();
   if (!source) return false;
   try {
@@ -95,7 +100,11 @@ export async function nothingLeftOf(sessionKey: string): Promise<boolean> {
 }
 
 /** Into the project, whether it runs or is over; for the task's own person. */
-export async function takeIn(projectId: string, taskId: string, by: string): Promise<ReturnType<typeof putIntoProject>> {
+export async function takeIn(
+  projectId: string,
+  taskId: string,
+  by: string,
+): Promise<ReturnType<typeof putIntoProject>> {
   const key = keyOf(taskId);
   if (key) {
     const atRest = await nothingLeftOf(key);

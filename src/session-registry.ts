@@ -75,6 +75,7 @@ import { readAnsweredSends } from './session/answered-sends';
 import { resolveEffectiveAutoCompact } from './session/autocompact-policy';
 import { sanitizeCronJob } from './session/cron-job';
 import { keepDamagedFile, readSessionsFile, SessionsFileBackup, stillUnkept } from './session/sessions-file';
+import { isTaskFork } from './session/task-fork';
 import { closeTaskList, sanitizeTaskLedger } from './session/task-ledger';
 import { type ArchivedSession, getArchiveStore, type SessionLifecycleOutcome } from './session-archive';
 import { buildLegacySessionKey, buildWorkSessionKey, normalizeSessionKey } from './session-identity';
@@ -404,6 +405,8 @@ interface SerializedSession {
   closedBy?: unknown;
   /** Plan mode — a plan-mode task's gate; validated on load (`sanitizeTaskPlanGate`). */
   taskPlan?: unknown;
+  /** What the session's first turn goes on from (`task-fork.ts`). */
+  forkFrom?: unknown;
   /** .prd/26 — the code-changes summary; validated on load (`sanitizeCodeChangesSummary`). */
   codeChanges?: unknown;
   /** .prd/29 — the issue tree; validated on load (`sanitizeIssueTree`). */
@@ -4100,6 +4103,7 @@ export class SessionRegistry {
         session.approvedInstructors?.length ||
         // #853 — a plan gate (the plan switch, a plan waiting for its start) is the owner's choice too.
         session.taskPlan ||
+        session.forkFrom ||
         // #854 — an epic and its children: the tree is saved from the moment it exists.
         session.kind === 'epic' ||
         session.parentTaskId ||
@@ -4203,6 +4207,7 @@ export class SessionRegistry {
           epicEvents: session.epicEvents,
           // Plan mode — any session (#853).
           taskPlan: session.taskPlan,
+          forkFrom: session.forkFrom,
           closedBy: session.closedBy,
           // Merge code change stats
           mergeStats: session.mergeStats,
@@ -4434,6 +4439,7 @@ export class SessionRegistry {
         threadTs: serialized.threadTs,
         ...sanitizeEpicRelation(serialized as unknown as Record<string, unknown>),
         taskPlan: sanitizeTaskPlanGate(serialized.taskPlan),
+        ...(isTaskFork(serialized.forkFrom) ? { forkFrom: serialized.forkFrom } : {}),
         lastTurnOutcome: sanitizeTurnOutcome(serialized.lastTurnOutcome),
         sessionId: serialized.sessionId,
         isActive: false,
@@ -4861,6 +4867,7 @@ export class SessionRegistry {
           conversationId: serialized.conversationId,
           ...sanitizeEpicRelation(serialized as unknown as Record<string, unknown>),
           taskPlan: sanitizeTaskPlanGate(serialized.taskPlan),
+          ...(isTaskFork(serialized.forkFrom) ? { forkFrom: serialized.forkFrom } : {}),
           // Incident ownership is restored verbatim and never repaired: any
           // present value keeps the session restricted (fail closed).
           incidentRequest:

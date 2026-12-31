@@ -6,8 +6,8 @@
 import { createHash } from 'node:crypto';
 import { clampEffortToSupported } from 'soma-lib';
 import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
-import type { DashboardNewTaskProvider, KanbanSession } from '../../conversation/dashboard';
 import type { SessionArtifact } from '../../conversation/artifacts';
+import type { DashboardNewTaskProvider, KanbanSession } from '../../conversation/dashboard';
 import { type NewTaskContext, NewTaskError } from '../../conversation/new-task';
 import type { DashboardPermissionRequest } from '../../conversation/permission-prompts';
 import { isPrivateTask } from '../../conversation/task-visibility';
@@ -19,10 +19,10 @@ import type { ConversationSession } from '../../types';
 import { type ProjectBoard, waitingInLine } from '../board';
 import { type Project, type ProjectTask, projectVault } from '../vault';
 import type { ProjectOrderSend } from './order-route';
-import { type ActCard, taskNowOf } from './task-now';
 import { type ChatFileData, type ChatHost, fitsWait, type OrderSent, type TaskWait } from './port';
 import { reminderMessage } from './reminder';
 import type { ChatOrder, ChatResult } from './store';
+import { type ActCard, taskNowOf } from './task-now';
 import { saidIn } from './words';
 
 const logger = new Logger('ProjectChatHost');
@@ -45,7 +45,12 @@ export interface ChatHostDeps {
   /** A task's live session, by its number, and its card. */
   live(taskId: string): { key: string; session: LiveSession; card: Card; turn?: number } | undefined;
   /** One of the bot's own routes, asked for this person (`requestAs`). */
-  request(userId: string, method: 'GET' | 'POST', url: string, body?: object): Promise<{ status: number; body: Record<string, unknown> }>;
+  request(
+    userId: string,
+    method: 'GET' | 'POST',
+    url: string,
+    body?: object,
+  ): Promise<{ status: number; body: Record<string, unknown> }>;
   outside: ChatHost['outside'];
   takeIn: ChatHost['takeIn'];
   takeOut: ChatHost['takeOut'];
@@ -143,7 +148,12 @@ export function waitOf({ session, card }: { session: LiveSession; card: Card }):
       on: 'goal',
     };
   if (session.taskPlan?.state === 'awaiting' && session.activityState !== 'working') {
-    return { kind: 'permission', id: `plan:${session.taskPlan.revision}`, text: 'whether its plan may start', on: 'plan' };
+    return {
+      kind: 'permission',
+      id: `plan:${session.taskPlan.revision}`,
+      text: 'whether its plan may start',
+      on: 'plan',
+    };
   }
   const { pendingChoice, pendingQuestion, questionTurnId } = session.actionPanel ?? {};
   const question = pendingQuestion ?? pendingChoice?.question;
@@ -159,7 +169,14 @@ export function waitOf({ session, card }: { session: LiveSession; card: Card }):
     : all.every((each) => each.reversible === true)
       ? { reversible: true }
       : {};
-  return { kind: 'question', id, text, ...(pendingChoice ? { at: pendingChoice.createdAt } : {}), ...reversible, ...by };
+  return {
+    kind: 'question',
+    id,
+    text,
+    ...(pendingChoice ? { at: pendingChoice.createdAt } : {}),
+    ...reversible,
+    ...by,
+  };
 }
 
 /** The channel, model and effort of a new task: the project's own where the person can use them, else their own. */

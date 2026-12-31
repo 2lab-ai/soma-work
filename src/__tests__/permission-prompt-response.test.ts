@@ -263,7 +263,12 @@ describe('answerPermissionPrompt', () => {
 
     it('only for the requester', async () => {
       const id = await seed(advice('approve'));
-      const result = await answerPermissionPrompt({ approvalId: id, actor: 'U_OTHER', decision: 'approve', byProject: {} });
+      const result = await answerPermissionPrompt({
+        approvalId: id,
+        actor: 'U_OTHER',
+        decision: 'approve',
+        byProject: {},
+      });
       expect(result).toMatchObject({ ok: false, reason: 'not_requester' });
     });
   });

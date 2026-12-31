@@ -565,7 +565,12 @@ describe('a project’s chat', () => {
   });
 
   it('what the project answered, with the words it rests on for who may read them, and what tasks made', async () => {
-    const link = { kind: 'pr' as const, url: 'https://github.com/o/r/pull/1', label: 'o/r#1', state: 'merged' as const };
+    const link = {
+      kind: 'pr' as const,
+      url: 'https://github.com/o/r/pull/1',
+      label: 'o/r#1',
+      state: 'merged' as const,
+    };
     test.join(project, 'task_1', { links: [link] });
     test.join(project, 'secret', { channelId: 'G0SECRET' });
     think = async () => ({ end: 'done', text: 'Hidden.' });
@@ -608,8 +613,16 @@ describe('a project’s chat', () => {
   describe('what the project offers to do (O24, O25)', () => {
     const offer = async (act = 'take_out') => {
       test.vault.join(project.id, {
-        taskId: 'task_1', sessionKey: 'C0WORK-1', channelId: 'C0WORK', ownerId: OWNER, title: 'Paint', request: '',
-        result: '', lastActivityAt: 0, costUsd: 0, links: [],
+        taskId: 'task_1',
+        sessionKey: 'C0WORK-1',
+        channelId: 'C0WORK',
+        ownerId: OWNER,
+        title: 'Paint',
+        request: '',
+        result: '',
+        lastActivityAt: 0,
+        costUsd: 0,
+        links: [],
       });
       think = async (input) => {
         const tool = input.tools.find(({ name }) => name === 'act_on_tasks');
@@ -623,7 +636,13 @@ describe('a project’s chat', () => {
 
     it('whoever may instruct the project says yes or no, once; others see it and cannot', async () => {
       const act = await offer();
-      expect(act).toMatchObject({ act: 'take_out', name: '프로젝트에서 빼기', state: 'open', may: true, tasks: [{ taskId: 'task_1', title: 'Paint' }] });
+      expect(act).toMatchObject({
+        act: 'take_out',
+        name: '프로젝트에서 빼기',
+        state: 'open',
+        may: true,
+        tasks: [{ taskId: 'task_1', title: 'Paint' }],
+      });
       expect((await seen(OTHER))[1].acts[0]).not.toHaveProperty('may');
       expect((await call(OTHER, 'POST', `/acts/${act.id}`, { yes: true })).status).toBe(409);
       expect((await call(OWNER, 'POST', `/acts/${act.id}`, {})).status).toBe(400);
@@ -637,7 +656,9 @@ describe('a project’s chat', () => {
     it('with their rights, never an admin’s, and nobody else can say so', async () => {
       const url = `/api/projects/${project.id}`;
       expect((await web.requestAs(OWNER, 'GET', url)).status).toBe(200);
-      expect((await web.requestAs(OWNER, 'POST', `${url}/chat`, { requestId: 'req-00000abc', text: 'x' })).status).toBe(200);
+      expect((await web.requestAs(OWNER, 'POST', `${url}/chat`, { requestId: 'req-00000abc', text: 'x' })).status).toBe(
+        200,
+      );
       const { setDashboardSessionAccessor } = await import('../dashboard');
       const session = { ownerId: OWNER, channelId: 'C0WORK', threadTs: '1', taskId: 't', lastActivity: new Date() };
       setDashboardSessionAccessor(() => new Map([['C0WORK-1', session]]) as never);

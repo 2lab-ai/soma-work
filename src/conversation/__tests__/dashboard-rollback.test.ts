@@ -36,6 +36,9 @@ vi.mock('../../session-archive', () => ({
   getArchiveStore: () => ({ listRecent: () => [] }),
 }));
 
+const { forkable } = vi.hoisted(() => ({ forkable: vi.fn((): object => ({ why: 'no' })) }));
+vi.mock('../../session/task-fork', async (original) => ({ ...(await original<object>()), forkOf: forkable }));
+
 const AUTH_HEADER = { Authorization: 'Bearer test-token' };
 
 function liveSession(overrides: Record<string, any> = {}) {
@@ -79,6 +82,59 @@ describe('Dashboard — context rollback routes (#744)', () => {
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body).inputs[0].anchor).toBe('a');
     expect(points).toHaveBeenCalledWith('C1:t1', undefined);
+  });
+
+  it('POST title gives the session the title a person wrote; an empty one is refused', async () => {
+    dashboard.setDashboardSessionAccessor(() => new Map([['C1:t1', liveSession()]]));
+    const write = vi.fn();
+    dashboard.setDashboardTitleWriter(write);
+    const post = (title: unknown) =>
+      web.injectWebServer({
+        method: 'POST',
+        url: `/api/dashboard/session/${encodeURIComponent('C1:t1')}/title`,
+        headers: { ...AUTH_HEADER, 'content-type': 'application/json' },
+        payload: JSON.stringify({ title }),
+      });
+    expect((await post('  Rocket  ')).statusCode).toBe(200);
+    expect(write).toHaveBeenCalledWith('C1:t1', 'Rocket');
+    expect((await post(' ')).statusCode).toBe(400);
+    expect((await post(3)).statusCode).toBe(400);
+  });
+
+  it('POST fork starts a task in the same channel with what the old one knew, for its own person only', async () => {
+    const old = { ...liveSession({ model: 'm2', effort: 'high', title: 'Paint' }) };
+    dashboard.setDashboardSessionAccessor(() => new Map([['C1:t1', old]]));
+    const start = vi.fn(async () => ({ channel: 'C1', threadTs: '9', sessionKey: 'C1:9', status: 'running' }));
+    const models = [
+      { nickname: 'a', model: 'm1' },
+      { nickname: 'b', model: 'm2' },
+    ];
+    dashboard.setDashboardNewTaskProvider({
+      context: async () => ({ models, defaultEffort: 'low', channels: [] }),
+      start,
+    });
+    const fork = (who: string, body: object) =>
+      web.requestAs(who, 'POST', `/api/dashboard/session/${encodeURIComponent('C1:t1')}/fork`, body);
+    expect((await fork('U2', { message: 'go' })).status).toBeGreaterThanOrEqual(403);
+    expect((await fork('U1', { message: ' ' })).status).toBe(400);
+    expect((await fork('U1', { message: 'go' })).status).toBe(409);
+    forkable.mockReturnValue({ sessionId: 'sid1', uuid: 'u' });
+    expect(await fork('U1', { message: 'go', anchor: 'x' })).toMatchObject({
+      status: 200,
+      body: { threadKey: 'C1:9' },
+    });
+    expect(forkable).toHaveBeenLastCalledWith(old, 'x');
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledWith(
+      'U1',
+      expect.objectContaining({
+        prompt: 'go',
+        channelId: 'C1',
+        nickname: 'b',
+        effort: 'high',
+        fork: { from: { sessionId: 'sid1', uuid: 'u' }, title: 'Paint (복제)' },
+      }),
+    );
   });
 
   it('POST rollback passes the point; a refusal answers its status and words', async () => {

@@ -4,6 +4,7 @@
 import type { ContextRewindRecord, PendingRewind } from '@soma/slack/context-anchor';
 import type { SessionIssueTree } from 'somalib/model-commands/session-types';
 import type { CodeChangesSummary } from './code-changes/types';
+import type { TaskFork } from './session/task-fork';
 
 export type {
   Continuation,
@@ -355,6 +356,8 @@ export interface ConversationSession {
    * `setSessionPlanGate`); validated on load.
    */
   taskPlan?: TaskPlanGate;
+  /** It was made of another task: its first turn starts with what that one knew. Gone once the CLI has opened it. */
+  forkFrom?: TaskFork;
   sessionId?: string;
   /**
    * `.prd/47` — audio bytes this session sent to the model as audio, counted for the SDK session `sessionId` (the

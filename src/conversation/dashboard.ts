@@ -79,7 +79,9 @@ import { NodeCardMirrorUnprovenError, nodeCardMirrorInstalled } from '../remote-
 import type { LlmuxStatus } from '../auth/llmux-client';
 import type { LlmuxTierId } from '@soma/llmux/tiers';
 import { config, getSandboxOffAllowed } from '../config';
-import { displayTitle } from '../format/display-title';
+import { randomUUID } from 'node:crypto';
+import { displayTitle, sanitizeSessionTitle } from '../format/display-title';
+import { forkOf } from '../session/task-fork';
 import type { DashboardInstructionApproval, InstructionApprovals } from '../instruction-approval';
 import {
   fetchGitHubEmbed,
@@ -2924,6 +2926,12 @@ export interface DashboardNewTaskProvider {
   channelCreation?(): Promise<{ public: boolean; private: boolean }>;
   /** 2026-11-05 — make (or find) the repo's channel and invite `userId` to it. */
   ensureChannel?(userId: string, request: NewRepoChannelRequest): Promise<RepoChannelResult>;
+}
+const NOT_FOUND_TASK = '작업을 찾을 수 없습니다';
+/** Gives a session the title a person wrote (`SessionRegistry.updateSessionTitleByKey`). */
+let _titleWriter: ((sessionKey: string, title: string) => void) | null = null;
+export function setDashboardTitleWriter(write: typeof _titleWriter): void {
+  _titleWriter = write;
 }
 let _newTaskProvider: DashboardNewTaskProvider | null = null;
 const _newTaskGate = createNewTaskGate();
@@ -7237,6 +7245,77 @@ export async function registerDashboardRoutes(
           return;
         }
         logger.error('Error switching model from dashboard', error);
+        reply.status(500).send({ error: 'Internal Server Error' });
+      }
+    },
+  );
+
+  // ── A task's title, and another task made of it (.prd/50 O25) ──
+
+  server.post<{ Params: { key: string }; Body: { title?: unknown } }>(
+    '/api/dashboard/session/:key/title',
+    { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
+    async (request, reply) => {
+      const title = sanitizeSessionTitle(typeof request.body?.title === 'string' ? request.body.title : '');
+      if (!title) return void reply.status(400).send({ error: '제목을 적어 주세요' });
+      const resolved = resolveSelfActionKeyAndOwner(request, reply);
+      if (!resolved) return;
+      if (!_titleWriter) return void reply.status(501).send({ error: 'Title writer not configured' });
+      _titleWriter(resolved.originalKey, title);
+      broadcastSessionUpdate();
+      reply.send({ ok: true, title });
+    },
+  );
+
+  // The new task is in the same channel, so nobody reads there who could not read the old one, and in the same project.
+  server.post<{ Params: { key: string }; Body: { message?: unknown; anchor?: unknown } }>(
+    '/api/dashboard/session/:key/fork',
+    { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
+    async (request, reply) => {
+      const { message, anchor } = request.body ?? {};
+      if (typeof message !== 'string' || !message.trim() || message.length > NEW_TASK_LIMITS.maxPromptChars) {
+        return void reply.status(400).send({ error: '새 작업에 시킬 일을 적어 주세요' });
+      }
+      if (anchor !== undefined && (typeof anchor !== 'string' || !anchor || anchor.length > 200)) {
+        return void reply.status(400).send({ error: '잘못된 요청입니다' });
+      }
+      const resolved = resolveSelfActionKeyAndOwner(request, reply);
+      if (!resolved) return;
+      const userId = newTaskUserId(request);
+      const source = liveSessionOf(resolved.originalKey);
+      if (!userId || source?.ownerId !== userId) {
+        return void reply.status(403).send({ error: '작업을 시작한 사람만 복제할 수 있습니다' });
+      }
+      if (!_newTaskProvider) return void reply.status(501).send({ error: 'New task is not configured' });
+      const from = forkOf(source, anchor as string | undefined);
+      if ('why' in from) return void reply.status(409).send({ error: from.why });
+      const membership = projectMembershipOf(source.taskId);
+      const refused = membership?.kind === 'project' && newTaskRefusal(projectViewerOf(request), membership.project.id, {});
+      if (refused) return void reply.status(refused.status).send({ error: refused.message });
+      if (membership && membership.kind !== 'project') return void reply.status(409).send({ error: NOT_FOUND_TASK });
+      try {
+        const context = await _newTaskProvider.context(userId, { fresh: true });
+        const model = context.models.find((each) => each.model === source.model) ?? context.models[0];
+        if (!model) return void reply.status(409).send({ error: '쓸 수 있는 모델이 없습니다. 잠시 뒤에 다시 시도해 주세요' });
+        const started = await _newTaskProvider.start(userId, {
+          requestId: randomUUID(),
+          prompt: message.trim(),
+          nickname: model.nickname,
+          model: model.model,
+          effort: source.effort ?? context.defaultEffort,
+          channelId: source.channelId,
+          autogoal: false,
+          autoz: false,
+          attachments: [],
+          ...(membership ? { projectId: membership.project.id } : {}),
+          fork: { from, title: `${displayTitle(source).slice(0, 80)} (복제)` },
+        });
+        rememberDashboardLaunch(started.sessionKey);
+        const taskId = liveSessionOf(started.sessionKey)?.taskId;
+        reply.send({ ok: true, threadKey: started.sessionKey, ...(taskId ? { taskId } : {}) });
+      } catch (error) {
+        if (error instanceof NewTaskError) return void reply.status(error.statusCode).send({ error: error.message });
+        logger.error('Error making a copy of a task', error);
         reply.status(500).send({ error: 'Internal Server Error' });
       }
     },

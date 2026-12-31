@@ -496,7 +496,11 @@ describe('takeOutOfProject', () => {
   it('is an ordinary task from then on, also after a restart, with its thread’s earlier cards', () => {
     join('task-0', { endedAt: 5 });
     join('task-1');
-    const live = session({ taskId: 'task-1', systemPrompt: 'with the project', projectPrompt: { userRevision: '1', text: 'x' } });
+    const live = session({
+      taskId: 'task-1',
+      systemPrompt: 'with the project',
+      projectPrompt: { userRevision: '1', text: 'x' },
+    });
     const out = takeOutOfProject(project.id, 'task-1', OWNER, (id) => (id === 'task-1' ? live : undefined));
     expect(out).toMatchObject({ ok: true });
     expect(live.systemPrompt).toBeUndefined();
@@ -514,7 +518,10 @@ describe('takeOutOfProject', () => {
 
   it('by its owner or the project’s, and by nobody else', () => {
     join('task-1', { ownerId: OTHER });
-    expect(takeOutOfProject(project.id, 'task-1', 'U0THIRD', () => undefined)).toMatchObject({ ok: false, status: 404 });
+    expect(takeOutOfProject(project.id, 'task-1', 'U0THIRD', () => undefined)).toMatchObject({
+      ok: false,
+      status: 404,
+    });
     expect(takeOutOfProject(make('Other').id, 'task-1', OWNER, () => undefined)).toMatchObject({ ok: false });
     expect(vault.tasks(project.id)).toHaveLength(1);
     expect(takeOutOfProject(project.id, 'task-1', OTHER, () => undefined)).toMatchObject({ ok: true });
@@ -538,7 +545,12 @@ describe('takeOutOfProject', () => {
     };
     expect(putArchivedIntoProject(archived, project.id, OTHER)).toMatchObject({ ok: false, status: 404 });
     expect(putArchivedIntoProject(archived, project.id, OWNER)).toEqual({ ok: true });
-    expect(vault.recordOf('task-9')).toMatchObject({ title: 'Old work', endedAt: 9_000, lastActivityAt: 8_000, joinedLate: true });
+    expect(vault.recordOf('task-9')).toMatchObject({
+      title: 'Old work',
+      endedAt: 9_000,
+      lastActivityAt: 8_000,
+      joinedLate: true,
+    });
     expect(putArchivedIntoProject(archived, project.id, OWNER)).toMatchObject({ ok: false, status: 409 });
   });
 });

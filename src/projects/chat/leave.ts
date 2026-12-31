@@ -61,7 +61,10 @@ const WORDS: Record<Exclude<Deed, 'other'>, DeedWords> = {
     asked: /덮어|강제|롤백|\bforce|\boverwrit|\broll ?back|\bmain에|\b(to|on|into) main\b/i,
     wanted: /덮어|강제|롤백|\bforce|\boverwrit|\broll ?back/i,
   },
-  pay: { asked: /결제|송금|환불|구매|\bpay|\brefund|\bpurchas/i, wanted: /결제|송금|환불|구매|\bpay|\brefund|\bpurchas/i },
+  pay: {
+    asked: /결제|송금|환불|구매|\bpay|\brefund|\bpurchas/i,
+    wanted: /결제|송금|환불|구매|\bpay|\brefund|\bpurchas/i,
+  },
   send: {
     asked: /발송|(메일|메시지|문자|초대).{0,12}(보내|보낼)|\be-?mail|\bsend\b/i,
     wanted: /발송|(메일|메시지|문자|초대).{0,12}보내|\be-?mail|\bsend\b/i,
@@ -71,18 +74,24 @@ const WORDS: Record<Exclude<Deed, 'other'>, DeedWords> = {
     wanted: /권한|비밀번호|비밀 ?값|자격 ?증명|\bcredential|\bsecret|\bpassword|\bpermission|\baccess\b/i,
   },
   stop: { wanted: /멈[춰추]|중단|중지|정지|종료|그만|죽여|\b(stop|halt|kill|abort|terminate|interrupt)/i },
-  close: { wanted: /닫아|닫고|닫자|닫기|끝내|종료|정리|치워|휴지통|버려|\b(close|end|terminate|trash|kill|clean up)\b/i },
+  close: {
+    wanted: /닫아|닫고|닫자|닫기|끝내|종료|정리|치워|휴지통|버려|\b(close|end|terminate|trash|kill|clean up)\b/i,
+  },
   rewind: { wanted: /롤백|되돌[려리]|되감|이전으로|전으로|\broll ?back|\brewind|\bundo|\bgo back/i },
   'start-over': { wanted: /초기화|새로 시작|처음부터|리셋|비워|비우|\b(renew|reset|start over|clean slate|clear)\b/i },
   start: { wanted: /시작|진행|승인|착수|\b(start|go ahead|approve|proceed)/i },
   'go-on': { wanted: /계속|이어|진행|승인|\b(continue|go on|keep going|proceed|approve)/i },
   cancel: { wanted: /취소|빼|지워|삭제|없애|\b(cancel|drop|remove|delete)/i },
   'take-in': {
-    wanted: /추가|넣어|넣고|넣자|모아|모으|가져와|붙여|합쳐|편입|관리해|\b(add|include|collect|gather|bring|take in|adopt|manage|track)\b/i,
+    wanted:
+      /추가|넣어|넣고|넣자|모아|모으|가져와|붙여|합쳐|편입|관리해|\b(add|include|collect|gather|bring|take in|adopt|manage|track)\b/i,
   },
   'take-out': { wanted: /빼|떼|제거|제외|분리|꺼내|내보내|\b(remove|detach|exclude|take out|drop|unlink)\b/i },
   'let-in': { wanted: /허락|허용|승인|수락|들여|\b(allow|approve|accept|let)\b/i },
-  'hand-done': { wanted: /했어|했다|했음|했습니다|했는데|완료|끝냈|됐어|안 ?돼|안 ?됨|실패|\b(done|did|finished|failed)\b|n(’|')t work/i },
+  'hand-done': {
+    wanted:
+      /했어|했다|했음|했습니다|했는데|완료|끝냈|됐어|안 ?돼|안 ?됨|실패|\b(done|did|finished|failed)\b|n(’|')t work/i,
+  },
 };
 
 const DEEDS = Object.keys(WORDS) as Exclude<Deed, 'other'>[];
@@ -193,7 +202,9 @@ export const takesBack = (words: string, deeds: readonly Deed[]): boolean =>
 
 /** It is said of all there is, not of one piece of work. */
 export const saysAll = (words: string): boolean =>
-  /(^|\s)(다|전부|모두|모든|전체|앞으로|항상|언제나|매번)(\s|$)|\b(all|every|everything|always|from now on)\b/i.test(words);
+  /(^|\s)(다|전부|모두|모든|전체|앞으로|항상|언제나|매번)(\s|$)|\b(all|every|everything|always|from now on)\b/i.test(
+    words,
+  );
 
 const YES =
   /^(응|네|넵|예|ㅇㅇ|ㅇㅋ|그래|좋아|좋습니다|오케이|승인|허락|진행|계속|그렇게|부탁|해\s?(줘|주세요)?|ok(ay)?|yes|yep|sure|approved?|go( ahead| on)?|do it|please do|proceed)(?![A-Za-z])/i;
