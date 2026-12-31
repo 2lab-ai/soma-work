@@ -51,6 +51,7 @@ describe('a project’s chat', () => {
   let think: Host['think'];
   let leave: ReturnType<Host['leaveFor']>;
   let started: import('../../projects/chat/store').ChatOrder[];
+  let waits: Map<string, NonNullable<ReturnType<Host['waitsFor']>>>;
   let id = 0;
   const env = { ...process.env };
 
@@ -76,11 +77,14 @@ describe('a project’s chat', () => {
     const { ProjectChats } = await import('../../projects/chat/service');
     leave = undefined;
     started = [];
+    waits = new Map();
     think = async () => ({ end: 'done', text: 'Hello.' });
     const host: Host = {
       board: (at) => boardsOnce()(at),
       goesOn: () => false,
-      waitsFor: () => undefined,
+      waitsFor: (taskId) => waits.get(taskId),
+      permitsOf: async () => [],
+      permit: async () => undefined,
       lastAnswer: async () => undefined,
       lastSaid: async () => [],
       linkOf: () => '/task',
@@ -96,6 +100,7 @@ describe('a project’s chat', () => {
       langOf: () => 'ko',
       account: async () => ({ env: {}, model: 'm' }),
       think: (input) => think(input),
+      ask: async () => ({ end: 'failed', text: '' }),
       changed: (projectId) => active.projectChatChanged(projectId, false),
       growing: (projectId) => active.projectChatChanged(projectId, true),
     };
@@ -274,6 +279,9 @@ describe('a project’s chat', () => {
             id: `a-${text}`,
             text,
             tasks: tasks.map((taskId) => ({ taskId, how: 'report' as const })),
+            asked: tasks.flatMap((taskId) =>
+              ['p1', 'p2'].map((id) => ({ id, taskId, kind: 'permission' as const, text: `Bash ${taskId}` })),
+            ),
             suggestions: [
               { id: `s-${text}`, title: 'Go on', context: '', state: 'open', taskId: tasks[tasks.length - 1], ...said },
             ],
@@ -284,6 +292,9 @@ describe('a project’s chat', () => {
         });
       };
       const said = { userId: OWNER, rootPostId: 'u-1', words: '' };
+      // One of the two was answered since, and the other task has gone on.
+      waits.set('open1', { kind: 'permission', id: 'p2', text: 'Bash' });
+      waits.set('secret1', { kind: 'permission', id: 'p0', text: 'Bash', more: [{ id: 'p1', text: 'Bash' }] });
       post('open news', ['open1', 'secret1']);
       post('secret news', ['secret1'], ['secret1']);
       expect((await seen(OWNER)).map(({ text, tasks }) => [text, tasks.length])).toEqual([
@@ -293,6 +304,12 @@ describe('a project’s chat', () => {
       const theirs = await call(OTHER, 'GET');
       expect(theirs.body.posts).toMatchObject([{ text: 'open news', tasks: [{ taskId: 'open1' }] }]);
       expect(theirs.body.posts[0]).not.toHaveProperty('suggestions');
+      // What waits for a permission is for those who see the task, as its chip is.
+      expect(theirs.body.posts[0].waits).toEqual([{ taskId: 'open1', text: 'Bash open1', at: 2 }]);
+      expect((await seen(OWNER))[0].waits).toEqual([
+        { taskId: 'open1', text: 'Bash open1', at: 2 },
+        { taskId: 'secret1', text: 'Bash secret1', at: 1 },
+      ]);
       expect((await seen(OWNER))[0].suggestions).toHaveLength(1);
       expect(JSON.stringify(theirs.body)).not.toContain('secret');
       expect(await seen(ADMIN)).toHaveLength(2);

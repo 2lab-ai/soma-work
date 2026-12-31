@@ -5,6 +5,7 @@
 
 import { createHash } from 'node:crypto';
 import { clampEffortToSupported } from 'soma-lib';
+import type { PendingApproval } from 'somalib/permission/shared-store';
 import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
 import type { DashboardNewTaskProvider, KanbanSession } from '../../conversation/dashboard';
 import { type NewTaskContext, NewTaskError } from '../../conversation/new-task';
@@ -12,12 +13,22 @@ import type { DashboardPermissionRequest } from '../../conversation/permission-p
 import { isPrivateTask } from '../../conversation/task-visibility';
 import type { ConversationTurn } from '../../conversation/types';
 import { Logger } from '../../logger';
+import type { PermissionPromptTarget } from '../../permission-prompt-response';
 import { handOver, type ReadWorkLog, readLatestFinal } from '../../task-turn/thread-handover';
 import type { ConversationSession } from '../../types';
 import { type ProjectBoard, waitingInLine } from '../board';
 import { type Project, type ProjectTask, projectVault } from '../vault';
 import type { ProjectOrderSend } from './order-route';
-import { type ChatFileData, type ChatHost, fitsWait, type OrderSent, type TaskWait } from './port';
+import {
+  ASK_EFFORT,
+  type ChatFileData,
+  type ChatHost,
+  fitsWait,
+  type OrderSent,
+  type SpokenYes,
+  type TaskPermit,
+  type TaskWait,
+} from './port';
 import type { ChatOrder } from './store';
 import { saidIn } from './words';
 
@@ -27,11 +38,13 @@ const logger = new Logger('ProjectChatHost');
 const TAKE_MS = 60_000;
 const SAID_SHOWN = 6;
 const SAID_MAX = 2_000;
+const GONE = 'it does not wait for this any more';
+const NO_MORE = 'the yes was taken back';
 
 type Card = Pick<KanbanSession, 'pendingPermissions' | 'pendingGoalDecision'>;
 type LiveSession = Pick<
   ConversationSession,
-  'conversationId' | 'taskId' | 'activityState' | 'actionPanel' | 'taskPlan' | 'threadTs'
+  'conversationId' | 'taskId' | 'activityState' | 'actionPanel' | 'taskPlan' | 'threadTs' | 'channelId'
 >;
 
 export interface ChatHostDeps {
@@ -60,12 +73,26 @@ export interface ChatHostDeps {
   }): Promise<unknown>;
   /** The thread's queue has the message with this number. */
   queuedSend(sessionKey: string, clientRef: string): boolean;
+  /** A permission prompt that is still open, whole. */
+  prompt(approvalId: string): Promise<PendingApproval | null>;
+  /** The buttons of a task's card, and all that is asked at a press. The answer is why not. */
+  press: {
+    allow(
+      sessionKey: string,
+      approvalId: string,
+      thread: PermissionPromptTarget,
+      yes: SpokenYes,
+    ): Promise<string | undefined>;
+    goOn(sessionKey: string, goal: { goalId: string; decisionId: string }, yes: SpokenYes): Promise<string | undefined>;
+    startPlan(sessionKey: string, revision: number, yes: SpokenYes): Promise<string | undefined>;
+  };
   reopen: ChatHost['reopen'];
   leaveFor: ChatHost['leaveFor'];
   nameOf(userId: string): string;
   langOf: ChatHost['langOf'];
   account(userId: string): Promise<{ env: HostToolTurnInput['env'] }>;
-  modelOf(project: Project, userId: string): Pick<HostToolTurnInput, 'model' | 'effort'>;
+  /** `effort`: another one than the chat's own. */
+  modelOf(project: Project, userId: string, effort?: string): Pick<HostToolTurnInput, 'model' | 'effort'>;
   think(input: Parameters<ChatHost['think']>[0]): Promise<HostToolTurnResult>;
   heard(projectId: string, growing: boolean): void;
 }
@@ -91,17 +118,31 @@ function questionText(question: NonNullable<NonNullable<LiveSession['actionPanel
     .join('\n\n');
 }
 
+/** What everyone may know of a call: its tool, and what of it cannot be undone. The call itself may hold a secret. */
+const permitText = ({ toolName, irreversible }: DashboardPermissionRequest): string =>
+  [toolName, irreversible].filter(Boolean).join(' · ');
+
 export function waitOf({ session, card }: { session: LiveSession; card: Card }): TaskWait | undefined {
-  const permission: DashboardPermissionRequest | undefined = card.pendingPermissions?.[0];
+  const [permission, ...more]: DashboardPermissionRequest[] = card.pendingPermissions ?? [];
   if (permission) {
-    const text = [permission.toolName, permission.irreversible].filter(Boolean).join(' · ');
-    return { kind: 'permission', id: permission.approvalId, text };
+    return {
+      kind: 'permission',
+      id: permission.approvalId,
+      text: permitText(permission),
+      ...(permission.createdAt ? { at: permission.createdAt } : {}),
+      ...(more.length ? { more: more.map((each) => ({ id: each.approvalId, text: permitText(each) })) } : {}),
+    };
   }
-  // Neither is a question in words: a person decides them on the task's card.
+  // Neither is a question in words.
   const goal = card.pendingGoalDecision;
-  if (goal) return { kind: 'permission', id: goal.decisionId, text: 'whether its goal goes on after so many turns' };
+  if (goal) {
+    const text = 'whether its goal goes on after so many turns';
+    return { kind: 'permission', id: goal.decisionId, text, card: 'goal', at: goal.askedAt };
+  }
   if (session.taskPlan?.state === 'awaiting' && session.activityState !== 'working') {
-    return { kind: 'permission', id: `plan:${session.taskPlan.revision}`, text: 'whether its plan may start' };
+    const id = `plan:${session.taskPlan.revision}`;
+    const at = session.taskPlan.plan?.submittedAt;
+    return { kind: 'permission', id, text: 'whether its plan may start', card: 'plan', ...(at ? { at } : {}) };
   }
   const { pendingChoice, pendingQuestion, questionTurnId } = session.actionPanel ?? {};
   const question = pendingQuestion ?? pendingChoice?.question;
@@ -109,7 +150,9 @@ export function waitOf({ session, card }: { session: LiveSession; card: Card }):
   const text = questionText(question);
   // By the turn that asked: the same words asked again are another question.
   const id = pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(text).digest('hex');
-  return { kind: 'question', id, text, ...(pendingChoice ? { at: pendingChoice.createdAt } : {}) };
+  const asked = question.type === 'user_choices' ? question.questions : [question];
+  const choices = asked.flatMap((each) => each.choices.map(({ label }) => label));
+  return { kind: 'question', id, text, choices, ...(pendingChoice ? { at: pendingChoice.createdAt } : {}) };
 }
 
 /** The channel, model and effort of a new task: the project's own where the person can use them, else their own. */
@@ -156,6 +199,49 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       const live = deps.live(taskId);
       return live && waitOf(live);
     },
+    permitsOf: async (taskId) => {
+      const live = deps.live(taskId);
+      if (!live) return [];
+      const { pendingPermissions = [], pendingGoalDecision } = live.card;
+      if (!pendingPermissions.length) {
+        const wait = waitOf(live);
+        if (wait?.kind !== 'permission') return [];
+        return [
+          { ...wait, ...(wait.card === 'goal' && pendingGoalDecision ? { by: pendingGoalDecision.ownerId } : {}) },
+        ];
+      }
+      const read = pendingPermissions.map(async (asked): Promise<TaskPermit[]> => {
+        const { approvalId: id, requesterId: by, createdAt: at, irreversible } = asked;
+        const pending = await deps.prompt(id);
+        if (!pending) return [];
+        return [
+          {
+            id,
+            at,
+            text: permitText(asked),
+            ...(by ? { by } : {}),
+            ...(irreversible ? { irreversible: true } : {}),
+            ...(pending.advice?.recommendation === 'deny' ? { advisedAgainst: true } : {}),
+            call: { tool: pending.tool_name, input: pending.input },
+          },
+        ];
+      });
+      return (await Promise.all(read)).flat();
+    },
+    permit: async (taskId, { id, card }, yes) => {
+      const live = deps.live(taskId);
+      if (!live) return GONE;
+      const { key, session } = live;
+      const { pendingGoalDecision: goal } = live.card;
+      if (!yes.stands()) return NO_MORE;
+      if (card === 'goal') return goal?.decisionId === id ? deps.press.goOn(key, goal, yes) : GONE;
+      if (card === 'plan') {
+        const revision = session.taskPlan?.revision;
+        return id === `plan:${revision}` ? deps.press.startPlan(key, revision as number, yes) : GONE;
+      }
+      const thread = { channel: session.channelId, ...(session.threadTs ? { threadTs: session.threadTs } : {}) };
+      return deps.press.allow(key, id, thread, yes);
+    },
     lastAnswer: async (taskId) => {
       const conversationId = conversationOf(taskId);
       return conversationId ? readLatestFinal(deps.readWorkLog, conversationId) : undefined;
@@ -200,13 +286,13 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       }
     },
 
-    sendToTask: async (_project, order, files): Promise<OrderSent> => {
+    sendToTask: async (_project, order, files, stands): Promise<OrderSent> => {
       const { taskId = '' } = order;
       const live = deps.live(taskId);
       if (!live) return { state: 'refused', message: '그 작업은 지금 지시를 받을 수 없습니다' };
       const stillFits = () => {
         const now = deps.live(taskId);
-        return !!now && fitsWait(order, waitOf(now));
+        return stands() && !!now && fitsWait(order, waitOf(now));
       };
       const handed = await handOver(
         (onAccepted) =>
@@ -250,6 +336,17 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     langOf: deps.langOf,
     account: async (project, userId) => ({ ...(await deps.account(userId)), ...deps.modelOf(project, userId) }),
     think: deps.think,
+    ask: async (project, userId, { text, ...question }) =>
+      deps.think({
+        ...question,
+        ...(await deps.account(userId)),
+        ...deps.modelOf(project, userId, ASK_EFFORT),
+        userId,
+        server: 'reader',
+        tools: [],
+        content: [{ type: 'text', text }],
+        maxSteps: 1,
+      }),
     changed: (projectId) => deps.heard(projectId, false),
     growing: (projectId) => deps.heard(projectId, true),
   };

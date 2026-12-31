@@ -173,6 +173,15 @@ describe('the answer in the work log (T1)', () => {
     expect(entry.text).toContain('rm -rf ~/work');
   });
 
+  it('records the words of a yes that came through the project’s chat', async () => {
+    const id = await seed();
+    const said = 'go ahead';
+    await answerPermissionPrompt({ approvalId: id, actor: 'U_REQ', decision: 'approve', sessions: sessions(), said });
+    const [, entry] = vi.mocked(recordConversationWorkLog).mock.calls[0];
+    expect(entry).toMatchObject({ permission: { decision: 'approve', by: 'U_REQ' } });
+    expect(entry.text).toContain('프로젝트 채팅에서 “go ahead”');
+  });
+
   it('records a confirmed approve against the AI advice, saying so', async () => {
     const id = await seed({ advice: DENY });
     await answerPermissionPrompt({ approvalId: id, actor: 'U_REQ', decision: 'approve', sessions: sessions() });

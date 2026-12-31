@@ -106,6 +106,8 @@ async function child(dir: string, epoch: number, messages: number): Promise<void
     launched: () => {},
     send: async () => {},
     queuedSend: () => false,
+    prompt: async () => null,
+    press: { allow: async () => 'no', goOn: async () => 'no', startPlan: async () => 'no' },
     reopen: async () => ({ ok: false, message: 'not here' }),
     leaveFor: () => undefined,
     nameOf: () => 'Kim',
@@ -184,6 +186,7 @@ const live = (args: string[], killAfter?: number, from: 'BOOT' | 'READY' = 'READ
   new Promise<{ code: number | null; signal: string | null; errors: string }>((resolve, reject) => {
     const env = {
       PATH: process.env.PATH,
+      TMPDIR: os.tmpdir(),
       HOME: args[1],
       SOMA_CONFIG_DIR: args[1],
       DATA_DIR: args[1],

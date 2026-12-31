@@ -542,6 +542,23 @@ describe('the project’s chat', () => {
     expect(writes).toHaveLength(1);
   });
 
+  it('what a “go ahead” would allow stands under the post in the bot’s own words, while the task waits for it', async () => {
+    const evil = 'Bash · <img src=x>';
+    await open(viewOf([task('1', 'answer', { note: 'permission' }), task('2', 'answer'), task('3', 'running')]));
+    const waits = [
+      { taskId: '1', text: evil, at: 2 },
+      { taskId: '2', card: 'plan' },
+      { taskId: '3', text: 'Write' },
+    ];
+    await chat([post('a1', { waits: [...waits, { taskId: 'gone', text: 'Edit' }] })]);
+    expect(texts('#ch-posts .ch-line')).toEqual([
+      `허락을 기다립니다: 2. ${evil} Task 1`,
+      '허락을 기다립니다: 계획 시작 Task 2',
+    ]);
+    $('#ch-posts .ch-line button').click();
+    expect($('#ts-name').textContent).toBe('Task 1');
+  });
+
   it('a task it gave work to shows under the post, as the board has it now, and opens beside the chat', async () => {
     await open(viewOf([task('1', 'running'), task('2', 'resting')]));
     await chat([
@@ -551,12 +568,21 @@ describe('the project’s chat', () => {
           { taskId: '2', how: 'again' },
           { threadKey: 'C0-9', how: 'new' },
           { taskId: 'gone', how: 'report' },
+          { taskId: '1', how: 'approved' },
+          { taskId: '2', how: 'held' },
         ],
       }),
     ]);
-    expect(texts('#ch-posts .ch-chip')).toEqual(['새 작업Task 1진행 중', '이어서Task 2쉬는 중', '새 작업시작하는 중']);
+    expect(texts('#ch-posts .ch-chip')).toEqual([
+      '새 작업Task 1진행 중',
+      '이어서Task 2쉬는 중',
+      '새 작업시작하는 중',
+      '승인 전달Task 1진행 중',
+      '앞 병합 뒤 전달Task 2쉬는 중',
+    ]);
     await newView(viewOf([task('1', 'answer', { note: 'question' }), task('2', 'resting')]));
     expect(texts('#ch-posts .ch-chip')[0]).toBe('새 작업Task 1질문');
+    expect(all('#ch-posts .ch-line')).toEqual([]);
     $('#ch-posts .ch-chip').click();
     expect([shown('#ts-talk'), $('#ts-name').textContent]).toEqual([true, 'Task 1']);
     expect(shown('#ch-posts')).toBe(true);
@@ -2452,7 +2478,10 @@ describe('a task beside the chat', () => {
   it('what people and tasks wrote is text, and what the project added is apart from the person’s words', async () => {
     const evil = '<img src=x onerror=alert(1)>';
     await openOne({
-      posts: [asked('a', { text: evil, name: evil, fromChat: true, added: evil }), said('b', { text: evil })],
+      posts: [
+        asked('a', { text: evil, name: evil, fromChat: true, approved: `yes ${evil}`, added: evil }),
+        said('b', { text: evil }),
+      ],
       ask: {
         kind: 'question',
         question: { type: 'user_choice', question: evil, choices: [{ id: evil, label: evil }] },
@@ -2460,7 +2489,7 @@ describe('a task beside the chat', () => {
     });
     expect(all('#ts img')).toEqual([]);
     expect($('#ts-posts .ch-say').textContent).toBe(evil);
-    expect($('#ts-posts .ts-added p').textContent).toBe(evil);
+    expect(texts('#ts-posts .ts-added p')).toEqual([`yes ${evil}`, evil]);
     expect($('#ts-posts .ch-who').textContent).toContain('프로젝트 채팅에서');
   });
 

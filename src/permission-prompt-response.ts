@@ -72,11 +72,15 @@ export interface AnswerPermissionPromptArgs {
    * someone else. Re-checked: `actor` must be in ADMIN_USERS.
    */
   adminMode?: boolean;
+  /** The words of `actor` in the project's chat that gave it, when it was no press on a card: they go on record. */
+  said?: string;
+  /** Whether that yes still holds, asked last, with nothing between it and the answer. */
+  stands?: () => boolean;
 }
 
 export type PermissionPromptAnswer =
   | { ok: true; pending: PendingApproval; disabledRuleIds: string[] }
-  | { ok: false; reason: 'not_found' | 'already_answered' }
+  | { ok: false; reason: 'not_found' | 'already_answered' | 'taken_back' }
   | { ok: false; reason: 'not_requester'; requester?: string }
   /** The AI advised against the call: ask the requester again, then answer `approve_confirmed`. */
   | { ok: false; reason: 'confirm_required'; advice: PermissionAdvice };
@@ -172,6 +176,12 @@ export async function answerPermissionPrompt(args: AnswerPermissionPromptArgs): 
   // claim stays, so nobody else answers it either.
   if (!(await sharedStore.getPendingApproval(approvalId))) return { ok: false, reason: 'not_found' };
 
+  // Taken back meanwhile: the prompt stays open for a person.
+  if (args.stands && !args.stands()) {
+    await sharedStore.releasePermissionClaim(approvalId);
+    return { ok: false, reason: 'taken_back' };
+  }
+
   const { response, disabledRuleIds } = responseFor(decision, pending, sessions);
   try {
     await sharedStore.storePermissionResponse(approvalId, response);
@@ -188,6 +198,7 @@ export async function answerPermissionPrompt(args: AnswerPermissionPromptArgs): 
     decision === 'approve_disable_rule' && disabledRuleIds.length === 0 ? 'approve' : decision,
     actor,
     sessions,
+    args.said,
   );
   // Only the winner, and only once its answer is stored: silence the rules.
   if (sessions && disabledRuleIds.length > 0) {
@@ -236,6 +247,7 @@ function recordAnswer(
   decision: PermissionPromptDecision,
   actor: string,
   sessions: DangerousRuleSessions | undefined,
+  said: string | undefined,
 ): void {
   try {
     const session = pending.channel ? sessions?.getSession?.(pending.channel, pending.thread_ts) : undefined;
@@ -245,7 +257,8 @@ function recordAnswer(
     const tool = String(pending.tool_name ?? '');
     const ai = pending.advice?.recommendation;
     const call = callSummary(pending.input);
-    const text = [line.head, tool, call, ai ? ADVICE_WORDS[ai] : ''].filter(Boolean).join(' · ');
+    const chat = said ? `프로젝트 채팅에서 “${said}”` : '';
+    const text = [line.head, tool, call, ai ? ADVICE_WORDS[ai] : '', chat].filter(Boolean).join(' · ');
     recordConversationWorkLog(
       conversationId,
       {

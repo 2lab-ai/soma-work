@@ -276,7 +276,7 @@ function chTaskOf(ref) {
 }
 function chChip(ref) {
   var t = chTaskOf(ref);
-  var how = { 'new': '새 작업', again: '이어서' }[ref.how];
+  var how = { 'new': '새 작업', again: '이어서', approved: '승인 전달', held: '앞 병합 뒤 전달' }[ref.how];
   var tag = how ? '<span class="ch-how">' + how + '</span>' : '';
   if (!t) return ref.how === 'new' ? '<li><span class="ch-chip"><span class="ui-spinner is-sm" aria-hidden="true"></span>' + tag + '<span class="ch-name">시작하는 중</span></span></li>' : '';
   var state = PP_NOTES[t.note] ? [PP_NOTES[t.note].label, PP_NOTES[t.note].tone] : CH_GROUPS[t.group] || ['', 'idle'];
@@ -332,10 +332,18 @@ var CH_CUTS = {
   limit: '한 번에 할 수 있는 만큼 하고 멈췄습니다. 이어서 하려면 말해 주세요',
   failed: '끝까지 답하지 못했습니다. 이미 작업에 시킨 일은 계속합니다',
 };
+// What a “go ahead” to this post allows, as the bot itself has it; gone once the task waits for it no more.
+function chWait(w) {
+  var t = chTaskOf(w);
+  if (!t || t.group !== 'answer') return '';
+  var what = (w.at ? w.at + '. ' : '') + ({ plan: '계획 시작', goal: '목표 계속' }[w.card] || w.text);
+  return chLine('wait', '허락을 기다립니다: ' + what, ' <button type="button" class="ui-btn is-sm" data-act="chOpen" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('wait:' + t.taskId) + '">' + esc(ppTaskName(t)) + '</button>');
+}
 function chProject(p) {
   return '<div class="ch-who"><strong>' + esc(ppProject().name) + '</strong><span>' + pjAgo(p.at) + '</span></div>'
     + (p.text ? '<div class="ch-text">' + chText(p.text) + '</div>' : '')
     + (p.tasks ? '<ul class="ch-chips" aria-label="작업">' + p.tasks.map(chChip).join('') + '</ul>' : '')
+    + (p.waits ? p.waits.map(chWait).join('') : '')
     + (p.suggestions ? '<ul class="ch-ideas" aria-label="제안">' + p.suggestions.map(function (s) { return chSuggestion(s, p.old); }).join('') + '</ul>' : '')
     + (CH_CUTS[p.cut] ? chLine('idle', CH_CUTS[p.cut]) : '');
 }

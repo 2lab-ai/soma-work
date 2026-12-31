@@ -9,6 +9,7 @@ import { assertLlmuxAnswers } from '../../auth/llmux-reachable';
 import { buildQueryEnv } from '../../auth/query-env-builder';
 import { userTenantKey } from '../../auth/user-tenant-key';
 import {
+  cardAnswers,
   cardGoesOn,
   liveCardOf,
   onBoardChange,
@@ -23,7 +24,9 @@ import { DATA_DIR } from '../../env-paths';
 import { getInstructionApprovals } from '../../instruction-approval';
 import { Logger } from '../../logger';
 import { hostPricing } from '../../metrics/host-pricing-catalog';
+import { loadPermissionPrompt, type PermissionPromptAnswer } from '../../permission-prompt-response';
 import { allowedEffortsFor } from '../../session/effort-menu';
+import { recordSessionNotice } from '../../slack/session-notice';
 import type { chainEndOf } from '../../task-turn/thread-handover';
 import type { ConversationSession } from '../../types';
 import { userSettingsStore } from '../../user-settings-store';
@@ -33,7 +36,7 @@ import { projectMembershipOf } from '../turn';
 import { type Project, projectVault } from '../vault';
 import { chatAskKey, getProjectChats, projectChatChanged, setProjectChats } from './active';
 import { type ChatHostDeps, createChatHost } from './host';
-import type { ChatHost } from './port';
+import type { ChatHost, SpokenYes } from './port';
 import { endId, ProjectChats } from './service';
 import type { ChatEventKind, ChatPost } from './store';
 
@@ -65,13 +68,54 @@ export function leaveFor(project: Project, post: ChatPost): ReturnType<ChatHost[
 }
 
 /** The chat's own model and effort, apart from what its tasks start with. */
-export function modelOf(project: Project, userId: string): ReturnType<ChatHostDeps['modelOf']> {
+export function modelOf(
+  project: Project,
+  userId: string,
+  effort: string | undefined = project.chatEffort,
+): ReturnType<ChatHostDeps['modelOf']> {
   const chosen = offeredNewTaskModels(userId).find(({ nickname }) => nickname === project.chatModel);
   const model = chosen?.model ?? userSettingsStore.getUserDefaultModel(userId);
   // A word that is no effort would end every turn before it began.
-  const wanted = EFFORT_LEVELS.find((level) => level === project.chatEffort) ?? CHAT_EFFORT;
+  const wanted = EFFORT_LEVELS.find((level) => level === effort) ?? CHAT_EFFORT;
   const levels = allowedEffortsFor(model);
   return { model, effort: levels.some((level) => level === wanted) ? wanted : clampEffortToSupported(levels, wanted) };
+}
+
+const NOT_READY = 'this cannot be answered from here now';
+const REFUSED: Record<Extract<PermissionPromptAnswer, { ok: false }>['reason'], string> = {
+  not_found: 'it does not wait for this any more',
+  already_answered: 'it was answered already',
+  not_requester: 'only the one it was asked of may give it',
+  confirm_required: 'the bot’s own look at it says no, so it is read and answered in the task',
+  taken_back: 'the yes was taken back',
+};
+
+/** A yes said in the chat goes the way of a press on the task's card, and is asked the same there. */
+export const press: ChatHostDeps['press'] = {
+  allow: async (_sessionKey, approvalId, thread, { userId: actor, quote: said, stands }) => {
+    const answer = await cardAnswers.permission({ approvalId, actor, decision: 'approve', thread, said, stands });
+    return !answer ? NOT_READY : answer.ok ? undefined : REFUSED[answer.reason];
+  },
+  goOn: async (sessionKey, { goalId, decisionId }, yes) => {
+    const said = cardAnswers.goal(sessionKey, { goalId, decisionId, decision: 'continue' }, yes.userId);
+    if (!said) return NOT_READY;
+    if (!said.ok) return said.reason === 'not_owner' ? 'only who set the goal may' : REFUSED.not_found;
+    note(sessionKey, '✅ 목표 계속', yes);
+    return undefined;
+  },
+  startPlan: async (sessionKey, revision, yes) => {
+    const said = await cardAnswers.plan({ sessionKey, decision: 'start', revision, actorUserId: yes.userId });
+    if (!said) return NOT_READY;
+    if (said.status >= 400) return String(said.body.error ?? 'its plan did not start');
+    note(sessionKey, '✅ 계획 시작', yes);
+    return undefined;
+  },
+};
+
+/** The task's work log keeps in whose words the yes was given; for a call `answerPermissionPrompt` does. */
+function note(sessionKey: string, what: string, { userId, quote }: SpokenYes): void {
+  const text = `${what} · ${ownerNameOf(userId)} · 프로젝트 채팅에서 “${quote}”`;
+  recordSessionNotice(liveCardOf(sessionKey)?.session, text, { sessionKey });
 }
 
 /** What only the bot's entry has. */
@@ -93,6 +137,8 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
     readTurns: async (conversationId) => (await getConversation(conversationId))?.turns ?? [],
     launched: rememberDashboardLaunch,
     reopen: (project, taskId, by) => reopenProjectTask(project.id, taskId, by),
+    prompt: loadPermissionPrompt,
+    press,
     leaveFor,
     nameOf: ownerNameOf,
     langOf: (userId) => parseDisplayLang(userSettingsStore.getUserSettings(userId)?.displayLanguage) ?? undefined,

@@ -13,6 +13,7 @@
  * as `{ type: 'reply', reply }`.
  */
 
+import { t } from '@soma/common/i18n';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ProjectViewer, SeenProject } from '../projects/access';
 import { newTaskRefusal } from '../projects/access';
@@ -20,7 +21,7 @@ import { byNumber, type ProjectTaskView } from '../projects/board';
 import { seesPost, seesTask } from '../projects/chat/access';
 import { getProjectChats } from '../projects/chat/active';
 import type { ProjectChats } from '../projects/chat/service';
-import type { ChatPost, ChatTaskRef } from '../projects/chat/store';
+import { type ChatPost, type ChatTaskRef, permissionsAsked } from '../projects/chat/store';
 import { type Project, projectVault } from '../projects/vault';
 import { adminModeOpts, ownerNameOf } from './dashboard';
 import { NEW_TASK_BODY_LIMIT, NEW_TASK_LIMITS, parseAttachments } from './new-task';
@@ -41,10 +42,13 @@ interface Seeing {
   viewer: ProjectViewer;
   project: Project;
   tasks: ReadonlyMap<string, ProjectTaskView>;
+  /** Whether a task waits for this very permission now. */
+  stillWaits: ProjectChats['stillWaits'];
 }
 
-function seeing(viewer: ProjectViewer, project: Project, boardOf: BoardOf): Seeing {
-  return { viewer, project, tasks: byNumber(boardOf(project)) };
+function seeing(chats: ProjectChats, viewer: ProjectViewer, project: Project, boardOf: BoardOf): Seeing {
+  const stillWaits: Seeing['stillWaits'] = (taskId, id) => chats.stillWaits(taskId, id);
+  return { viewer, project, tasks: byNumber(boardOf(project)), stillWaits };
 }
 
 /** A task under a post, for someone who may see it. One without a number is known by its thread. */
@@ -58,6 +62,10 @@ function postJson(see: Seeing, post: ChatPost, old: boolean) {
   const { userId, state, error, files, cut, answers } = post;
   const tasks = post.tasks?.filter((ref) => refSeen(see, ref));
   const suggestions = post.suggestions?.filter(({ taskId }) => !taskId || refSeen(see, { taskId }));
+  // What a “go ahead” after this post can mean: the host shows it, whatever the post says of it, while it is open.
+  const waits = permissionsAsked(post)
+    .filter(({ taskId, id }) => refSeen(see, { taskId }) && see.stillWaits(taskId, id))
+    .map(({ taskId, text, card, at }) => ({ taskId, ...(card ? { card } : { text: t(text) }), ...(at ? { at } : {}) }));
   return {
     id: post.id,
     at: post.at,
@@ -73,6 +81,7 @@ function postJson(see: Seeing, post: ChatPost, old: boolean) {
     ...(answers?.length ? { answers } : {}),
     ...(cut ? { cut } : {}),
     ...(tasks?.length ? { tasks } : {}),
+    ...(waits.length ? { waits } : {}),
     ...(suggestions?.length
       ? {
           suggestions: suggestions.map((each) => {
@@ -99,7 +108,7 @@ export function chatView(viewer: ProjectViewer, seen: SeenProject, boardOf: Boar
   if (!chats) return undefined;
   const chat = chats.chat(project.id);
   if (!chat.exists()) return NOTHING_YET;
-  const see = seeing(viewer, project, boardOf);
+  const see = seeing(chats, viewer, project, boardOf);
   const visible = (post: ChatPost) => seesPost(viewer, project, post, see.tasks);
   const { turn, rolled, posts } = chat.read();
   const endIn = (all: readonly ChatPost[]) =>
@@ -252,7 +261,7 @@ export function registerProjectChatRoutes(
     read,
     onChat((chats, project, request, reply, viewer) => {
       const chat = chats.chat(project.id);
-      const see = seeing(viewer, project, boardsOnce());
+      const see = seeing(chats, viewer, project, boardsOnce());
       const has = (post: ChatPost) => post.files?.some((file) => file.id === request.params.file);
       const post = chat.exists() ? (chat.read().posts.find(has) ?? chat.older().find(has)) : undefined;
       const file = post?.files?.find(({ id }) => id === request.params.file);

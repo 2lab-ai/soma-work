@@ -27,6 +27,7 @@ You don’t pick a task. The project reads the message and decides:
 | "Review the web and the api repository" | Starts two tasks, one for each. They run side by side if you may run more than one task at a time; otherwise the second waits its turn |
 | "Fix number 1 from the api review" | Continues the task that found it. A closed task is opened again; if that is not possible, a new task gets its record |
 | "Plan gift wrap and then build it" | Starts the plan. When the plan is done, it starts the build by itself |
+| "Merge 12, then 13, and deploy to dev" | Passes your approval to each task it is about, in that order. You do not have to say it again in the tasks |
 | "What is going on?" | Answers from how the tasks stand now, and starts nothing |
 | "From now on, propose first" | Keeps that in its memory. New work comes as a suggestion with a button |
 
@@ -48,7 +49,7 @@ Each task is still a Slack thread with its own card. You can write there as befo
 
 ## What it will not do
 
-- **It approves nothing for you.** "Go ahead" in the chat does not release a task that waits for a permission. You approve in the task, where you see the command. The same goes for a merge, a deploy or a deletion.
+- **It approves nothing by itself.** Only what you write in the chat approves, and only what you named or what it has just asked you. A permission that the bot's own check advises against is still answered in the task, where you see the command. [How approving in the chat works](features.md#-projects-experimental)
 - **It changes no files itself.** It has no shell. Only tasks do the work.
 - **It does not keep going on its own.** Between two messages of yours it gives at most 10 instructions by itself.
 

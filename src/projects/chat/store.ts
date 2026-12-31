@@ -35,8 +35,11 @@ export interface ChatTaskRef {
   /** Not there while a new task waits in its person's line: it has no number yet, and its thread names it. */
   taskId?: string;
   threadKey?: string;
-  /** `new`: started for this post; `again`: an earlier task was instructed; `report`: the post tells of it. */
-  how: 'new' | 'again' | 'report';
+  /**
+   * `new`: started for this post; `again`: an earlier task was instructed; `approved`: it was given the person's
+   * approval; `held`: it gets that once others' pull requests are merged; `report`: the post tells of it.
+   */
+  how: 'new' | 'again' | 'approved' | 'held' | 'report';
 }
 
 export interface ChatSuggestion {
@@ -88,6 +91,30 @@ export interface ChatPost {
   cut?: 'stopped' | 'limit' | 'failed';
   /** The tasks whose content went into it. On a person's post: into its answer. Who may not see one does not see it. */
   about?: string[];
+  /** What tasks it names waited for when it was written. The page shows it with the post: a yes after it can mean it. */
+  asked?: ChatAsked[];
+}
+
+/** One thing a task waited for a person with (`TaskWait`). Its number is one only within its task. */
+export interface ChatAsked {
+  id: string;
+  taskId: string;
+  kind: 'question' | 'permission';
+  text: string;
+  /** No call: whether its goal goes on, or its plan starts. */
+  card?: 'goal' | 'plan';
+}
+
+/** The permissions a post was shown with. Several of one task have a number: their texts can be the same. */
+export function permissionsAsked({
+  asked = [],
+}: Pick<ChatPost, 'asked'>): (ChatAsked & { name: string; at?: number })[] {
+  const all = asked.filter(({ kind }) => kind === 'permission');
+  return all.map((each) => {
+    const same = all.filter(({ taskId }) => taskId === each.taskId);
+    const at = same.length > 1 ? same.indexOf(each) + 1 : undefined;
+    return { ...each, name: at ? `${at}. ${each.text}` : each.text, ...(at ? { at } : {}) };
+  });
 }
 
 export type ChatEventKind = 'done' | 'question' | 'permission' | 'failed' | 'stopped' | 'interrupted';
@@ -122,6 +149,35 @@ export const isOrderOf = (
     ? taskId === number || earlier.includes(taskId)
     : !!threadKey && threadKey === thread && (!ownerId || ownerId === userId);
 
+/** A person's own approval, as the host has looked it up (`approvals.ts`). It is worth what is written here, no more. */
+export interface ChatApproval {
+  /** Their words that say it, out of the post the order comes from, and when they wrote them. */
+  quote: string;
+  at: number;
+  /** The pull requests that may be merged, by address. */
+  merge?: string[];
+  /** Where may be deployed to, in words the person said or was asked with. */
+  deploy?: string[];
+  /** Anything else they allow, in a few words of the project's that were held against theirs. */
+  other?: string[];
+  /** The task's question they say yes to, in short, and the answer the project reads out of their words, if it offers any. */
+  answer?: string;
+  choice?: string;
+  /** What of all this they allow only when something is so that the host cannot see, with that condition. */
+  onlyIf?: Record<string, string>;
+  /** Pull requests of other tasks that are to be merged before. */
+  after?: string[];
+  /** What of their words does not stand any more: it was taken back, or said anew. */
+  gone?: string[];
+  /** Nothing of it stands any more. */
+  over?: true;
+}
+
+const APPROVED_KINDS = ['merge', 'deploy', 'other'] as const;
+/** What an approval is for, one by one: a person may take back, or change, one of them alone. */
+export const approvedThings = (approval: ChatApproval): string[] =>
+  [...APPROVED_KINDS.flatMap((kind) => approval[kind] ?? []), approval.answer].filter((each) => each !== undefined);
+
 export interface ChatOrder {
   id: string;
   /** The post, the task and the words it is made of: the same one is given once. */
@@ -139,11 +195,14 @@ export interface ChatOrder {
   letInBy?: string;
   how: 'new' | 'again';
   title: string;
-  /** Whole, as the task gets it. */
+  /** Whole, as the task gets it. That of an approval is written anew when it goes later: some of it may be over by then. */
   text: string;
+  /** Of an approval: what the project added, for that. */
+  context?: string;
   files?: string[];
   /** The question it answers (`TaskWait.id`): to another one it does not go. */
   answers?: string;
+  approval?: ChatApproval;
   /** The private tasks whose content the one who wrote it had read: only who reads those may read it. */
   about?: string[];
   /** The new task would be, or is, in a conversation not everyone reads. */
@@ -154,11 +213,14 @@ export interface ChatOrder {
   threadKey?: string;
   /** The project gave it by itself, with no new word of a person. */
   own?: true;
+  /** When one that was held began to go. */
+  freedAt?: number;
   /**
    * `begun`: written before anything is sent. `sent`: the task took it. `refused`: it went nowhere, and the model was
-   * told so. One left at `begun` by a bot that died is finished by the host (`unsettledOrders`).
+   * told so. One left at `begun` by a bot that died is finished by the host (`unsettledOrders`). `held`: an approval
+   * that waits for what comes before it, be it a merge or newer words; nothing was sent (`OrderDesk.release`).
    */
-  state: 'begun' | 'sent' | 'refused';
+  state: 'held' | 'begun' | 'sent' | 'refused';
 }
 
 export interface ChatTurn {
@@ -198,6 +260,7 @@ export interface ChatState {
 
 const isPending = (event: ChatEvent): boolean => event.state === 'pending';
 const isBegun = (order: ChatOrder): boolean => order.state === 'begun';
+const isHeld = (order: ChatOrder): boolean => order.state === 'held';
 /** A person's post that is still to be answered, or let in. */
 const isOpen = (post: ChatPost): boolean => !!post.state && ['held', 'queued', 'running'].includes(post.state);
 
@@ -352,7 +415,7 @@ export class ChatStore {
     // The last of each task stays: a wait that is still open, or a turn that was cut, is seen again at every look.
     const last = new Set(new Map(next.events.map((event) => [event.taskId, event.id])).values());
     next.events = settledCut(next.events, (event) => event.state !== 'pending' && !last.has(event.id));
-    next.orders = settledCut(next.orders, (order) => order.state !== 'begun');
+    next.orders = settledCut(next.orders, (order) => !isBegun(order) && !isHeld(order));
   }
 
   // ── Posts ──
@@ -430,7 +493,10 @@ export class ChatStore {
       delete next.turn;
       for (const post of next.posts) if (isOpen(post)) post.state = 'dropped';
       for (const event of next.events) if (isPending(event)) event.state = 'dropped';
-      for (const order of next.orders) if (isBegun(order)) order.state = 'refused';
+      for (const order of next.orders) {
+        if (isBegun(order) || isHeld(order)) order.state = 'refused';
+        if (order.approval) order.approval.over = true;
+      }
     });
   }
 
@@ -528,11 +594,14 @@ export class ChatStore {
   // ── Orders ──
 
   /** Write an order down before it is sent. One with the same key that did not go nowhere is returned instead. */
-  beginOrder(order: Omit<ChatOrder, 'id' | 'at' | 'state'>): { order: ChatOrder; made: boolean } {
+  beginOrder(
+    order: Omit<ChatOrder, 'id' | 'at' | 'state'>,
+    state: 'begun' | 'held' = 'begun',
+  ): { order: ChatOrder; made: boolean } {
     const known = this.read().orders.find((each) => each.key === order.key && each.state !== 'refused');
     if (known) return { order: known, made: false };
     return this.change((next) => {
-      const made: ChatOrder = { ...order, id: newChatId('o'), at: this.now(), state: 'begun' };
+      const made: ChatOrder = { ...order, id: newChatId('o'), at: this.now(), state };
       next.orders.push(made);
       return { order: made, made: true };
     });
@@ -545,7 +614,7 @@ export class ChatStore {
   settleOrder(
     id: string,
     state: ChatOrder['state'],
-    task: Pick<ChatOrder, 'taskId' | 'threadKey' | 'hidden'> = {},
+    task: Partial<Pick<ChatOrder, 'taskId' | 'threadKey' | 'hidden' | 'text'>> = {},
   ): ChatOrder | undefined {
     const now = this.read().orders.find((order) => order.id === id);
     if (!now || !isBegun(now)) return now;
@@ -555,6 +624,7 @@ export class ChatStore {
       if (task.hidden) order.hidden = true;
       if (task.taskId) order.taskId = task.taskId;
       if (task.threadKey) order.threadKey = task.threadKey;
+      if (task.text) order.text = task.text;
       return order;
     });
   }
@@ -563,7 +633,7 @@ export class ChatStore {
   loseOrder(id: string, post: Pick<ChatPost, 'text' | 'tasks' | 'about'>): void {
     this.change((next) => {
       const order = next.orders.find((each) => each.id === id);
-      if (!order || !isBegun(order)) return;
+      if (!order || !(isBegun(order) || isHeld(order))) return;
       order.state = 'refused';
       // A press that came to nothing can be made again.
       for (const suggestion of next.posts.flatMap((each) => each.suggestions ?? [])) {
@@ -571,6 +641,79 @@ export class ChatStore {
       }
       next.posts.push({ ...post, id: newChatId('a'), at: this.now(), by: 'project', userId: order.userId });
     });
+  }
+
+  /** Approvals that wait for what comes before them. */
+  heldOrders(): ChatOrder[] {
+    return this.read().orders.filter(isHeld);
+  }
+
+  /** What a held one waited for is there: from now on it is an order like any other. Undefined: it is held no more. */
+  letGo(id: string, answers: string | undefined): ChatOrder | undefined {
+    if (!this.heldOrders().some((order) => order.id === id)) return undefined;
+    return this.change((next) => {
+      const order = next.orders.find((each) => each.id === id) as ChatOrder;
+      order.state = 'begun';
+      order.freedAt = this.now();
+      // The question it was to answer may be answered by now: then it is work.
+      if (!answers) delete order.answers;
+      return order;
+    });
+  }
+
+  /**
+   * These things are approved no more, one by one: taken back, or said anew. What is held loses them without a word.
+   * Returned are those a task has been told of: it still goes by them.
+   */
+  retract(which: (order: ChatOrder, thing: string) => boolean): string[] {
+    const stands = (order: ChatOrder) => !!order.approval && !order.approval.over && order.state !== 'refused';
+    const goneOf = (order: ChatOrder) =>
+      stands(order) ? approvedThings(order.approval as ChatApproval).filter((thing) => which(order, thing)) : [];
+    const orders = this.read().orders.filter((order) => goneOf(order).length);
+    if (!orders.length) return [];
+    const told = orders.filter((order) => !isHeld(order)).flatMap(goneOf);
+    this.change((next) => {
+      for (const order of next.orders) {
+        const gone = goneOf(order);
+        const { approval } = order;
+        if (!approval || !gone.length) continue;
+        for (const kind of APPROVED_KINDS) {
+          const left = approval[kind]?.filter((thing) => !gone.includes(thing));
+          if (left?.length) approval[kind] = left;
+          else delete approval[kind];
+        }
+        for (const thing of gone) delete approval.onlyIf?.[thing];
+        approval.gone = [...(approval.gone ?? []), ...gone];
+        if (approval.answer && gone.includes(approval.answer)) {
+          delete approval.answer;
+          delete approval.choice;
+          delete order.answers;
+        }
+        if (approvedThings(approval).length) continue;
+        approval.over = true;
+        if (isHeld(order)) order.state = 'refused';
+      }
+    });
+    return told;
+  }
+
+  /** Someone has written something that is not answered yet: it may change what was approved before. */
+  hasNewWords(): boolean {
+    return this.read().posts.some(({ state }) => state === 'queued' || state === 'running');
+  }
+
+  /** An approval that was on its way waits once more: what was written meanwhile comes first (`OrderDesk.release`). */
+  putBack(id: string): void {
+    this.change((next) => {
+      const order = next.orders.find((each) => each.id === id);
+      if (order && isBegun(order)) order.state = 'held';
+    });
+  }
+
+  /** Whether an order may still go into its task: not once its approval was taken back, or the project archived. */
+  stands(id: string): boolean {
+    const order = this.read().orders.find((each) => each.id === id);
+    return !!order && order.state !== 'refused' && !order.approval?.over;
   }
 
   /** Orders that were written down and not settled: the bot died while it sent them, or no answer came. */
@@ -585,7 +728,7 @@ export class ChatStore {
   workOrderOf(task: TaskNumbers): ChatOrder | undefined {
     return [...this.read().orders]
       .reverse()
-      .find((order) => order.state !== 'refused' && !order.answers && isOrderOf(order, task));
+      .find((order) => order.state !== 'refused' && !isHeld(order) && !order.answers && isOrderOf(order, task));
   }
 
   /**
