@@ -117,6 +117,19 @@ describe('the node offline at the dispatch: started for certain or not', () => {
       expect((decision as { notStarted?: boolean }).notStarted).toBeUndefined();
     }
   });
+
+  it('says the node is only away when the same turn can run later: not for a removed node, nor a card that never ran there', async () => {
+    bothOn();
+    const load = vi.fn(async () => PORT);
+    const away = async (session: object) =>
+      ((await resolveNodeDispatch(session, { load })) as { nodeAway?: true }).nodeAway;
+    setUserNodeDirectory(directory(false));
+    expect(await away(card(OWNER, { pinnedAt: 5 }))).toBe(true);
+    expect(await away(card(OWNER))).toBeUndefined();
+    const gone = directory(false);
+    setUserNodeDirectory({ ...gone, get: (id) => ({ ...gone.get(id)!, revokedAt: '2026-12-30T00:00:00Z' }) });
+    expect(await away(card(OWNER, { pinnedAt: 5 }))).toBeUndefined();
+  });
 });
 
 describe('bot review of #1571 (P1) — a placement from before the pin', () => {

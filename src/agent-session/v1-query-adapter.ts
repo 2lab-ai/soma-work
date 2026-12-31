@@ -31,6 +31,8 @@ export interface StreamExecutorLike {
      * 🔴 카드. Stall-timeout abort is the primary trigger.
      */
     handled?: boolean;
+    /** The host's resume was refused because the card's node is not connected: carried on the thrown error. */
+    nodeAway?: boolean;
   }>;
 }
 
@@ -372,7 +374,11 @@ export class V1QueryAdapter implements IAgentSession {
       if (!executeResult.success && !executeResult.turnCollector) {
         this._lastRetryAfterMs = (executeResult as any).retryAfterMs;
         if (!executeResult.handled) {
-          throw new Error('StreamExecutor returned success=false');
+          throw Object.assign(
+            new Error('StreamExecutor returned success=false'),
+            // `resumeStarted`: a turn before this one took the prompt (and the stopped subagents it names) to the model.
+            executeResult.nodeAway ? { nodeAway: true, resumeStarted: !options.isFirstDispatchTurn } : {},
+          );
         }
       }
 

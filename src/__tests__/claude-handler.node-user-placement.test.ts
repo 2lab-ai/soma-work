@@ -164,6 +164,7 @@ describe('a user’s own node card in the Claude handler', () => {
     const error = await runTurn(session, OWNER);
     expect(error).toBeInstanceOf(NodeTurnUnavailableError);
     expect(error?.message).toContain('오프라인');
+    expect((error as NodeTurnUnavailableError).nodeAway).toBe(true); // a resume may wait for the node (the executor)
     expect(buildStreamOptionsMock).not.toHaveBeenCalled();
     expect(queryMock).not.toHaveBeenCalled();
   });
@@ -177,6 +178,7 @@ describe('a user’s own node card in the Claude handler', () => {
     const error = await runTurn(session, OWNER);
     expect(error).toBeInstanceOf(NodeTurnUnavailableError);
     expect(error?.message).toContain('메인');
+    expect((error as NodeTurnUnavailableError).nodeAway).toBe(false);
     // Review round 3 of #1571 (fable P2): the words say what happened — the request was handed back (not lined up again),
     // and the card does run on main now.
     expect(error?.message).not.toContain('다시 줄을');
@@ -212,6 +214,25 @@ describe('a user’s own node card in the Claude handler', () => {
     expect(error).toBeDefined();
     expect(session.nodePlacement).toBeUndefined();
     expect(handed).toEqual([SESSION_KEY]);
+  });
+
+  it('offline at the channel, a card that ran there before: marked as at the gate — a resume waits for the node', async () => {
+    const pinned = () => {
+      const session = card();
+      session.nodePlacement = { ...(session.nodePlacement as NonNullable<typeof session.nodePlacement>), pinnedAt: 1 };
+      return session;
+    };
+    const refusedAtChannel = (offline: boolean) => () =>
+      (async function* () {
+        if (offline) noteNodeOfflineBeforeSpawn(SESSION_KEY);
+        throw new Error('the remote channel closed before the CLI exited (node node_mine is not online)');
+      })();
+    const session = pinned();
+    expect(await runTurn(session, OWNER, refusedAtChannel(true))).toMatchObject({ nodeAway: true });
+    expect(session.nodePlacement?.pinnedAt).toBe(1);
+    expect(handed).toEqual([]);
+    // Not known to have sent nothing: the error it was.
+    expect(await runTurn(pinned(), OWNER, refusedAtChannel(false))).not.toHaveProperty('nodeAway');
   });
 
   it('a channel failure that is not offline-before-the-spawn falls back to nothing', async () => {

@@ -269,6 +269,10 @@ export interface MessageEvent {
      * run takes over the follow-up the restart left `uncertain`.
      */
     autoResume?: boolean;
+    /** With `autoResume`: the subagents a restart stopped, as the resume names them (kept for its retry). */
+    stoppedAgents?: { n: number; taskId: string; type?: string; description?: string }[];
+    /** With `autoResume`: it waited its day for the card's node — refused once more, it is not tried again. */
+    nodeWaitOver?: boolean;
     /**
      * Main parity — a cron fire (`CronScheduler`): the job owner's own stored prompt, run as that owner. With
      * `goalContinuation` and `autoResume` it is a synthetic turn that carries the owner's own authority, so a node card

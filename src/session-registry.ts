@@ -66,6 +66,7 @@ import { carryProjectTask, recordProjectTask } from './projects/task';
 import { projectMembershipOf } from './projects/turn';
 import { pinIfRanOnNode } from './remote-node-placement';
 import {
+  isStoppedAgentRef,
   loseRunningAgents,
   type StoppedAgentRef,
   sanitizeAgentRegistry,
@@ -340,7 +341,7 @@ interface SerializedSession {
   // a pending retry, so a restart can re-arm it. The timer handle is runtime-only.
   pendingRetryAt?: number;
   pendingRetrySessionId?: string;
-  pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
+  pendingRetryDetail?: ConversationSession['pendingRetryDetail'];
   // The error the last turn ended on, until a turn completes — see ConversationSession. Saved as `null` when there is
   // none, so a file saved before it existed (no key) is told apart from a session a completed turn cleared.
   lastTurnError?: { text: string; at: number } | null;
@@ -718,8 +719,8 @@ function settleIncidentAttemptOnLoad(session: ConversationSession): { attemptId:
 
 /**
  * A persisted `pendingRetryDetail` back as the session carries it — finite
- * counts and a string reason only; anything else is dropped (disk JSON is
- * untrusted shape).
+ * counts, a string reason and well-formed agent and follow-up refs only;
+ * anything else is dropped (disk JSON is untrusted shape).
  */
 function restorePendingRetryDetail(raw: unknown): ConversationSession['pendingRetryDetail'] {
   if (!raw || typeof raw !== 'object') return undefined;
@@ -729,6 +730,12 @@ function restorePendingRetryDetail(raw: unknown): ConversationSession['pendingRe
     attempt: count(r.attempt),
     maxAttempts: count(r.maxAttempts),
     reason: typeof r.reason === 'string' ? r.reason : undefined,
+    forGoal: r.forGoal === true ? true : undefined,
+    nodeAwaySince: count(r.nodeAwaySince),
+    ...(Array.isArray(r.stoppedAgents) ? { stoppedAgents: r.stoppedAgents.filter(isStoppedAgentRef) } : {}),
+    ...(Array.isArray(r.followups)
+      ? { followups: r.followups.filter((f) => typeof f?.id === 'string' && Number.isSafeInteger(f.epoch)) }
+      : {}),
   };
 }
 

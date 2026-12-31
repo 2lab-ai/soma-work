@@ -111,6 +111,7 @@ import { getAvailablePersonas, PromptBuilder } from './prompt-builder';
 import { resolveNodeDispatch } from './remote-node-dispatch';
 import {
   bindPendingPlacementRepo,
+  cardNodeState,
   fallBackToMain,
   nodeOfflineFallbackText,
   nodeRunStarted,
@@ -1823,7 +1824,7 @@ export class ClaudeHandler implements TurnSteeringPort {
           }
           throw new NodeTurnUnavailableError(nodeOfflineFallbackText(handed), { whole: handed });
         }
-        throw new NodeTurnUnavailableError(dispatch.reason);
+        throw new NodeTurnUnavailableError(dispatch.reason, { nodeAway: dispatch.nodeAway });
       }
       // A note left by an earlier turn of this session is not this turn's (review round 2 of #1571).
       if (dispatch.kind === 'node' && sessionKey) takeNodeOfflineBeforeSpawn(sessionKey);
@@ -2792,6 +2793,9 @@ export class ClaudeHandler implements TurnSteeringPort {
               sessionKey,
             });
             this.sessionRegistry.saveSessions();
+          } else if (['away', 'online'].includes(cardNodeState(session) ?? '')) {
+            // The gate's refusal, a moment later (it may even be back by now): a resume waits for the node.
+            (error as { nodeAway?: boolean }).nodeAway = true;
           }
         }
         // Attach stderr content to error so downstream handlers can inspect it
