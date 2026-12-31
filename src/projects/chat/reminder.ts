@@ -12,7 +12,7 @@ const TOLD = '프로젝트에서 답이나 허락을 기다리는 작업이 있�
 const QUESTION = '❓ 답을 기다립니다';
 const PERMISSION = '🔐 허락을 기다립니다';
 
-type Message = Parameters<ChatHostDeps['tell']>[1];
+type Message = NonNullable<ReturnType<Parameters<ChatHostDeps['tell']>[1]>>;
 
 const clip = (text: string, max: number): string => {
   const letters = [...text.trim()];
@@ -28,6 +28,7 @@ export function reminderMessage(
   projectName: string,
   waits: readonly Reminder[],
   linkOf: (taskId: string) => string | undefined,
+  page?: string,
 ): Message {
   const name = { type: 'text', text: clip(projectName, TITLE_MAX) || '-', style: { bold: true } };
   const blocks: object[] = [
@@ -48,5 +49,7 @@ export function reminderMessage(
   }
   const more = waits.length - NAMED_MAX;
   if (more > 0) blocks.push(label(`그 밖에 ${more}개가 더 기다립니다`));
-  return { text: TOLD, blocks };
+  // What a reader without the blocks hears: that something waits, and where. No words of people: here they would be mrkdwn.
+  const where = (waits.length === 1 ? linkOf(waits[0].taskId) : undefined) ?? page;
+  return { text: where ? `${TOLD}\n${where}` : TOLD, blocks };
 }

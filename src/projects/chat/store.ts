@@ -278,6 +278,8 @@ export interface ChatOrder {
   approval?: ChatApproval;
   /** The private tasks whose content the one who wrote it had read: only who reads those may read it. */
   about?: string[];
+  /** The messages whose words it carries, when there are more than the root. */
+  posts?: string[];
   /** … and those a turn had read that gave only a person's own words: the turn may read on after a restart. */
   read?: string[];
   /** The new task would be, or is, in a conversation not everyone reads. */
@@ -362,6 +364,7 @@ const rows = (value: unknown): value is { id: string }[] =>
 function validState(raw: unknown): ChatState {
   if (!isRecord(raw) || raw.version !== 1 || typeof raw.rolled !== 'number') throw new Error('not a chat');
   if (!rows(raw.posts) || !rows(raw.events) || !rows(raw.orders)) throw new Error('not a chat');
+  if (raw.waits !== undefined && !rows(raw.waits)) throw new Error('not a chat');
   if (!isRecord(raw.usage) || !isRecord(raw.usage.tokens)) throw new Error('not a chat');
   return raw as unknown as ChatState;
 }

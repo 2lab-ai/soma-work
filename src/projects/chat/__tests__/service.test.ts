@@ -1371,11 +1371,19 @@ describe('private tasks (O17, S12)', () => {
       ['they are cut out of a sentence', { words: 'login page blue. And ask' }, 'whole sentences'],
       ['they end at the stop of a number', { words: 'Set the timeout to 0.' }, 'whole sentences'],
       ['they begin after a short form', { words: 'tell Finance the budget is $5m.' }, 'whole sentences'],
+      ['they say so in another spelling of the letters', { words: '예산은 비공개로 5입니다.' }, 'private'],
+      ['they are two sentences, one of them in quotes', { words: 'Call it "Ready." Add the footer.' }, 'all_of_it'],
       ['they say that they are private', { words: 'For the private review only, the budget is 5.' }, 'private'],
       ['they are all of several sentences, and nobody said so', { words: WORDS }, 'all_of_it'],
       ['they are a clause without the rest of it', { words: 'if it is not grey.' }, 'whole sentences'],
     ])('not when %s', async (_name, words, why) => {
-      const said = 'timeout' in words || /timeout|budget/.test(JSON.stringify(words)) ? MIXED : WORDS;
+      const other = {
+        비공개: '예산은 비공개로 5입니다. 색은 파랑.'.normalize('NFD'),
+        Ready: 'Call it "Ready." Add the footer.',
+      };
+      const own = Object.entries(other).find(([word]) => JSON.stringify(words).includes(word))?.[1];
+      const mixed = 'timeout' in words || /timeout|budget/.test(JSON.stringify(words));
+      const said = own ?? (mixed ? MIXED : WORDS);
       expect((await calls('instruct_task', { task: 'open', context: '', ...words }, {}, said)).why).toContain(why);
       expect(arrived).toEqual([]);
     });
@@ -1478,6 +1486,51 @@ describe('private tasks (O17, S12)', () => {
       await settle(LOOK_AGAIN_MS);
       expect(answers[0].why).toContain('all_of_it');
       expect(arrived.map(({ order }) => order.words)).toEqual(['And the logo.']);
+    });
+
+    it('a message that went to a private task as one of several does not go whole when it is sent again', async () => {
+      let go = () => {};
+      script = () => new Promise((resolve) => (go = () => resolve('ok')));
+      await say('wait');
+      const own: { ok?: boolean; why?: string }[] = [];
+      script = async ({ call }) => {
+        await call('instruct_task', { task: 'secret', context: '' });
+        throw new Error('the model is away');
+      };
+      chats.say(project, { userId: OWNER, text: 'Look at the plan.' });
+      const b = chats.say(project, { userId: OWNER, text: 'It costs five.' })?.post.id as string;
+      go();
+      await settle(LOOK_AGAIN_MS);
+      expect(arrived.map(({ order }) => order.taskId)).toEqual(['secret']);
+      script = async ({ call }) => {
+        await call('read_task', { task: 'secret' });
+        own.push(await call('instruct_task', { task: 'open', context: '', words: 'It costs five.', all_of_it: true }));
+        return 'ok';
+      };
+      chats.sayAgain(project.id, b);
+      await settle(LOOK_AGAIN_MS);
+      expect(own).toEqual([expect.objectContaining({ why: expect.stringContaining('private task') })]);
+      expect(arrived.map(({ order }) => order.taskId)).toEqual(['secret']);
+    });
+
+    it('of two answers in the same words the one that came after the question goes', async () => {
+      let go = () => {};
+      script = () => new Promise((resolve) => (go = () => resolve('ok')));
+      await say('wait');
+      const own: { ok?: boolean }[] = [];
+      script = async ({ call }) => {
+        await call('read_task', { task: 'secret' });
+        own.push(await call('pass_answer', { task: 'open', words: 'Blue.' }));
+        return 'ok';
+      };
+      chats.say(project, { userId: OWNER, text: 'Blue.' });
+      await settle(10);
+      waits.set('open', { kind: 'question', id: 'q1', text: 'Which colour?', at: Date.now() });
+      await settle(10);
+      chats.say(project, { userId: OWNER, text: 'Blue.' });
+      go();
+      await settle(LOOK_AGAIN_MS);
+      expect(own).toEqual([expect.objectContaining({ ok: true })]);
     });
 
     it('the same words once with and once without the private task read are one order', async () => {

@@ -82,10 +82,19 @@ describe('it goes', () => {
   let test: TestVault;
   let project: Project;
   let told: { userId: string; message: object }[];
+  let hidden: string[];
+  let opened: () => Promise<void>;
   const host = (hears: ChatHostDeps['hears']) =>
     createChatHost({
       hears,
-      tell: async (userId, message) => told.push({ userId, message }),
+      board: () => ({ tasks: [{ taskId: 'a' }, { taskId: 'b' }] }) as never,
+      live: () => ({}) as never,
+      reads: (_project, _user, { taskId }) => !hidden.includes(taskId),
+      tell: async (userId, message) => {
+        await opened();
+        const said = message();
+        if (said) told.push({ userId, message: said });
+      },
       pageOf: (id) => `https://soma.example/dashboard/projects/${id}`,
     } as Partial<ChatHostDeps> as ChatHostDeps);
 
@@ -93,6 +102,8 @@ describe('it goes', () => {
     test = openTestVault();
     project = test.project(OWNER);
     told = [];
+    hidden = [];
+    opened = async () => {};
   });
   afterEach(() => test.close());
 
@@ -104,5 +115,16 @@ describe('it goes', () => {
     expect(told).toHaveLength(1);
     expect(told[0].userId).toBe(OWNER);
     expect(JSON.stringify(told[0])).toContain(`https://soma.example/dashboard/projects/${project.id}#task=b`);
+  });
+
+  it('without what they may not see any more once Slack has a place for it, and not at all when nothing is left', async () => {
+    const waits = [asks(), asks({ taskId: 'b', title: 'Clean it', kind: 'permission', text: undefined })];
+    opened = async () => void (hidden = ['a']);
+    await host(() => true).remind(project, OWNER, waits);
+    expect(JSON.stringify(told)).toContain('Clean it');
+    expect(JSON.stringify(told)).not.toContain('Which colour?');
+    opened = async () => void (hidden = ['a', 'b']);
+    await host(() => true).remind(project, OWNER, waits);
+    expect(told).toHaveLength(1);
   });
 });

@@ -321,13 +321,13 @@ export function partOf(said: string, words: string): { text: string; whole: bool
     for (const { 0: text, index } of all.matchAll(new RegExp(pattern, 'g'))) {
       const before = all.slice(0, index);
       const after = all.slice(index + text.length);
-      const starts = !before.trim() || (/(\n|。|[.!?…]\s)\s*$/.test(before) && !SHORT_FORM.test(before));
+      const starts = !before.trim() || (/(\n|。|[.!?…]["'”’)\]]*\s)\s*$/.test(before) && !SHORT_FORM.test(before));
       // The stop of a number or a file's name is no end: "0.5 seconds".
       const ends =
         !after.trim() ||
         /^\s*\n/.test(after) ||
         /。$/.test(text) ||
-        (/[.!?…]$/.test(text) && /^\s/.test(after) && !SHORT_FORM.test(text));
+        (/[.!?…]["'”’)\]]*$/.test(text) && /^\s/.test(after) && !SHORT_FORM.test(text));
       if (starts && ends) {
         return { text: original(index, index + text.length), whole: text === all.trim() };
       }
@@ -342,11 +342,11 @@ const SHORT_FORM =
   /(^|[\s("'])([A-Za-z]|e\.g|i\.e|etc|vs|cf|al|nr|mr|mrs|ms|dr|st|approx|ca|resp|incl|excl|pp?|fig)\.\s*$/i;
 
 /** Whether there is more than one sentence or line in it: then a part of it can be meant for somebody else. */
-export const severalSentences = (text: string): boolean => /(\n|。|[.!?…]\s)\s*\S/.test(text.trim());
+export const severalSentences = (text: string): boolean => /(\n|。|[.!?…]["'”’)\]]*\s)\s*\S/.test(text.trim());
 
 /** Words by which people say themselves that something is not for everyone. */
 const SAID_PRIVATE = /비공개|비밀|기밀|대외비|\b(private(ly)?|confidential|secret(ly)?|off the record|DMs?)\b/i;
-export const saidPrivate = (text: string): boolean => SAID_PRIVATE.test(text);
+export const saidPrivate = (text: string): boolean => SAID_PRIVATE.test(text.normalize('NFC'));
 
 /** The same words again are the same order, however they are spaced. */
 export const sameWords = (text: string): string => text.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();

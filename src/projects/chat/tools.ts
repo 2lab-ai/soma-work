@@ -127,7 +127,7 @@ const sameResult = (a: ChatResult, b: ChatResult): boolean =>
   a.taskId === b.taskId && a.url === b.url && a.artifact?.id === b.artifact?.id;
 
 /** Where the words of an order come from, and on whose account it runs. */
-type Root = Pick<OrderInput, 'rootPostId' | 'words' | 'userId' | 'lang' | 'letInBy' | 'files' | 'own'>;
+type Root = Pick<OrderInput, 'rootPostId' | 'words' | 'userId' | 'lang' | 'letInBy' | 'files' | 'own' | 'posts'>;
 
 export class TurnTools {
   /** The private tasks whose content the turn has read: who may not see one does not see what comes of the turn. */
@@ -675,6 +675,7 @@ export class TurnTools {
         words: said.words,
         userId,
         files: said.files,
+        ...(said.postIds.length > 1 ? { posts: said.postIds } : {}),
         ...(letInBy ? { letInBy } : {}),
       };
     }
@@ -735,10 +736,11 @@ export class TurnTools {
     if (alone) {
       const own = this.theirPart(said, input);
       if ('why' in own) return refuse(own.why);
-      if (input.askedAt !== undefined && input.askedAt > own.at) return refuse(ASKED_LATER);
       root.words = own.text;
-      part = own.text === said.words.trim() ? 'all' : 'some';
+      root.rootPostId = own.postId;
+      part = own.whole ? 'all' : 'some';
       delete root.files;
+      delete root.posts;
     }
     const vault = projectVault();
     if (!vault.mayInstruct(project, root.userId, task?.taskId) && !root.letInBy) {
@@ -798,20 +800,22 @@ export class TurnTools {
   /** The words of the person that may go where others read them, or what is missing. */
   private theirPart(
     { postIds }: NonNullable<TurnScope['said']>,
-    { words, allOfIt }: { words?: string; allOfIt?: boolean },
-  ): { text: string; at: number } | { why: string } {
+    { words, allOfIt, askedAt = 0 }: { words?: string; allOfIt?: boolean; askedAt?: number },
+  ): { text: string; postId: string; whole: boolean } | { why: string } {
     if (!words?.trim()) return { why: ONLY_THEIR_WORDS };
     const { chat } = this.scope;
     // Several messages may be answered together: each is looked at by itself.
     const posts = postIds.flatMap((id) => chat.post(id) ?? []);
     const parts = posts.map((post) => ({ post, part: partOf(post.text, words) }));
-    const { post, part } = parts.find((each) => typeof each.part === 'object') ?? {};
+    const theirs = parts.filter((each) => typeof each.part === 'object');
+    const { post, part } = theirs.find((each) => each.post.at >= askedAt) ?? {};
+    if (theirs.length && !post) return { why: ASKED_LATER };
     if (!post || typeof part !== 'object') {
       return parts.some((each) => each.part === 'cut')
         ? { why: 'Copy whole sentences or lines of their message, not a piece of one.' }
         : { why: 'These are not the person’s words. Copy them exactly from one message of theirs.' };
     }
-    const own = { text: part.text, at: post.at };
+    const own = { text: part.text, postId: post.id, whole: part.whole };
     if (saidPrivate(part.text)) {
       return { why: 'These words say themselves that something is private. Tell the person to write it in that task.' };
     }
@@ -819,7 +823,7 @@ export class TurnTools {
     // A private task was given of the same message, in this turn or an earlier one: a part of it is for that one.
     const tasks = this.scope.host.board(this.scope.project).tasks;
     const told = chat.read().orders.some((order) => {
-      if (order.state === 'refused' || !postIds.includes(order.rootPostId)) return false;
+      if (order.state === 'refused' || !(order.posts ?? [order.rootPostId]).includes(post.id)) return false;
       const task = tasks.find((each) => isOrderOf(order, each));
       return order.hidden === true || (!!task && isPrivate(task));
     });
