@@ -370,7 +370,7 @@ const filled = (value: unknown): value is string => typeof value === 'string' &&
  * the other, a missing size as 0. A file with neither an id nor any URL cannot
  * be fetched by anyone; it is left out and the message is kept.
  */
-function storableFiles(files: readonly FollowupFile[]): FollowupFile[] {
+export function storableFiles(files: readonly FollowupFile[]): FollowupFile[] {
   const kept: FollowupFile[] = [];
   for (const file of files) {
     const download = filled(file.url_private_download) ? file.url_private_download : file.url_private;

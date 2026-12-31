@@ -18,6 +18,7 @@ import {
 } from '@soma/slack/context-anchor';
 import { bumpEpoch, settleCompletedSlot, storedGoal } from '@soma/slack/goal/machine';
 import { LOG_VERBOSITY_MASK_VERSION, upgradeLegacyVerbosityMask } from '@soma/slack/output-flags';
+import type { UndeliveredRequest } from '@soma/slack/pipeline/types';
 import { endGoalCapDecision } from '@soma/slack/session-goal';
 import { canonicalLinkUrl } from '@soma/slack/session-link-capture';
 import { clearPersonStop, stoppedByPersonSinceTurnStart } from '@soma/slack/session-manager';
@@ -340,7 +341,7 @@ interface SerializedSession {
   // a pending retry, so a restart can re-arm it. The timer handle is runtime-only.
   pendingRetryAt?: number;
   pendingRetrySessionId?: string;
-  pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
+  pendingRetryDetail?: ConversationSession['pendingRetryDetail'];
   // The error the last turn ended on, until a turn completes — see ConversationSession. Saved as `null` when there is
   // none, so a file saved before it existed (no key) is told apart from a session a completed turn cleared.
   lastTurnError?: { text: string; at: number } | null;
@@ -716,19 +717,46 @@ function settleIncidentAttemptOnLoad(session: ConversationSession): { attemptId:
   return { attemptId, owed };
 }
 
+/** A persisted request of `pendingRetryDetail.undelivered`: words, who said them, files that can be fetched. */
+function isUndeliveredRequest(raw: unknown): raw is UndeliveredRequest {
+  if (!raw || typeof raw !== 'object') return false;
+  const r = raw as Record<string, unknown>;
+  const texts = (o: Record<string, unknown>, ...keys: string[]) =>
+    keys.every((key) => typeof o[key] === 'string' && o[key] !== '');
+  return (
+    texts(r, 'text', 'user') &&
+    (r.actorUnknown === undefined || r.actorUnknown === true) &&
+    (r.files === undefined ||
+      (Array.isArray(r.files) &&
+        r.files.every(
+          (file) =>
+            file &&
+            Number.isFinite(file.size) &&
+            texts(file, 'id', 'name', 'mimetype', 'filetype', 'url_private', 'url_private_download'),
+        )))
+  );
+}
+
 /**
  * A persisted `pendingRetryDetail` back as the session carries it — finite
- * counts and a string reason only; anything else is dropped (disk JSON is
- * untrusted shape).
+ * counts, a string reason and well-formed requests only; anything else is
+ * dropped (disk JSON is untrusted shape). `onDropped`: how many requests were.
  */
-function restorePendingRetryDetail(raw: unknown): ConversationSession['pendingRetryDetail'] {
+function restorePendingRetryDetail(
+  raw: unknown,
+  onDropped?: (count: number) => void,
+): ConversationSession['pendingRetryDetail'] {
   if (!raw || typeof raw !== 'object') return undefined;
   const r = raw as Record<string, unknown>;
   const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  const requests = r.undelivered === undefined ? [] : [r.undelivered].flat();
+  const undelivered = requests.filter(isUndeliveredRequest);
+  if (undelivered.length < requests.length) onDropped?.(requests.length - undelivered.length);
   return {
     attempt: count(r.attempt),
     maxAttempts: count(r.maxAttempts),
     reason: typeof r.reason === 'string' ? r.reason : undefined,
+    ...(undelivered.length > 0 ? { undelivered } : {}),
   };
 }
 
@@ -4787,7 +4815,14 @@ export class SessionRegistry {
               ? serialized.pendingRetrySessionId
               : undefined,
           pendingRetryDetail:
-            restoredRetryAt !== undefined ? restorePendingRetryDetail(serialized.pendingRetryDetail) : undefined,
+            restoredRetryAt !== undefined
+              ? restorePendingRetryDetail(serialized.pendingRetryDetail, (dropped) =>
+                  this.logger.warn('Dropped malformed undelivered requests on load', {
+                    sessionKey: serialized.key,
+                    dropped,
+                  }),
+                )
+              : undefined,
           lastTurnError:
             serialized.lastTurnError === undefined
               ? legacyTurnError(serialized, restoredRetryAt, Date.now())

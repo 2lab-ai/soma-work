@@ -7,6 +7,7 @@ vi.mock('../env-paths', () => ({
 
 import { enterQueue } from 'somalib/work-queue/ledger';
 import { MemoryWorkQueueStore } from 'somalib/work-queue/memory-store';
+import { Logger } from '../logger';
 import { modelCatalog } from '../model-catalog';
 import { SessionRegistry } from '../session-registry';
 import { DEFAULT_MODEL } from '../user-settings-store';
@@ -948,6 +949,44 @@ describe('SessionRegistry persistence', () => {
     });
     // No marker → no detail (a card never shows a reason for a retry that is not armed).
     expect(reader.getSession('C_TIMER', '171.T4')?.pendingRetryDetail).toBeUndefined();
+  });
+
+  it('… with the requests that never reached the CLI, as they were; what is none is dropped', () => {
+    const file = { id: 'F1', name: 'a.txt', mimetype: 'text/plain', filetype: 'text', size: 1 };
+    const files = [{ ...file, url_private: 'https://x/1', url_private_download: 'https://x/1d' }];
+    const good = [
+      { text: 'count the open PRs', user: 'U123' },
+      { text: '이 로그 봐줘', user: 'U_ADMIN', files, actorUnknown: true as const },
+    ];
+    const save = (undelivered: unknown) => {
+      const writer = new SessionRegistry();
+      const session = writer.createSession('U123', 'Tester', 'C_TIMER', '171.T5');
+      session.sessionId = 'session-timer5';
+      session.pendingRetryAt = Date.now() + 60_000;
+      session.pendingRetrySessionId = 'session-timer5';
+      session.pendingRetryDetail = { attempt: 1, undelivered } as any;
+      writer.saveSessions();
+      const reader = new SessionRegistry();
+      reader.loadSessions();
+      return reader.getSession('C_TIMER', '171.T5')?.pendingRetryDetail?.undelivered;
+    };
+    expect(save(good)).toEqual(good);
+    const odd = [
+      null,
+      'x',
+      { text: '', user: 'U1' },
+      { text: 'no speaker' },
+      { ...good[1], files: [{ ...files[0], url_private_download: '' }] },
+      { ...good[1], files: [{ ...files[0], size: 'big' }] },
+      { ...good[1], files: 'a.txt' },
+      { ...good[1], actorUnknown: false },
+    ];
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    expect(save([...odd, good[0]])).toEqual([good[0]]);
+    const said = warn.mock.calls.filter(([line]: unknown[]) => String(line).includes('undelivered'));
+    expect(said).toEqual([[expect.any(String), { sessionKey: expect.any(String), dropped: odd.length }]]);
+    warn.mockRestore();
+    expect(save('x')).toBeUndefined();
   });
 
   // The error the last turn ended on outlives its retries (nothing is armed once they ran out), so it is persisted on

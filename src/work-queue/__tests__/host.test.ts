@@ -918,7 +918,8 @@ describe('holderErrorOf — an armed retry counts only when armed for this run',
 
   it('a live retry: the last turn’s error, with when and which retry (its own reason is not shown)', () => {
     expect(holderErrorOf(live, NOW)).toEqual({ text: LAST, retryAt: NOW + 60_000, attempt: 2, maxAttempts: 3 });
-    expect(holderErrorOf({ ...live, pendingRetryDetail: { reason: ERROR, attempt: 0 } }, NOW)).toEqual({
+    const bringing = { reason: ERROR, attempt: 0, undelivered: [{ text: 'a person’s words', user: 'U1' }] };
+    expect(holderErrorOf({ ...live, pendingRetryDetail: bringing }, NOW)).toEqual({
       text: LAST,
       retryAt: NOW + 60_000,
     });

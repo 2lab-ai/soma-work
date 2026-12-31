@@ -226,7 +226,8 @@ describe('Dashboard — sessions waiting out an automatic resume, and the one cu
             sessionId: 's',
             pendingRetryAt: 2_000,
             pendingRetrySessionId: 's',
-            pendingRetryDetail: { attempt: 'x', maxAttempts: -1, reason: '' },
+            // (nor the requests the retry brings: they are a person's words)
+            pendingRetryDetail: { attempt: 'x', maxAttempts: -1, reason: '', undelivered: [{ text: 'T', user: 'U' }] },
           },
           now,
         ),

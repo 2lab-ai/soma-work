@@ -14,6 +14,7 @@ import {
 } from '@soma/slack/followup-dispatcher';
 import {
   FOLLOWUP_PENDING_DISPATCH_STATES,
+  FOLLOWUP_QUEUE_DEFAULT_CAPACITY,
   FOLLOWUP_REDELIVER_AFTER_RESTART_REASON,
   type FollowupContext,
   type FollowupItem,
@@ -22,6 +23,7 @@ import {
   type FollowupQueueSnapshot,
   FREEZE_PARKED_STATES,
   isFollowupDelivered,
+  storableFiles,
 } from '@soma/slack/followup-queue';
 import { FOLLOWUP_RESTART_FREEZE_REASON, type FollowupQueueView } from '@soma/slack/followup-queue-blocks';
 import { FollowupQueueStore } from '@soma/slack/followup-queue-store';
@@ -31,6 +33,7 @@ import { phaseOf, slotGoalInFlight, slotHoldOf } from '@soma/slack/goal/read';
 import { displayLaneOf, OrderedSlackApi, threadLane } from '@soma/slack/ordered-slack-api';
 import { OutputFlag } from '@soma/slack/output-flags';
 import { isLocalSlashCommand, shouldForwardAsLocalSlashCommand } from '@soma/slack/pipeline/local-slash-command';
+import type { UndeliveredRequest } from '@soma/slack/pipeline/types';
 import { isAdmittedReplay } from '@soma/slack/replay-admission';
 import { buildSafeguardRefusalBlocks, decideSafeguardGate, safeguardRefusalNotice } from '@soma/slack/safeguard';
 import { markPersonStop, type ShutdownStamping } from '@soma/slack/session-manager';
@@ -441,6 +444,30 @@ function ownerOriginatedTurn(event: MessageEvent): boolean {
   if ((event as { synthetic?: boolean }).synthetic !== true || !route) return false;
   if (route.hostTurn === true || route.actorUnknown === true) return false;
   return route.cronFire === true || route.goalContinuation === true || route.autoResume === true;
+}
+
+/**
+ * What the error auto-retry of a failed turn has to bring: `lost` is the text of which nothing reached the CLI. A retry's
+ * own turn that did not get there either brings again what it carried (never its own words around it); a resume that
+ * carried nothing has nothing of its own to bring.
+ */
+function undeliveredRequestOf(
+  event: MessageEvent,
+  lost: { readonly text: string; readonly firstTurn: boolean } | undefined,
+): UndeliveredRequest | undefined {
+  if (!lost) return undefined;
+  const route = event.routeContext;
+  if (lost.firstTurn && route?.autoResume === true) return route.undelivered;
+  // As the turn's options take it (`actorUnknownOf`): a person's own message, or the host's turn with its user's powers.
+  const known =
+    ownerOriginatedTurn(event) ||
+    (lost.firstTurn && event.synthetic !== true && route?.hostTurn !== true && route?.actorUnknown !== true);
+  return {
+    text: lost.text,
+    user: event.user,
+    ...(lost.firstTurn && event.files?.length ? { files: storableFiles(event.files) } : {}),
+    ...(known ? {} : { actorUnknown: true as const }),
+  };
 }
 
 /**
@@ -4028,12 +4055,29 @@ export class SlackHandler {
         // keep their own budget and are the only ones that set
         // lastErrorContext). Persisted with the marker below (#351).
         if (currentSession) {
+          // Requests an armed retry still has to bring stay with it: this turn's error takes the retry over, not them.
+          const waiting =
+            currentSession.pendingRetryAt !== undefined ? (currentSession.pendingRetryDetail?.undelivered ?? []) : [];
+          const request = undeliveredRequestOf(event, agentSession.getUndelivered());
+          const undelivered = !request
+            ? waiting
+            : request === event.routeContext?.undelivered
+              ? [request, ...waiting]
+              : [...waiting, request];
+          // As many as the follow-up queue keeps for a thread; the newest goes.
+          if (undelivered.splice(FOLLOWUP_QUEUE_DEFAULT_CAPACITY).length > 0) {
+            this.logger.error('A request that never reached the CLI is dropped — too many wait for the retry', {
+              channelId: activeChannel,
+              threadTs: activeThreadTs,
+            });
+          }
           currentSession.pendingRetryDetail = {
             attempt: currentSession.lastErrorContext
               ? currentSession.fileAccessRetryCount
               : currentSession.errorRetryCount,
             maxAttempts: StreamExecutor.MAX_ERROR_RETRIES,
             reason: retryReasonLine(error),
+            ...(undelivered.length > 0 ? { undelivered } : {}),
           };
         }
         // Schedule retry after delay using autoResumeSession pattern; the due
@@ -10168,6 +10212,10 @@ export class SlackHandler {
     }
   })();
 
+  /** What stands before a request the error auto-retry brings because nothing of it reached the CLI. */
+  private static readonly UNDELIVERED_PROMPT =
+    'The connection to this task’s node was lost before the instruction below was sent. Nothing of it has run. Carry it out now, whole:';
+
   /** Delay between processing crash-recovered sessions (ms) */
   private static readonly CRASH_RECOVERY_DELAY_MS = 2000;
 
@@ -10437,7 +10485,7 @@ export class SlackHandler {
         // auto-retry, so drop its marker before resumePendingErrorRetries
         // can re-arm it as a second turn.
         const liveForResume = this.claudeHandler.getSessionByKey?.(session.sessionKey);
-        if (liveForResume?.pendingRetryAt !== undefined) {
+        if (liveForResume?.pendingRetryAt !== undefined && !liveForResume.pendingRetryDetail?.undelivered) {
           this.clearPendingErrorRetry(liveForResume);
           retriesSuperseded++;
         }
@@ -10707,7 +10755,8 @@ export class SlackHandler {
       if (liveTurn) {
         // Not the replacement of a cut turn, so a cut one still got its continuation back above. It supersedes a
         // pending error auto-retry, as a restart resume does: re-armed, that retry would run a second turn after it.
-        if (session.pendingRetryAt !== undefined) {
+        // One with requests of its own to bring stays: it waits for the free slot.
+        if (session.pendingRetryAt !== undefined && !session.pendingRetryDetail?.undelivered) {
           this.clearPendingErrorRetry(session);
           retriesClaimed++;
         }
@@ -10823,7 +10872,7 @@ export class SlackHandler {
         ? 'session is halted by a safeguards flag'
         : session.state === 'SLEEPING'
           ? 'session is asleep'
-          : session.sessionId !== session.pendingRetrySessionId
+          : session.sessionId !== session.pendingRetrySessionId && !session.pendingRetryDetail?.undelivered
             ? 'retry belongs to a previous run'
             : undefined;
       if (dropReason) {
@@ -10921,6 +10970,11 @@ export class SlackHandler {
    * refused turn would end the card's work on an error nobody retries. `waited`:
    * what it waited for at its last look. A person's stop drops it
    * (`noteSessionStop`).
+   *
+   * A retry with requests that never reached the CLI (`pendingRetryDetail.undelivered`)
+   * brings them, one turn each, as the one who said it. They belong to the card, not
+   * to one run of it (a reset clears the marker), and are not dropped on a busy slot:
+   * the retry looks again.
    */
   private scheduleErrorRetry(
     target: { channelId: string; threadTs?: string; ownerId: string },
@@ -10936,7 +10990,8 @@ export class SlackHandler {
     const timer = setTimeout(() => {
       // Verify session hasn't been reset since retry was scheduled (Issue #215)
       const freshSession = this.claudeHandler.getSession(channelId, threadTs);
-      if (!freshSession || freshSession.sessionId !== sessionIdAtSchedule) {
+      const undelivered = freshSession?.pendingRetryDetail?.undelivered?.[0];
+      if (!freshSession || (freshSession.sessionId !== sessionIdAtSchedule && !undelivered)) {
         this.logger.info('Skipping stale auto-retry — session was reset', { channelId, threadTs });
         // The run was replaced without a registry reset (e.g. an ingress
         // hand-over clearing sessionId): drop the marker this retry still owns,
@@ -10955,11 +11010,15 @@ export class SlackHandler {
         return;
       }
       const wait = freshSession.nodePlacement && this.nodeRetryWait(freshSession, target, waited);
-      if (wait) {
-        this.logger.info('Error auto-retry waits for the card’s node', { channelId, threadTs, on: wait.on });
-        const next = SlackHandler.NODE_WAIT_CHECK_MS;
-        this.scheduleErrorRetry(target, Date.now() + next, next, errorContext, wait);
+      const next = SlackHandler.NODE_WAIT_CHECK_MS;
+      if (wait || (undelivered && !this.isHostTurnFree(channelId, threadTs))) {
+        this.logger.info('Error auto-retry waits', { channelId, threadTs, on: wait ? wait.on : 'busy' });
+        this.scheduleErrorRetry(target, Date.now() + next, next, errorContext, wait ?? waited);
         this.claudeHandler.broadcastSessionUpdate?.(); // the card shows the new time
+        return;
+      }
+      if (undelivered) {
+        this.bringUndelivered(target, freshSession, undelivered, errorContext);
         return;
       }
       this.clearPendingErrorRetry(freshSession);
@@ -10985,6 +11044,47 @@ export class SlackHandler {
         this.claudeHandler.saveSessions();
       }
     }
+  }
+
+  /**
+   * The due retry brings `request`, the first of those that never reached the CLI. It leaves the session when its turn is
+   * taken, not when the timer fires: a restart before that finds the retry armed, one after it does not bring it twice.
+   */
+  private bringUndelivered(
+    target: { channelId: string; threadTs?: string; ownerId: string },
+    session: ConversationSession,
+    request: UndeliveredRequest,
+    errorContext: string | undefined,
+  ): void {
+    const { channelId, threadTs } = target;
+    const next = SlackHandler.NODE_WAIT_CHECK_MS;
+    const dueAt = session.pendingRetryAt;
+    const taken = () => {
+      const detail = session.pendingRetryDetail;
+      const later = detail?.undelivered?.filter((waiting) => waiting !== request) ?? [];
+      this.clearPendingErrorRetry(session);
+      if (later.length > 0) {
+        session.pendingRetryDetail = { ...detail, undelivered: later };
+        this.scheduleErrorRetry(target, Date.now() + next, next, errorContext);
+      } else this.claudeHandler.saveSessions();
+    };
+    this.autoResumeSession({ ...target, undelivered: request }, undefined, undefined, taken)
+      .catch((error) => {
+        this.logger.error('Error auto-retry failed', { channelId, threadTs, error: (error as Error).message });
+      })
+      .then(() => {
+        if (session.pendingRetryAt !== dueAt) return; // Taken, or a person stopped it.
+        // The slot went to another turn in the same moment, or the host is stopping: it stays armed.
+        if (this.followupShutdownPreparing || !this.isHostTurnFree(channelId, threadTs)) {
+          this.scheduleErrorRetry(target, Date.now() + next, next, errorContext);
+          return;
+        }
+        this.logger.warn('A request that never reached the CLI was refused as a turn — dropped', {
+          channelId,
+          threadTs,
+        });
+        taken();
+      });
   }
 
   /**
@@ -11025,9 +11125,12 @@ export class SlackHandler {
       title?: string;
       workflow?: string;
       stoppedAgents?: StoppedAgentRef[];
+      /** The request this retry brings, as the one who said it: nothing of it reached the CLI. */
+      undelivered?: UndeliveredRequest;
     },
     notificationTs?: string,
     errorContext?: string,
+    onTaken?: () => void,
   ): Promise<boolean> {
     // Use the notification message's ts so that handleMessage's reaction calls
     // (eyes emoji etc.) target a real Slack message instead of a fabricated timestamp.
@@ -11047,20 +11150,27 @@ export class SlackHandler {
       );
     }
 
-    const resumePrompt =
-      contextParts.length > 0
+    const { undelivered } = session;
+    const resumePrompt = undelivered
+      ? `${SlackHandler.UNDELIVERED_PROMPT}\n\n${undelivered.text}`
+      : contextParts.length > 0
         ? `${SlackHandler.AUTO_RESUME_PROMPT}\n\n--- 중단 시점 컨텍스트 ---\n${contextParts.join('\n')}`
         : SlackHandler.AUTO_RESUME_PROMPT;
 
     const syntheticEvent: MessageEvent = {
-      user: session.ownerId,
+      user: undelivered?.user ?? session.ownerId,
       channel: session.channelId,
       thread_ts: session.threadTs,
       ts: notificationTs || `${Date.now() / 1000}`,
       text: resumePrompt,
       synthetic: true,
       skipDispatch: true,
-      routeContext: { autoResume: true },
+      ...(undelivered?.files ? { files: undelivered.files } : {}),
+      routeContext: {
+        autoResume: true,
+        ...(undelivered ? { undelivered } : {}),
+        ...(undelivered?.actorUnknown ? { actorUnknown: true } : {}),
+      },
     };
     // #966 — resolving is not running: `handleMessage` returns without a turn when the dispatch
     // cannot open, the slot was taken in the same tick, or the fence holds it. The caller is told
@@ -11068,6 +11178,7 @@ export class SlackHandler {
     let taken = false;
     const unwatch = this.onTurnAccepted(syntheticEvent.channel, syntheticEvent.ts, () => {
       taken = true;
+      onTaken?.();
     });
 
     // Real say — posts to Slack. noopSay silently discarded all bot output.

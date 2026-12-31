@@ -742,6 +742,25 @@ describe('failed /compact does not re-arm auto-compact (compact retry loop)', ()
     expect(session.autoCompactSuppressedUntilMs).toBeGreaterThanOrEqual(Date.now() + 3600_000);
   });
 
+  it.each([
+    ['the connection to the node was lost before the CLI exited, and before the turn reached the node (unused)', true],
+    ['the connection to the node was lost before the CLI exited (and before the turn reached the node)', false],
+  ])('a turn that failed on “%s” says whether its text got there: %s', async (words, undelivered) => {
+    const deps = createDeps(
+      () =>
+        toAgentEvents(
+          (async function* () {
+            yield* [];
+            throw new Error(`Failed to spawn Claude Code process: ${words}`);
+          })(),
+        ),
+      createDispatchRecorder().fn,
+    );
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+    const result = await new StreamExecutor(deps).execute(executeParams(thresholdSession({}), say, 'hello'));
+    expect(result).toMatchObject({ success: false, retryAfterMs: 30_000, undelivered });
+  });
+
   it('recoverable thrown /compact error: no generic auto-resume on top of the replay', async () => {
     // Review (astra P1): the deferred replay already re-runs the user's
     // message; a 30s auto-resume scheduled for the failed `/compact` would

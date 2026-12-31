@@ -103,6 +103,21 @@ export interface ConversationSession {
   [key: string]: any;
 }
 
+/**
+ * What a turn was asked when nothing of it reached the CLI (a node card whose data connection never opened): the error
+ * auto-retry brings it, for the transcript does not hold it and a cron fire has no message to read it from.
+ */
+export interface UndeliveredRequest {
+  /** What the CLI was to read, whole. */
+  text: string;
+  /** Who the turn ran as: the retry runs as them, also when a restart arms it again. */
+  user: string;
+  /** What came attached. */
+  files?: MessageEvent['files'];
+  /** Nobody known said it, or the host did: the retry has no more powers than that turn had (`routeContext`). */
+  actorUnknown?: true;
+}
+
 export interface MessageEvent {
   user: string;
   channel: string;
@@ -269,6 +284,12 @@ export interface MessageEvent {
      * run takes over the follow-up the restart left `uncertain`.
      */
     autoResume?: boolean;
+    /**
+     * With `autoResume`: the request this retry brings ({@link UndeliveredRequest}). Kept beside the retry's own text, so
+     * a retry that does not reach the CLI either brings the request again, not its own words around it. Host-only
+     * (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    undelivered?: UndeliveredRequest;
     /**
      * Main parity — a cron fire (`CronScheduler`): the job owner's own stored prompt, run as that owner. With
      * `goalContinuation` and `autoResume` it is a synthetic turn that carries the owner's own authority, so a node card

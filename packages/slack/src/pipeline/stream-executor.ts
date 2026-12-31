@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { showAside } from '@soma/common/display-lane';
 import { displayLangOf, runWithDisplayLang, stripEchoedDisplayLangTag } from '@soma/common/i18n';
 import { Logger, redactErrorText } from '@soma/common/logger';
-import { isNodeConnectionLost } from '@soma/common/node-connection';
+import { isNodeConnectionLost, isNodeTurnUndelivered } from '@soma/common/node-connection';
 import {
   boundRateLimitDelayMs,
   parseRetryAfterMs,
@@ -671,6 +671,8 @@ export interface ExecuteResult {
   turnCollector?: TurnResultCollectorLike;
   /** If set, caller should auto-retry after this many ms (recoverable error). */
   retryAfterMs?: number;
+  /** With `retryAfterMs`: nothing of this turn's text reached the CLI (a node card) — the retry has to bring it. */
+  undelivered?: boolean;
   /**
    * Auto fallback compact (prompt-too-long emergency recovery): `true` when
    * handleError switched the session to the 1M compact model and expects the
@@ -3976,6 +3978,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         success: false,
         messageCount: 0,
         retryAfterMs,
+        undelivered: isNodeTurnUndelivered(String((error as Error)?.message ?? '')),
         fallbackCompact,
         handled: retryAfterMs === undefined,
       };

@@ -523,6 +523,58 @@ describe('#351 resumePendingErrorRetries: re-arm after restart', () => {
   });
 });
 
+// #1768 — a request that never reached the CLI belongs to the card, not to the run that failed: no other turn brings it.
+describe('a retry that brings a request outlives what takes a plain one over', () => {
+  beforeEach(() => vi.useFakeTimers());
+  const request = { text: 'count the open PRs', user: 'U_ADMIN' };
+  const armed = (overrides: Partial<ConversationSession> = {}) =>
+    liveSession({ ...pendingRetry(Date.now() + 1_000), pendingRetryDetail: { undelivered: [request] }, ...overrides });
+  const setUp = (session: ConversationSession) => {
+    const made = createHandler(new Map([['k1', session]]));
+    vi.spyOn(made.handler, 'isHostTurnFree').mockReturnValue(true);
+    return made;
+  };
+  const target = { channelId: 'C1', threadTs: 'T1', ownerId: 'U1' };
+  const brought = [{ ...target, undelivered: request }, undefined, undefined, expect.any(Function)];
+
+  it('crash recovery resumed the turn the restart cut', async () => {
+    const { handler, claudeHandler, autoResume } = setUp(armed());
+    claudeHandler.getCrashRecoveredSessions.mockReturnValue([
+      {
+        channelId: 'C1',
+        threadTs: 'T1',
+        ownerId: 'U1',
+        activityState: 'idle',
+        sessionKey: 'k1',
+        shouldAutoResume: true,
+      },
+    ]);
+    await handler.notifyCrashRecovery();
+    expect(autoResume).toHaveBeenCalledTimes(1);
+    expect(handler.resumePendingErrorRetries()).toBe(1);
+    vi.advanceTimersByTime(5_000);
+    expect(autoResume).toHaveBeenCalledTimes(2);
+    expect(autoResume).toHaveBeenLastCalledWith(...brought);
+  });
+
+  it('a turn is running beside an active goal', () => {
+    const { handler, autoResume } = setUp(armed({ goal: activeGoal() }));
+    vi.spyOn((handler as any).occupancy, 'driven').mockReturnValue(true);
+    handler.setGoalTurnSettledHandler(vi.fn());
+    handler.resumeActiveGoals();
+    expect(handler.resumePendingErrorRetries()).toBe(1);
+    vi.advanceTimersByTime(5_000);
+    expect(autoResume).toHaveBeenLastCalledWith(...brought);
+  });
+
+  it('another run of the card began (a reset, which clears it, did not)', () => {
+    const { handler, autoResume } = setUp(armed({ sessionId: 'sess-2' }));
+    expect(handler.resumePendingErrorRetries()).toBe(1);
+    vi.advanceTimersByTime(5_000);
+    expect(autoResume).toHaveBeenLastCalledWith(...brought);
+  });
+});
+
 describe('#351 goal sessions: the retry belongs to whoever actually claims the session', () => {
   beforeEach(() => vi.useFakeTimers());
 
@@ -703,6 +755,7 @@ describe('#351 recoverable-error path persists the retry it schedules', () => {
       startWithContinuation: vi.fn().mockRejectedValue(new Error('pool rate limited')),
       getLastTurnSucceeded: () => false,
       getRetryAfterMs: () => retryAfterMs,
+      getUndelivered: () => undefined,
     }));
     const autoResume = vi.spyOn(h, 'autoResumeSession').mockResolvedValue(undefined);
     return { handler: h, session, claudeHandler, autoResume };
