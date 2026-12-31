@@ -18,8 +18,8 @@
  * - The sweep (at startup, at stop, and later for records kept) takes a `preparing` record as a turn whose CLI never
  *   ran, and judges a `spawned` one exactly as the executor judges a turn's end — the one judgment in
  *   `@soma/remote-node/turn-end`: the CLI's session members, every same-user process holding the turn marker
- *   wherever it went (a child that called setsid included), and the descendants the executor had noted, which it hands
- *   over (`noted`) when it could not confirm the end itself; SIGTERM, the grace, SIGKILL to the set read again, and a
+ *   wherever it went (a child that called setsid included), and the descendants the executor had noted (`noted`: the
+ *   agent has them of its own turns, and writes them into a record that outlives its turn); SIGTERM, the grace, SIGKILL to the set read again, and a
  *   confirmation that reads the whole set again. A recorded pid now held by another process means the CLI's session is
  *   gone (a pid is not reused while it names a session): the session is not read, the marker still is. A lookup that
  *   fails keeps the record for next time.
@@ -67,7 +67,7 @@ export interface CliProcessRecord {
   /** When the turn's CLI was started (ms since the epoch): a process older than that is not the turn's. */
   readonly turnStartedAt: number;
   /**
-   * Written once the turn ended unconfirmed: the CLI's descendants its executor had noted (pid, start time). A helper
+   * Written once the record outlives its turn: the CLI's descendants its executor had noted (pid, start time). A helper
    * with a session of its own and without the marker is found by these alone.
    */
   readonly noted?: ReadonlyArray<readonly [pid: number, started: string]>;
@@ -291,6 +291,8 @@ export async function sweepCliSession(
     /** The longest ending the turn's processes may take (ms) — default `turn-end`'s DEFAULT_CLEANUP_DEADLINE_MS. */
     readonly cleanupDeadlineMs?: number;
     readonly hooks?: ProcessHooks;
+    /** What a run's executor has noted, as far as this process knows: looked for besides what the record names. */
+    readonly noted?: (runId: string) => ReadonlyMap<number, string> | undefined;
     readonly onError?: (message: string) => void;
   },
 ): Promise<SessionSweep> {
@@ -315,7 +317,7 @@ export async function sweepCliSession(
       sid: sessionIsOurs ? record.pid : undefined,
       marker: record.marker,
       since: record.turnStartedAt,
-      noted: new Map(record.noted),
+      noted: new Map([...(record.noted ?? []), ...(options.noted?.(record.runId) ?? [])]),
     };
     const lookups: TurnLookups = {
       listSession: hooks.listSession ?? ((sid: number) => sessionMembers(sid)),
@@ -376,6 +378,7 @@ export async function sweepOrphanClis(
     readonly cleanupDeadlineMs?: number;
     readonly exclude?: ReadonlySet<string>;
     readonly hooks?: ProcessHooks;
+    readonly noted?: (runId: string) => ReadonlyMap<number, string> | undefined;
     /** Why a turn could not be confirmed gone (a process list that failed, a process still there at the deadline). */
     readonly onError?: (message: string) => void;
     /**
@@ -421,12 +424,13 @@ export async function sweepOrphanClis(
     if (outcome === 'ended') result.ended.push(runId);
     try {
       options.onCleared?.(record);
+      fs.rmSync(full, { force: true });
     } catch (error) {
+      // This one stays for the next try; the others go on.
       options.onError?.((error as Error).message);
       result.kept.push(runId);
       continue;
     }
-    fs.rmSync(full, { force: true });
     result.cleared.push(record);
   }
   return result;

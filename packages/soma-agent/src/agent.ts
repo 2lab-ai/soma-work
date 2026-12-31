@@ -594,6 +594,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       cleanupDeadlineMs: timing.cleanupDeadlineMs,
       exclude: running,
       hooks: sweepHooks,
+      noted: (runId) => cliRuns.get(runId)?.noted,
       onError: (message) => log(`${why}: ${message}`),
       // Kept on disk before the record goes: a result is never only in memory.
       onCleared: (record) => {
@@ -606,7 +607,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
       },
     });
     if (result.ended.length > 0) log(`${why}: ended ${result.ended.length} CLI session(s) left running`);
+    for (const record of result.cleared) cliRuns.delete(record.runId);
     if (result.kept.length > 0) {
+      result.kept.forEach(keepNoted);
       log(`${why}: ${result.kept.length} CLI session(s) not confirmed gone; kept for the next try`);
       if (why === 'startup') {
         // A previous agent's turn, over but not confirmed: the main side hears it once (cleared:true follows later).
@@ -693,10 +696,27 @@ export function startAgent(options: AgentOptions): RunningAgent {
     log(`${unreadable} cannot be read (${reason}): no turn starts on this node ${what}`);
   };
 
+  /** The CLI runs of this agent whose record is there: the record, and what the executor has seen the CLI start (live). */
+  const cliRuns = new Map<
+    string,
+    { readonly record: Parameters<typeof ledger.record>[0]; readonly noted: ReadonlyMap<number, string> }
+  >();
+  /** The record outlives its turn: a later agent knows only what stands there. */
+  const keepNoted = (runId: string) => {
+    const run = cliRuns.get(runId);
+    if (!run || run.noted.size === 0) return;
+    try {
+      ledger.record({ ...run.record, noted: [...run.noted] });
+    } catch (error) {
+      log(`turn ${run.record.turnId}: cannot add what its CLI had started to its record: ${(error as Error).message}`);
+    }
+  };
+
   /** Remove a turn's record (a failure leaves it to a later sweep). */
   const forget = (turn: TurnState) => {
     try {
       ledger.remove(turn.runId);
+      cliRuns.delete(turn.runId);
     } catch (error) {
       log(`turn ${turn.ref.turnId}: cannot remove its record: ${(error as Error).message}`);
       scheduleRetrySweep();
@@ -933,6 +953,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
           if (cleared && kept) forget(turn);
           else {
             log(`channel ${frame.channelId}: CLI pid ${turn.pid}'s turn is not confirmed ended; its record is kept`);
+            keepNoted(runId);
             scheduleRetrySweep();
           }
         }
@@ -978,8 +999,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
       return;
     }
 
-    /** The CLI's record as it was written. */
-    let recorded: Parameters<typeof ledger.record>[0] | undefined;
     const onExecutorEvent = (event: NodeExecutorEvent) => {
       switch (event.type) {
         case 'spawned': {
@@ -1001,7 +1020,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
               turnStartedAt: event.since,
             };
             ledger.record(record);
-            recorded = record;
+            cliRuns.set(runId, { record, noted: event.noted });
           } catch (error) {
             const reason = (error as Error).message;
             log(`channel ${frame.channelId}: could not record CLI pid ${event.pid} (${reason}); not starting it`);
@@ -1025,16 +1044,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
           log(
             `channel ${frame.channelId}: cleanup-blind — could not confirm CLI pid ${event.pid}'s session: ${event.reason}`,
           );
-          return;
-        case 'unconfirmed':
-          // Its record is kept for the sweeps, which know of the turn only what stands there.
-          try {
-            if (recorded) ledger.record({ ...recorded, noted: event.noted });
-          } catch (error) {
-            log(
-              `channel ${frame.channelId}: could not add what CLI pid ${event.pid} had started to its record: ${(error as Error).message}`,
-            );
-          }
           return;
         case 'cleanup-starting':
           // RN-6 — the CLI exited and the executor is about to end what it left: what a person paused in the turn runs

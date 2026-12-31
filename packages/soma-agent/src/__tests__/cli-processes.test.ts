@@ -550,6 +550,42 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     expect(await swept([])).toMatchObject({ result: { ended: [] }, alive: true });
   });
 
+  it('… also when only this process knows of it, and one record that cannot be removed does not stop the sweep', async () => {
+    const dir = runDir();
+    const ledger = createCliProcessLedger(dir);
+    const helper = spawn('/bin/sleep', ['75'], { detached: true, stdio: 'ignore', env: {} });
+    children.push(helper);
+    const pid = helper.pid as number;
+    for (const n of [4270, 4271]) {
+      ledger.record({
+        runId: run(n),
+        pid: 2 ** 22 + n,
+        startedAt: 'T0',
+        sessionKey: `s-${n}`,
+        turnId: 't',
+        channelId: 'c',
+        marker: `m-${n}`,
+        turnStartedAt: T0_MS,
+      });
+    }
+    const errors: string[] = [];
+    const result = await sweepOrphanClis(dir, {
+      graceMs: 2_000,
+      hooks: { findMarked: noMarked },
+      noted: (runId) => (runId === run(4271) ? new Map([[pid, processStartTime(pid) as string]]) : undefined),
+      onError: (message) => errors.push(message),
+      onCleared: ({ runId }) => {
+        if (runId !== run(4270)) return;
+        const file = path.join(dir, `turn-${runId}.json`);
+        fs.rmSync(file);
+        fs.mkdirSync(file); // what stands there now is not removed as a file
+      },
+    });
+    expect(result).toMatchObject({ kept: [run(4270)], ended: [run(4271)] });
+    expect(errors).toEqual([expect.stringContaining('turn-')]);
+    expect(isProcessAlive(pid)).toBe(false);
+  });
+
   it('leaves out the records it is told to (the turns still running)', async () => {
     const dir = runDir();
     createCliProcessLedger(dir).record({

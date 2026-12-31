@@ -235,6 +235,30 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(createCliProcessLedger(h.paths.run).list()).toEqual([{ ...before, noted: [[child, started]] }]);
   });
 
+  it('revoked: a helper only the executor had seen is ended with the CLI, before the agent leaves', async () => {
+    const agent = h.start({ timing: { ...FAST, killGraceMs: 20_000 } });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-helper', turnId: 'helper-2' });
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'helper'),
+      args: ['helper', 'stubborn'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
+    const { pid, child } = JSON.parse(turn.stdout()) as { pid: number; child: number };
+    strays.push(child);
+    // The CLI goes, its helper stays and does not hear SIGTERM: the executor waits out its grace.
+    channel.send({ type: 'kill', signal: 'SIGTERM' });
+    await waitFor(() => !isProcessAlive(pid), 15_000, 'the CLI to end');
+    expect(isProcessAlive(child)).toBe(true);
+    h.main.revoke(h.credentials.nodeId);
+    expect(await agent.done).toBe(EXIT_REVOKED);
+    expect(isProcessAlive(child)).toBe(false);
+  });
+
   it('went blind during the turn: one answer — the exit the main side reads, the record and turn-ended all say not cleared', async () => {
     // The session listing fails once (while a kill is under way) and works after: the executor's final check came
     // out clear, but part of the cleanup was not seen. The node decides `cleared` once, and every report carries it.

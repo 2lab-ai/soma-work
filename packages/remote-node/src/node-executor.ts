@@ -176,6 +176,11 @@ export type NodeExecutorEvent =
       readonly cwd: string;
       readonly marker: string;
       readonly since: number;
+      /**
+       * The CLI's descendants seen so far (pid → start time), kept up to date while it runs. One that leads a session of
+       * its own and does not hold the marker is found by nothing else (`turn-end.ts` {@link TurnIdentity}).
+       */
+      readonly noted: ReadonlyMap<number, string>;
     }
   | { readonly type: 'refused'; readonly turnId?: string; readonly reason: string }
   /**
@@ -187,17 +192,7 @@ export type NodeExecutorEvent =
   | { readonly type: 'exited'; readonly pid: number; readonly code: number | null; readonly signal: string | null }
   | { readonly type: 'channel-lost'; readonly pid: number; readonly reason: string }
   /** `ps` failed while cleaning up: escaped descendants may survive (the CLI and its group were still signalled). */
-  | { readonly type: 'cleanup-blind'; readonly pid: number; readonly reason: string }
-  /**
-   * The turn's end could not be confirmed. `noted`: the CLI's descendants seen while it ran (pid, start time). One that
-   * leads a session of its own and does not hold the turn marker is found by nothing else, so whoever ends the turn
-   * later needs them (`turn-end.ts` {@link TurnIdentity}). Before the `exit` frame.
-   */
-  | {
-      readonly type: 'unconfirmed';
-      readonly pid: number;
-      readonly noted: ReadonlyArray<readonly [pid: number, started: string]>;
-    };
+  | { readonly type: 'cleanup-blind'; readonly pid: number; readonly reason: string };
 
 function onPath(program: string): boolean {
   for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
@@ -832,7 +827,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       }
     });
     if (pid === undefined) return;
-    emit({ type: 'spawned', pid, turnId: frame.turnId, cwd: frame.cwd, marker, since: cliStartedAt });
+    emit({ type: 'spawned', pid, turnId: frame.turnId, cwd: frame.cwd, marker, since: cliStartedAt, noted });
 
     // A CLI that broke its own stdin while still running would leave every later control answer undelivered: unless it
     // exits right away (EPIPE on the way out is ordinary), the channel fails and the CLI tree is ended.
@@ -927,7 +922,6 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
         // Nothing of the turn is left: a lost channel's pending SIGKILL would only find the old session id, which
         // the OS may have given to another program by then.
         if (confirmed) clearTimeout(lostChannelKill);
-        else if (pid !== undefined && noted.size > 0) emit({ type: 'unconfirmed', pid, noted: [...noted] });
         sendExit(exitStatus.code, exitStatus.signal, confirmed);
       });
     });
