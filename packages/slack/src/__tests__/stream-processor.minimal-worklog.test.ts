@@ -514,21 +514,29 @@ describe('work-log raw — the full tool input and result behind each one-line e
     expect(tool?.text.startsWith('Bash {"command":"xxx')).toBe(true);
   });
 
-  it('a project’s memory is its owner’s alone: the call is named with its operation, without words or answer', async () => {
+  it.each([
+    ['a project’s memory is its owner’s alone', 'PROJECT_MEMORY add', { op: 'add', title: 'the owner only' }],
+    ['what is kept of a person is theirs', 'SAVE_MEMORY add', { action: 'add', op: 'get', content: 'the owner only' }],
+    ['what is read back of it too', 'GET_MEMORY', { action: 'remove', note: 'the owner only' }],
+    ['a call that is not written right', 'MEMORY', { content: 'the owner only' }, 'save_memory'],
+    ['and their pages', 'MEMORY page_get', { op: 'page_get', id: 'the owner only' }],
+  ])('%s: the call is named with its operation, without words or answer', async (_why, named, params, commandId = named.split(
+    ' ',
+  )[0]) => {
     const h = harness(LOG_MINIMAL);
     const call = (id: string, commandId: string, params: object): AgentStreamEvent[] => [
       { type: 'tool_call', toolCallId: id, name: 'mcp__model-command__run', input: { commandId, params } },
       { type: 'tool_result', toolCallId: id, content: [{ type: 'text', text: 'the owner only' }] },
     ];
     await run(h, [
-      ...call('tu_1', 'PROJECT_MEMORY', { op: 'add', title: 'the owner only' }),
+      ...call('tu_1', commandId, params),
       ...call('tu_2', 'GET_SESSION', { op: 'get' }),
       { type: 'result', stopReason: 'end_turn' },
     ]);
     const logged = h.log.filter((e) => e.kind === 'tool' || e.kind === 'tool_result');
     expect(logged).toHaveLength(4);
     const [memory, answered, other, otherAnswered] = logged;
-    expect(memory).toMatchObject({ kind: 'tool', text: 'mcp__model-command__run PROJECT_MEMORY add' });
+    expect(memory).toMatchObject({ kind: 'tool', text: `mcp__model-command__run ${named}` });
     expect(answered).toMatchObject({ kind: 'tool_result' });
     expect(JSON.stringify([memory, answered])).not.toContain('the owner only');
     expect(memory).not.toHaveProperty('raw');
@@ -553,6 +561,18 @@ describe('work-log raw — the full tool input and result behind each one-line e
     const answered = h.log.find((e) => e.kind === 'tool_result');
     expect(answered).toMatchObject({ ok, text: `mcp__model-command__run ${ok ? 'ok' : 'error'}` });
     expect(answered).not.toHaveProperty('raw');
+  });
+
+  it.each([true, false])('a write to personal memory is logged as the memory answered it (%s)', async (ok) => {
+    const h = harness(LOG_MINIMAL);
+    const input = { commandId: 'SAVE_MEMORY', params: { action: 'replace', old_text: 'a', content: 'b' } };
+    const text = JSON.stringify({ type: 'model_command_result', ok: true, payload: { ok, message: 'x' } });
+    await run(h, [
+      { type: 'tool_call', toolCallId: 'tu_1', name: 'mcp__model-command__run', input },
+      { type: 'tool_result', toolCallId: 'tu_1', content: [{ type: 'text', text }] },
+      { type: 'result', stopReason: 'end_turn' },
+    ]);
+    expect(h.log.find((e) => e.kind === 'tool_result')).toMatchObject({ ok });
   });
 
   it('nor is what a task read there, also when its answer comes twice', async () => {

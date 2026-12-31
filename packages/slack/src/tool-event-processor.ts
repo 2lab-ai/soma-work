@@ -17,7 +17,15 @@ import {
 } from './pipeline/background-task-tracker';
 import type { ReactionManager } from './reaction-manager';
 import { extractTaskIdFromResult } from './stream-processor';
-import { isProjectSave, projectSaveLine, projectSaveOutcome, ToolFormatter, type ToolResult } from './tool-formatter';
+import {
+  isMemoryAnswer,
+  isRefusedByMemory,
+  memoryCallOf,
+  saveOutcomeOf,
+  ToolFormatter,
+  type ToolResult,
+  withoutMemoryWords,
+} from './tool-formatter';
 import type { ToolTracker } from './tool-tracker';
 
 export interface McpCallStats {
@@ -241,6 +249,8 @@ export interface ToolResultEvent {
   toolName?: string;
   result: any;
   isError?: boolean;
+  /** The call was a memory's, as the stream knows it. */
+  ofMemory?: true;
 }
 
 /**
@@ -259,10 +269,13 @@ export class ToolEventProcessor {
   private mcpHealthMonitor: McpHealthMonitor | null = null;
   private subagentCallIds: Set<string> = new Set();
   /**
-   * Calls that save to a project's memory, until they are answered (one cut off in the middle stays), with what the
-   * thread is told when the save was made.
+   * Calls of a memory, until their turn is over. One that saves has what the thread is told by its answer: once, however
+   * often it comes.
    */
-  private readonly projectSaves = new Map<string, string>();
+  private readonly memoryCalls = new Map<
+    string,
+    { name: string; outcome?: ReturnType<typeof saveOutcomeOf>; turnId?: string; told?: boolean }
+  >();
   /**
    * Issue #688 — registry of live `Bash({run_in_background:true})` calls.
    * Populated by `startBackgroundBashTracking`, drained by
@@ -340,7 +353,11 @@ export class ToolEventProcessor {
 
       // Track tool use ID to name mapping
       this.toolTracker.trackToolUse(toolUse.id, toolUse.name, context.sessionKey);
-      if (isProjectSave(toolUse.name, toolUse.input)) this.projectSaves.set(toolUse.id, projectSaveLine(toolUse.input));
+      const memoryCall = memoryCallOf(toolUse.name, toolUse.input);
+      if (memoryCall) {
+        const outcome = saveOutcomeOf(toolUse.name, toolUse.input);
+        this.memoryCalls.set(toolUse.id, { name: memoryCall, outcome, turnId: context.turnId });
+      }
 
       // Start MCP call tracking for MCP tools
       if (toolUse.name.startsWith('mcp__')) {
@@ -387,7 +404,7 @@ export class ToolEventProcessor {
       displayLabel: `${serverName} → ${actualToolName}`,
       initialDelay: serverName === 'codex' ? 0 : 10000,
       predictKey: { serverName, toolName: actualToolName },
-      paramsSummary: ToolFormatter.formatCompactParams(toolUse.input),
+      paramsSummary: ToolFormatter.formatCompactParams(withoutMemoryWords(toolUse.name, toolUse.input)),
     };
 
     if (shouldOutput(OutputFlag.MCP_PROGRESS, resolveVerbosityMask(context.logVerbosity))) {
@@ -553,7 +570,13 @@ export class ToolEventProcessor {
 
       // Issue #816 — propagate isError so the tracker entry flips to
       // `failed` instead of `completed` when the SDK reports a failure.
-      const duration = this.endMcpTracking(toolResult.toolUseId, context.sessionKey, toolResult.isError === true);
+      // A memory answers a refusal without an error.
+      const ofMemory = isMemoryAnswer({
+        ...toolResult,
+        ofMemory: toolResult.ofMemory || this.memoryCalls.has(toolResult.toolUseId),
+      });
+      const failed = toolResult.isError === true || (ofMemory && isRefusedByMemory(toolResult));
+      const duration = this.endMcpTracking(toolResult.toolUseId, context.sessionKey, failed);
 
       if (this.mcpHealthMonitor && toolResult.toolName?.startsWith('mcp__')) {
         const health = this.mcpHealthMonitor;
@@ -696,10 +719,11 @@ export class ToolEventProcessor {
     duration: number | null,
     context: ToolEventContext,
   ): Promise<void> {
-    // Every mode tells of a save to a project's memory, and only now: until it is answered nothing is saved.
-    const saveLine = this.projectSaves.get(toolResult.toolUseId);
-    this.projectSaves.delete(toolResult.toolUseId);
-    const save = saveLine === undefined ? undefined : projectSaveOutcome(saveLine, toolResult);
+    // Every mode tells of a save to a memory, and only now: until it is answered nothing is saved.
+    const call = this.memoryCalls.get(toolResult.toolUseId);
+    if (call?.told) return;
+    const save = call?.outcome?.(toolResult);
+    if (call?.outcome) call.told = true;
     // In compact mode, results are handled via in-place updates — skip separate messages
     const resultMode = getToolResultRenderMode(resolveVerbosityMask(context.logVerbosity));
     if (!save && (resultMode === 'compact' || resultMode === 'hidden')) return;
@@ -709,6 +733,8 @@ export class ToolEventProcessor {
       toolUseId: toolResult.toolUseId,
       result: toolResult.result,
       isError: toolResult.isError,
+      ...(toolResult.ofMemory || call ? { ofMemory: true as const } : {}),
+      ...(call ? { memoryCall: call.name } : {}),
     };
 
     const formatted = save ?? ToolFormatter.formatToolResult(result, duration, this.mcpCallTracker);
@@ -728,7 +754,13 @@ export class ToolEventProcessor {
       });
     }
 
-    await post();
+    try {
+      await post();
+    } catch (error) {
+      // Nobody was told: the answer may come again.
+      if (call) call.told = false;
+      throw error;
+    }
   }
 
   /**
@@ -852,6 +884,12 @@ export class ToolEventProcessor {
     this.backgroundTaskTracker.drain(sessionKey);
   }
 
+  /** A call of a memory in a turn that goes on, and whether the thread is told of its answer. Undefined for another call. */
+  memoryCall(toolUseId: string): { told: boolean } | undefined {
+    const call = this.memoryCalls.get(toolUseId);
+    return call && { told: call.told === true };
+  }
+
   /** The tracking is swept when this returns; the promise is for the last progress line. */
   async cleanup(sessionKey?: string, turnId?: string): Promise<void> {
     if (sessionKey) {
@@ -885,6 +923,8 @@ export class ToolEventProcessor {
         }
       }
     }
+
+    if (turnId) for (const [id, call] of this.memoryCalls) if (call.turnId === turnId) this.memoryCalls.delete(id);
 
     if (turnId) {
       const turnCallIds = this.callIdsByTurn.get(turnId);
