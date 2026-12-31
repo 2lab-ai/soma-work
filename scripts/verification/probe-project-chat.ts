@@ -91,7 +91,7 @@ async function oneRun(run: number): Promise<void> {
       world.did.push({ taskId, path: route, ...(body ? { body } : {}) });
       return { ok: true, body: {} };
     },
-    outside: () => world.outside,
+    outside: async () => world.outside,
     takeIn: async (_project, taskId) => {
       world.did.push({ taskId, path: 'in' });
       return { ok: true, body: {} };

@@ -13,11 +13,12 @@ import { byNumber, type ProjectTaskView, type TaskGroup, type TaskNote } from '.
 import type { Project } from '../vault';
 import { projectVault } from '../vault';
 import { isAtHome, isPrivate, seesPost, seesTask } from './access';
-import { doAct, readPart } from './act-desk';
+import { actArgsOf, doAct, planAct, readPart } from './act-desk';
 import {
   ACT_NAMES,
   type ActArgs,
   type ActName,
+  type Aim,
   actOf,
   actReads,
   actsText,
@@ -126,6 +127,9 @@ const STATES: Record<TaskNote | TaskGroup, string> = {
 const sameResult = (a: ChatResult, b: ChatResult): boolean =>
   a.taskId === b.taskId && a.url === b.url && a.artifact?.id === b.artifact?.id;
 
+const sameAct = (a: Pick<ChatAct, 'act' | 'value' | 'ref'>, b: Pick<ChatAct, 'act' | 'value' | 'ref'>): boolean =>
+  a.act === b.act && a.value === b.value && a.ref === b.ref;
+
 /** Where the words of an order come from, and on whose account it runs. */
 type Root = Pick<OrderInput, 'rootPostId' | 'words' | 'userId' | 'lang' | 'letInBy' | 'files' | 'own' | 'posts'>;
 
@@ -148,6 +152,10 @@ export class TurnTools {
   readonly results: ChatResult[] = [];
   /** What it did with tasks, and what it offers. An earlier try of the turn is in it. */
   readonly acts: ChatAct[];
+  /** What is under way now: when the turn is stopped, its post says so. */
+  underWay?: ChatAct;
+  /** The tasks outside, read once: that goes through the files of months. */
+  private outside?: ReturnType<ChatHost['outside']>;
   /** What the tasks it met wait for: whoever reads its post is told of that of the tasks it names. */
   readonly asked: ChatAsked[] = [];
   /** It ran into a limit of the host's. */
@@ -382,11 +390,16 @@ export class TurnTools {
     return read.ok ? reply({ ok: true, ...read.body }) : refuse(read.message);
   }
 
+  private outsideTasks(): ReturnType<ChatHost['outside']> {
+    this.outside ??= this.scope.host.outside(this.scope.userId);
+    return this.outside;
+  }
+
   /** The tasks of the one who speaks that are in no project. */
-  private findOutside(words: string, others: boolean): Answer {
+  private async findOutside(words: string, others: boolean): Promise<Answer> {
     const { host, project, userId } = this.scope;
     const wanted = words.toLowerCase().split(/\s+/).filter(Boolean);
-    const all = host.outside(userId).filter(({ title, request, result, links }) => {
+    const all = (await this.outsideTasks()).filter(({ title, request, result, links }) => {
       const text = [title, request, result, ...links.map(({ url }) => url)].join(' ').toLowerCase();
       return wanted.every((word) => text.includes(word));
     });
@@ -415,10 +428,15 @@ export class TurnTools {
 
   /** What was offered and is done now on their word: its yes and no go. */
   private takeUp(done: Pick<ChatAct, 'act' | 'value' | 'ref'>, taskIds: ReadonlySet<string>): void {
-    const { chat, userId } = this.scope;
+    const { chat, userId, turnId } = this.scope;
+    for (const each of this.acts.filter((known) => known.state === 'open' && sameAct(known, done))) {
+      const left = each.tasks.filter(({ taskId }) => !taskIds.has(taskId));
+      const rest = left.length ? { ...each, tasks: left } : undefined;
+      this.acts.splice(this.acts.indexOf(each), 1, ...(rest ? [rest] : []));
+      chat.noteAct(turnId, each.id, rest);
+    }
     for (const each of chat.read().posts.flatMap((post) => post.acts ?? [])) {
-      const same = each.act === done.act && each.value === done.value && each.ref === done.ref;
-      if (same && each.state === 'open' && each.tasks.every(({ taskId }) => taskIds.has(taskId))) {
+      if (sameAct(each, done) && each.state === 'open' && each.tasks.every(({ taskId }) => taskIds.has(taskId))) {
         chat.moveAct(each.id, 'open', 'done', { by: userId });
       }
     }
@@ -478,11 +496,13 @@ export class TurnTools {
     because: string;
     their_words?: string;
   }): Promise<Answer> {
-    const { host, project, userId, said, chat, turnId, desk } = this.scope;
+    const { host, project, userId, said, chat, turnId, desk, signal } = this.scope;
     const act = actOf(args.act);
     const outside =
-      args.act === 'take_in' ? new Map(host.outside(userId).map((each) => [each.taskId, each])) : undefined;
-    const found: { taskId: string; title: string; task?: ProjectTaskView }[] = [];
+      args.act === 'take_in'
+        ? new Map((await this.outsideTasks()).map((each) => [each.taskId, each] as const))
+        : undefined;
+    const found: { taskId: string; title: string; task?: ProjectTaskView; aim?: Aim }[] = [];
     for (const number of new Set(args.tasks)) {
       const other = outside?.get(number);
       const task = outside ? undefined : this.task(number);
@@ -494,29 +514,42 @@ export class TurnTools {
         found.push({ taskId: task.taskId, title: task.title || task.request, task });
       } else return refuse(outside ? NO_OUTSIDE : NO_TASK);
     }
-    const given: ActArgs = { ...(args.value ? { value: args.value } : {}), ...(args.id ? { id: args.id } : {}) };
-    // What it says is read in the task, and the turn has read what not everyone there may know.
+    const base = {
+      act: args.act,
+      ...(args.value ? { value: args.value } : {}),
+      ...(args.id ? { ref: args.id } : {}),
+      because: args.because.replace(/\s+/g, ' ').trim().slice(0, BECAUSE_MAX),
+    };
+    let own = false;
     if (act.tells && args.value) {
-      const quoted = said?.words.includes(args.value.trim()) && !saidPrivate(said.words);
+      const part = said && this.theirPart(said, { words: args.value, allOfIt: true });
+      own = !!part && 'text' in part;
+      // What it says is read in the task, and the turn has read what not everyone there may know. A title may be a few
+      // words of theirs; what the task is to do is whole sentences, as a piece of one can say the opposite.
+      const quoted = act.tells === 'name' ? said?.words.includes(args.value.trim()) && !saidPrivate(said.words) : own;
       const open = found.some(({ task }) => task && desk.readByOthers(project, this.known(), task));
       if (open && !quoted) return refuse(ONLY_QUOTED);
     }
-    const same = (each: ChatAct, taskId: string) =>
-      each.act === args.act &&
-      each.value === given.value &&
-      each.ref === given.id &&
-      each.tasks.some((task) => task.taskId === taskId);
+    const given = actArgsOf({ ...base, ...(own ? { own: true } : {}) }, host.langOf(userId));
+    const of = (each: ChatAct, taskId: string) =>
+      sameAct(each, base) && each.tasks.some((task) => task.taskId === taskId);
 
-    const left = found.filter(
-      ({ taskId }) => !this.acts.some((known) => known.state !== 'open' && same(known, taskId)),
-    );
+    const failed: { task: string; why: string }[] = [];
+    const left: typeof found = [];
+    for (const each of found) {
+      if (this.acts.some((known) => known.state !== 'open' && of(known, each.taskId))) continue;
+      const plan = each.task && (act.needsWord || !said) ? await this.plan(args.act, each.task, given) : undefined;
+      // Nobody is asked about what cannot be done.
+      if (plan && !plan.ok) failed.push({ task: each.title, why: plan.message });
+      else left.push(plan?.aim ? { ...each, aim: plan.aim } : each);
+    }
     const grounds = new Map<string, Ground>();
     if ((act.needsWord || !said) && left.length) {
       const operation = (items: typeof found): Operation => ({
-        id: JSON.stringify([args.act, given, items.map(({ taskId }) => taskId)]),
+        id: JSON.stringify([args.act, given, items.map(({ taskId, aim }) => [taskId, aim?.pin])]),
         kind: 'other',
         task: items.map(({ task, title }) => (task ? called(task) : `“${title}”`)).join(', '),
-        what: `${actReads(args.act, given)}${isListAct(args.act) ? PICKED : ''}`,
+        what: `${actReads(args.act, given, items[0].aim?.shown)}${isListAct(args.act) ? PICKED : ''}`,
       });
       // Which tasks belong to what they named is the project's to find: all of them are one thing.
       const sets = isListAct(args.act) ? [left] : left.map((each) => [each]);
@@ -527,6 +560,7 @@ export class TurnTools {
       sets.forEach((items, n) => {
         for (const { taskId } of items) grounds.set(taskId, read[n]);
       });
+      if (signal.aborted) return refuse(STOPPED_ACT);
     }
     const groups = new Map<string, { said?: ChatAct['said']; items: typeof found }>();
     const unasked: typeof found = [];
@@ -545,16 +579,15 @@ export class TurnTools {
     }
     if (unasked.length && args.their_words) return refuse(`${why} Nothing was done. ${LEAVE_OUT}`);
 
-    const base = {
-      act: args.act,
-      ...(given.value ? { value: given.value } : {}),
-      ...(given.id ? { ref: given.id } : {}),
-      because: args.because.replace(/\s+/g, ' ').trim().slice(0, BECAUSE_MAX),
-    };
-    const named = (items: typeof found) => items.map(({ taskId, title }) => ({ taskId, title }));
+    const named = (items: typeof found) =>
+      items.map(({ taskId, title, aim }) => ({
+        taskId,
+        title,
+        ...(aim?.shown ? { shown: aim.shown.replace(/\s+/g, ' ').trim().slice(0, BECAUSE_MAX) } : {}),
+        ...(aim ? { pin: aim.pin } : {}),
+      }));
     const done: string[] = [];
     const went = new Set<string>();
-    const failed: { task: string; why: string }[] = [];
     let last: Record<string, unknown> = {};
     for (const { said: ground, items } of groups.values()) {
       const note: ChatAct = {
@@ -567,9 +600,11 @@ export class TurnTools {
         at: chat.now(),
         state: 'doing',
       };
+      this.underWay = note;
       chat.noteAct(turnId, note.id, note);
       const did: typeof found = [];
       for (const item of items) {
+        if (signal.aborted) break;
         const result = await this.doOne(args.act, item, given);
         if (result.ok) {
           did.push(item);
@@ -580,11 +615,15 @@ export class TurnTools {
       }
       done.push(...did.map(({ title }) => title));
       const kept = did.length ? { ...note, tasks: named(did), state: 'done' as const } : undefined;
+      this.underWay = undefined;
       chat.noteAct(turnId, note.id, kept);
       if (kept) this.acts.push(kept);
     }
     if (went.size) this.takeUp(base, went);
-    if (unasked.length) this.offer({ ...base, tasks: named(unasked) });
+    const fresh = unasked.filter(
+      ({ taskId }) => !this.acts.some((known) => known.state === 'open' && of(known, taskId)),
+    );
+    if (fresh.length) this.offer({ ...base, ...(own ? { own: true } : {}), tasks: named(fresh) });
     return {
       ...reply({
         ok: !failed.length,
@@ -604,17 +643,32 @@ export class TurnTools {
     if (typeof taskId === 'string') this.met.add(taskId);
   }
 
-  private async doOne(act: ActName, { taskId, task }: { taskId: string; task?: ProjectTaskView }, args: ActArgs) {
+  private async plan(act: ActName, task: ProjectTaskView, args: ActArgs) {
+    const { host, project, userId } = this.scope;
+    if (isListAct(act)) return undefined;
+    try {
+      return await planAct(host, project, userId, act, task, args);
+    } catch (error) {
+      logger.warn('An act of a project’s chat could not be prepared', { projectId: project.id, act, error });
+      return { ok: false as const, message: 'It could not be looked up. Try it again.' };
+    }
+  }
+
+  private async doOne(
+    act: ActName,
+    { taskId, task, aim }: { taskId: string; task?: ProjectTaskView; aim?: Aim },
+    args: ActArgs,
+  ) {
     const { host, project, userId } = this.scope;
     try {
-      return await doAct(host, project, userId, act, task ?? { taskId }, args);
+      return await doAct(host, project, userId, act, task ?? { taskId }, args, aim?.pin);
     } catch (error) {
       logger.error('An act of a project’s chat failed', { projectId: project.id, act, taskId, error });
       return { ok: false as const, message: 'It is not known whether it worked. Say so.' };
     }
   }
 
-  private offer(act: Pick<ChatAct, 'act' | 'tasks' | 'value' | 'ref' | 'because'>): void {
+  private offer(act: Pick<ChatAct, 'act' | 'tasks' | 'value' | 'ref' | 'own' | 'because'>): void {
     const { chat, turnId } = this.scope;
     const offer: ChatAct = { ...act, id: newChatId('x'), at: chat.now(), state: 'open' };
     chat.noteAct(turnId, offer.id, offer);
@@ -1756,7 +1810,8 @@ const OFFERED =
 const NO_OUTSIDE =
   'The person who speaks has no such task outside of projects. `find_tasks_outside` names those there are.';
 const ONLY_QUOTED =
-  'You have read a private task, and others read this one: `value` may only be words the person wrote in this message.';
+  'You have read a private task, and others read this one: `value` may only be what the person wrote in this message, in whole sentences.';
+const STOPPED_ACT = 'The person has stopped this answer. Nothing more is done.';
 const OUTSIDE_LEFT_OUT =
   'Tasks in private conversations fit too and are left out. If the person asks for them or for everything, call again with `private_too`: what you write then is shown only to those who may see them.';
 const LEFT_OUT =

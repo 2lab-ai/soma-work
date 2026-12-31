@@ -24,6 +24,7 @@ export const OWN_DECISIONS_MAX = 40;
 const WHAT_MAX = 160;
 const ANSWER_MAX = 2_000;
 const BECAUSE_MAX = 300;
+/** Of a call, for the model and for whoever reads what the person meant. */
 const CALL_SHOWN = 4_000;
 /** Of what the person has said to the task, for the model to find their words in. */
 const SAID_SHOWN = 5;
@@ -126,10 +127,18 @@ export interface Answered {
 
 const LEFT = 'It stays with its person: the page shows it to them with its buttons, so you need not describe it.';
 
+/** Of a call the bot's own check advises against, for whoever reads what the person meant. */
+export const AGAINST =
+  '(The bot’s own check advises against this call. The person did not see that: only words that name this very thing tell to do it, and no general leave.)';
+
 /** What the second reading is asked: whether the person told to do this. */
-function operationOf({ wait }: Request, answer: string): Pick<Operation, 'kind' | 'what'> {
+function operationOf({ wait, call }: Request, answer: string): Pick<Operation, 'kind' | 'what'> {
   if (wait.kind === 'question') return { kind: 'answer', what: `${wait.text}\n→ ${answer}` };
-  if (answer === 'approve') return { kind: 'permission', what: wait.text };
+  if (answer === 'approve') {
+    // They wrote before they could see it: so it is read with all of what it would run.
+    const against = call?.advice === 'deny' ? `\n${AGAINST}` : '';
+    return { kind: 'permission', what: call ? `${wait.text}: ${call.input}${against}` : wait.text };
+  }
   return { kind: 'other', what: wait.card === 'plan' ? 'turn its plan down' : 'give up its goal' };
 }
 
@@ -151,6 +160,7 @@ export async function answerRequest(
   const decision = answer === 'approve' || answer === 'deny' ? answer : undefined;
   if (wait.kind === 'permission' && !decision) return no('Answer a permission with `approve` or `deny`.');
   if (!answer) return no('Say what the answer is.');
+  if (decision === 'approve' && call && call.input.length > CALL_SHOWN) return no(LEFT);
   // To say no to a call undoes nothing; a goal or a plan is given up with it.
   const free = whose === 'project' || (decision === 'deny' && !wait.card);
   const copied = given.theirWords?.trim();

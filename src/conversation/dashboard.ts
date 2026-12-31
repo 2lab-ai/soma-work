@@ -2428,6 +2428,8 @@ export interface DashboardFollowupRequest {
   text?: string;
   /** The signed-in user who pressed it (none: a viewer token) — SSOT 2026-11-02. */
   actorUserId?: string;
+  /** The new words are not theirs: the project's chat wrote them. */
+  unsigned?: true;
   /** The presser may manage the session (#716: the owner, a token, an admin in admin mode): they act as its owner. */
   manages?: boolean;
   /** Z 2026-11-27 — a signed-in admin in 관리자 모드 pressed it: an Edit's new words keep the mode (else they lose it). */
@@ -2575,6 +2577,10 @@ type GoalActionHandler = (
   opts?: { adminMode?: true },
 ) => Promise<HostGoalActionResult>;
 let _goalActionHandlerFn: GoalActionHandler | null = null;
+
+/** What the project's chat wrote itself says so (`projects/chat/acts.ts`), and is signed by nobody. */
+const unsignedOf = (body: { unsigned?: unknown } | null | undefined): { unsigned?: true } =>
+  body?.unsigned === true ? { unsigned: true } : {};
 
 export function setDashboardGoalHandler(fn: GoalActionHandler): void {
   _goalActionHandlerFn = fn;
@@ -6479,7 +6485,7 @@ export async function registerDashboardRoutes(
   // queue's own words; the item stays where it was.
   server.post<{
     Params: { key: string; itemId: string; op: string };
-    Body: { epoch?: unknown; turnEpoch?: unknown; text?: unknown };
+    Body: { epoch?: unknown; turnEpoch?: unknown; text?: unknown; unsigned?: unknown };
   }>(
     '/api/dashboard/session/:key/queue/:itemId/:op',
     { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
@@ -6531,6 +6537,7 @@ export async function registerDashboardRoutes(
           turnEpoch: body.turnEpoch,
           ...(text !== undefined ? { text } : {}),
           ...(actorUserId ? { actorUserId } : {}),
+          ...unsignedOf(body),
           manages,
           ...adminModeOpts(request),
         });
@@ -6559,6 +6566,7 @@ export async function registerDashboardRoutes(
     Body: {
       action?: unknown;
       objective?: unknown;
+      unsigned?: unknown;
       goalId?: unknown;
       expect?: unknown;
       attachments?: unknown;
@@ -6578,6 +6586,7 @@ export async function registerDashboardRoutes(
       const goalIdError = (v: unknown): string | null =>
         typeof v !== 'string' || !v || v.length > 200 ? 'goalId is required and must be a string' : null;
       let action: HostGoalAction;
+      const unsigned = unsignedOf(body);
       // Decoded only after the session gate below (a sender it refuses never gets files parsed).
       let rawAttachments: unknown;
       if (body.action === 'add') {
@@ -6591,7 +6600,7 @@ export async function registerDashboardRoutes(
           return;
         }
         rawAttachments = body.attachments;
-        action = { action: 'add', objective: body.objective as string };
+        action = { action: 'add', objective: body.objective as string, ...unsigned };
       } else if (body.action === 'move') {
         const bad = goalIdError(body.goalId);
         if (bad) {
@@ -6609,7 +6618,7 @@ export async function registerDashboardRoutes(
           reply.status(400).send({ error: bad });
           return;
         }
-        action = { action: 'edit', goalId: body.goalId as string, objective: body.objective as string };
+        action = { action: 'edit', goalId: body.goalId as string, objective: body.objective as string, ...unsigned };
       } else if (body.action === 'delete') {
         if (typeof body.goalId !== 'string' || !body.goalId || body.goalId.length > 200) {
           reply.status(400).send({ error: 'goalId is required and must be a string' });
@@ -7282,7 +7291,7 @@ export async function registerDashboardRoutes(
   );
 
   // The new task is in the same channel, so nobody reads there who could not read the old one, and in the same project.
-  server.post<{ Params: { key: string }; Body: { message?: unknown; anchor?: unknown } }>(
+  server.post<{ Params: { key: string }; Body: { message?: unknown; anchor?: unknown; unsigned?: unknown } }>(
     '/api/dashboard/session/:key/fork',
     { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
     async (request, reply) => {
@@ -7323,6 +7332,7 @@ export async function registerDashboardRoutes(
           attachments: [],
           ...(membership ? { projectId: membership.project.id } : {}),
           fork: { from, title: `${displayTitle(source).slice(0, 80)} (복제)` },
+          ...unsignedOf(request.body),
         });
         rememberDashboardLaunch(started.sessionKey);
         const taskId = liveSessionOf(started.sessionKey)?.taskId;

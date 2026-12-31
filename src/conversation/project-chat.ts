@@ -133,7 +133,11 @@ const actsSeen = (see: Seeing, { posts }: Readonly<ChatState>, acts: ChatPost['a
     id,
     act,
     ...inTheirLanguage(actWords(act)),
-    tasks: tasks.map(({ taskId, title }) => (refSeen(see, { taskId }) ? { taskId, title } : { title })),
+    tasks: tasks.map(({ taskId, title, shown }) => ({
+      title,
+      ...(shown ? { shown } : {}),
+      ...(refSeen(see, { taskId }) ? { taskId } : {}),
+    })),
     ...(value ? { value } : {}),
     because,
     ...wordsSeen(see, posts, said),

@@ -1,10 +1,10 @@
-/** What was said in a recording that somebody attached, by the same Whisper that writes dictations. */
+/** What was said in a recording that somebody attached. Not by the Whisper of the live dictations: they would wait for it. */
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Logger } from '../logger';
-import { getDictationA2tService } from './a2t-service';
+import { getA2tService } from './a2t-service';
 
 const logger = new Logger('VoiceNote');
 
@@ -14,10 +14,7 @@ const WAIT_MS = 60_000;
 /** Undefined: there is no Whisper here, or it did not come to an end in time. The recording itself goes on as it is. */
 export async function saidInVoiceNote(
   file: { name: string; data: Buffer },
-  service: Pick<
-    NonNullable<ReturnType<typeof getDictationA2tService>>,
-    'isReady' | 'transcribe'
-  > | null = getDictationA2tService(),
+  service: Pick<NonNullable<ReturnType<typeof getA2tService>>, 'isReady' | 'transcribe'> | null = getA2tService(),
 ): Promise<string | undefined> {
   if (!service?.isReady()) return undefined;
   const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'voice-note-'));

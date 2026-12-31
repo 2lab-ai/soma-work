@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const { live, archive, processes } = vi.hoisted(() => ({
   live: vi.fn(),
   archive: { rows: [] as object[] },
-  processes: { tasks: [] as object[], fails: false, there: true },
+  processes: { tasks: [] as object[], fails: false, there: true, meanwhile: () => {} },
 }));
 vi.mock('../../conversation/dashboard', () => ({ liveCardOf: live, cardGoesOn: (key: string) => key === 'goes' }));
 vi.mock('../../conversation/node-process-routes', () => ({
@@ -12,6 +12,7 @@ vi.mock('../../conversation/node-process-routes', () => ({
     processes.there
       ? {
           fresh: async () => {
+            processes.meanwhile();
             if (processes.fails) throw new Error('no sample');
             return {};
           },
@@ -21,7 +22,12 @@ vi.mock('../../conversation/node-process-routes', () => ({
 }));
 vi.mock('../../session-archive', () => ({
   getArchiveStore: () => ({
-    listRecent: () => archive.rows,
+    listRecent: () => {
+      throw new Error('reads months of files at once, and keeps them');
+    },
+    async *newestFirst() {
+      yield* archive.rows;
+    },
     latestByTaskId: (id: string) => archive.rows.find((row) => (row as { taskId: string }).taskId === id),
   }),
 }));
@@ -50,17 +56,14 @@ const session = (key: string, taskId: string, over = {}) =>
     lastActivity: new Date(5),
     ...over,
   });
-const ids = (who = ME) =>
-  tasksOutside(who)
-    .map(({ taskId }) => taskId)
-    .sort();
+const ids = async (who = ME) => (await tasksOutside(who)).map(({ taskId }) => taskId).sort();
 
 beforeEach(() => {
   test = openTestVault();
   project = test.project(ME);
   sessions = new Map();
   archive.rows = [];
-  Object.assign(processes, { tasks: [], fails: false, there: true });
+  Object.assign(processes, { tasks: [], fails: false, there: true, meanwhile: () => {} });
   live.mockReturnValue({ column: 'idle', card: {} });
   setOutsideSessions(() => sessions as never);
 });
@@ -70,7 +73,7 @@ afterEach(() => {
 });
 
 describe('which tasks are found', () => {
-  it('the person’s own that are in no project, live and closed, each once', () => {
+  it('the person’s own that are in no project, live and closed, each once', async () => {
     session('a', 'live');
     session('b', 'theirs', { ownerId: 'U0OTHER' });
     session('c', 'mine-in-project');
@@ -86,10 +89,11 @@ describe('which tasks are found', () => {
       { ...closed, taskId: 'before', sessionKey: 'a' },
       { ...closed, taskId: 'other', sessionKey: 'y', ownerId: 'U0OTHER' },
     ];
-    expect(ids()).toEqual(['closed', 'live', 'shut']);
-    expect(ids('U0OTHER')).toEqual(['other', 'theirs']);
-    expect(tasksOutside(ME).find(({ taskId }) => taskId === 'shut')?.isPrivate).toBe(true);
-    expect(tasksOutside(ME).find(({ taskId }) => taskId === 'closed')).toMatchObject({
+    expect(await ids()).toEqual(['closed', 'live', 'shut']);
+    expect(await ids('U0OTHER')).toEqual(['other', 'theirs']);
+    const mine = await tasksOutside(ME);
+    expect(mine.find(({ taskId }) => taskId === 'shut')?.isPrivate).toBe(true);
+    expect(mine.find(({ taskId }) => taskId === 'closed')).toMatchObject({
       closed: true,
       lastActivityAt: 9,
     });
@@ -113,6 +117,11 @@ describe('at rest', () => {
     processes.tasks = [{ sessionKey: 'a', processCount: 1 }];
     expect(await nothingLeftOf('a')).toBe(false);
     expect(await nothingLeftOf('b')).toBe(true);
+    // A turn starts while the processes are looked at.
+    processes.meanwhile = () => live.mockReturnValue({ column: 'working', card: { turnBusy: true } });
+    expect(await nothingLeftOf('b')).toBe(false);
+    processes.meanwhile = () => {};
+    live.mockReturnValue({ column: 'idle', card: {} });
     processes.fails = true;
     expect(await nothingLeftOf('b')).toBe(false);
     processes.there = false;
@@ -128,11 +137,11 @@ describe('in and out', () => {
     live.mockReturnValue({ column: 'idle', card: {} });
     expect(await takeIn(project.id, 't1', ME)).toEqual({ ok: true });
     expect(projectMembershipOf('t1')?.kind).toBe('project');
-    expect(ids()).toEqual([]);
+    expect(await ids()).toEqual([]);
     expect(takeOut(project.id, 't1', 'U0OTHER').ok).toBe(false);
     expect(takeOut(project.id, 't1', ME)).toMatchObject({ ok: true });
     expect(projectMembershipOf('t1')).toBeUndefined();
-    expect(ids()).toEqual(['t1']);
+    expect(await ids()).toEqual(['t1']);
   });
 
   it('a closed one goes in as it is on record; nobody takes in another’s', async () => {

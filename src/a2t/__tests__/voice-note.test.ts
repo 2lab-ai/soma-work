@@ -3,6 +3,15 @@ import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { saidInVoiceNote } from '../voice-note';
 
+const services = vi.hoisted(() => {
+  const saying = (text: string) => ({ isReady: () => true, transcribe: async () => ({ text }) });
+  return { notes: saying('from a note'), dictation: saying('from the live dictation') };
+});
+vi.mock('../a2t-service', () => ({
+  getA2tService: () => services.notes,
+  getDictationA2tService: () => services.dictation,
+}));
+
 const note = { name: 'voice.webm', data: Buffer.from('sound') };
 
 describe('saidInVoiceNote', () => {
@@ -16,6 +25,10 @@ describe('saidInVoiceNote', () => {
     expect(await saidInVoiceNote(note, { isReady: () => true, transcribe })).toBe('배포해');
     expect(path.extname(at)).toBe('.webm');
     expect(fs.existsSync(path.dirname(at))).toBe(false);
+  });
+
+  it('does not make anybody wait who dictates meanwhile: that is another Whisper', async () => {
+    expect(await saidInVoiceNote(note)).toBe('from a note');
   });
 
   it('has none when nothing can write it out, or that fails', async () => {

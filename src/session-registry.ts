@@ -3465,7 +3465,8 @@ export class SessionRegistry {
     // would leak the previous goal into the fresh conversation. Mirrors the
     // saveSessions() guard which now persists `sessionId || handoffContext
     // || goal` (#959).
-    if (!session || (!session.sessionId && !session.goal)) {
+    // Nor has a copy whose first turn never opened one: what it would be made of is taken up by every turn until then.
+    if (!session || (!session.sessionId && !session.goal && !session.forkFrom)) {
       return false;
     }
 
@@ -3481,6 +3482,7 @@ export class SessionRegistry {
     // Clear conversation-related fields — a legacy node placement is pinned first (#1535, bot review of #1571).
     pinIfRanOnNode(session);
     session.sessionId = undefined;
+    session.forkFrom = undefined;
     // The next conversation is told the display language on its first prompt (#810).
     session.displayLangTold = false;
     session.title = undefined;

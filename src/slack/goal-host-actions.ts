@@ -33,12 +33,15 @@ export interface HostGoalActionOptions {
   adminMode?: boolean;
 }
 
+/** The words are not those of whoever acts: the project's chat wrote them, and nobody signs the goal. */
+type Unsigned = { unsigned?: true };
+
 export type HostGoalAction =
   /**
    * Add a goal. `attachments` (the dashboard's goal composer: files, images, voice notes) go into the session's
    * thread first and ride the goal's opening turn — now, or when the goal leaves the queue.
    */
-  | { action: 'add'; objective: string; attachments?: HostGoalAttachment[] }
+  | ({ action: 'add'; objective: string; attachments?: HostGoalAttachment[] } & Unsigned)
   /**
    * Delete one goal. `expect` is where the caller SAW it: `current` (the
    * active/paused/complete goal), `queued`, or `paused` (the paused goals). A
@@ -68,7 +71,7 @@ export type HostGoalAction =
    * Replace the objective of the QUEUED goal `goalId` (validated like an add). Refused as stale when it is no longer
    * queued — a goal that started is not rewritten under its running turn.
    */
-  | { action: 'edit'; goalId: string; objective: string };
+  | ({ action: 'edit'; goalId: string; objective: string } & Unsigned);
 
 export type HostGoalActionResult =
   /** Appended behind the goal in flight. */

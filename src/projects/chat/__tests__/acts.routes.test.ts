@@ -80,6 +80,11 @@ const ROUTES: Record<Exclude<ActName, 'take_in' | 'take_out' | 'reopen'>, [ActAr
   process_pause: [{ id: '77' }, 'process', [{ sessionKey: KEY, pid: 77, startToken: 's', action: 'pause' }]],
   process_resume: [{ id: '77' }, 'process', [{ sessionKey: KEY, pid: 77, startToken: 's', action: 'resume' }]],
   start_over: [{ value: 'renew' }, 'command', [KEY, '/renew', [], OWNER, undefined, { task: 'task_1' }]],
+  link: [
+    { value: 'pr https://github.com/o/r/pull/1' },
+    'command',
+    [KEY, '/link pr https://github.com/o/r/pull/1', [], OWNER, undefined, { task: 'task_1' }],
+  ],
   command: [{ value: '/compact --yes' }, 'command', [KEY, '/compact --yes', [], OWNER, undefined, { task: 'task_1' }]],
 };
 const NAMES = Object.keys(ROUTES) as (keyof typeof ROUTES)[];

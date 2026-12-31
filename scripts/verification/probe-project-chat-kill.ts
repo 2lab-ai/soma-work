@@ -110,7 +110,7 @@ async function child(dir: string, epoch: number, messages: number): Promise<void
     answerCall: async () => ({ ok: false, message: 'no' }),
     sentFrom: () => [],
     request: async () => ({ status: 404, body: {} }),
-    outside: () => [],
+    outside: async () => [],
     takeIn: async () => ({ ok: false, message: 'no' }),
     takeOut: () => ({ ok: false, message: 'no' }),
     prompt: async () => null,

@@ -49,6 +49,19 @@ export interface TaskNow {
 export interface ActArgs {
   value?: string;
   id?: string;
+  /**
+   * What the host writes under a `value` the person did not write themselves (`tells: 'order'`): who reads it takes it for
+   * the project's then, and no word of theirs is signed with it.
+   */
+  note?: string;
+}
+
+/** The one thing of a task an act is about, as it was when somebody was asked or read. */
+export interface Aim {
+  /** Another one: it is not that any more. */
+  pin: string;
+  /** What it says, where the act's own name does not tell which of several it is. */
+  shown?: string;
 }
 
 export interface Act {
@@ -61,12 +74,14 @@ export interface Act {
   /** For the page: what was done, and the question it is offered with. */
   name: string;
   offer: string;
-  /** Its `value` is read in the task: nothing of a private one goes there. */
-  tells?: true;
+  /** Its `value` is read in the task: nothing of a private one goes there. `order`: and is done there. */
+  tells?: 'name' | 'order';
   /** The request, or why there is none. `known`: what an earlier read of the act found. */
   ask(now: TaskNow, args: ActArgs, known?: Json): Ask | string;
   /** Read first: what the request is made of. */
   first?(now: TaskNow): Ask;
+  /** Of an act that needs a word, and is about one thing among others or one that changes. */
+  aim?(now: TaskNow, args: ActArgs, known?: Json): Aim | undefined;
 }
 
 const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
@@ -74,16 +89,32 @@ const post = (path: string, body: object = {}): Ask => ({ method: 'POST', path, 
 const NO_ID = 'Say in `id` which one: `read_task` with `part` names them.';
 const NO_VALUE = 'Say it in `value`.';
 
+/** The value as it goes into the task. */
+const written = ({ value = '', note }: ActArgs): { text: string; unsigned?: true } => ({
+  text: note ? `${value.trim()}\n\n${note}` : value.trim(),
+  ...(note ? { unsigned: true as const } : {}),
+});
+
 const goalOf = (now: TaskNow, id: string | undefined, state?: string) =>
   now.goals.find((goal) => (id ? goal.id === id : goal.state === (state ?? 'active')));
+const aimAt = (item: { id: string } | undefined, shown: string | undefined, version = ''): Aim | undefined =>
+  item && { pin: `${item.id} ${version} ${shown ?? ''}`, ...(shown ? { shown } : {}) };
+const goalAim =
+  (state?: string) =>
+  (now: TaskNow, { id }: ActArgs): Aim | undefined => {
+    const goal = goalOf(now, id, state);
+    return aimAt(goal, goal?.objective);
+  };
+const itemOf = ({ queue }: TaskNow, id: string | undefined) =>
+  queue.find((each) => each.id === id) ?? (id ? undefined : queue[0]);
 const queueAct =
   (op: string) =>
-  (now: TaskNow, { id, value }: ActArgs): Ask | string => {
-    const item = now.queue.find((each) => each.id === id) ?? (id ? undefined : now.queue[0]);
+  (now: TaskNow, args: ActArgs): Ask | string => {
+    const item = itemOf(now, args.id);
     if (!item) return now.queue.length ? NO_ID : 'Nothing waits in it.';
-    if (op === 'edit' && !value?.trim()) return NO_VALUE;
+    if (op === 'edit' && !args.value?.trim()) return NO_VALUE;
     const at = { epoch: item.epoch, turnEpoch: now.turnEpoch };
-    return post(`/queue/${encodeURIComponent(item.id)}/${op}`, op === 'edit' ? { ...at, text: value } : at);
+    return post(`/queue/${encodeURIComponent(item.id)}/${op}`, op === 'edit' ? { ...at, ...written(args) } : at);
   };
 const goalAct =
   (action: 'pause' | 'resume', from: string) =>
@@ -97,29 +128,46 @@ const decide =
     goalDecision
       ? post('/goal-decision', { goalId: goalDecision.goalId, decisionId: goalDecision.decisionId, decision })
       : 'It does not ask whether its goal goes on.';
+const decisionAim = ({ goalDecision }: TaskNow): Aim | undefined =>
+  goalDecision && aimAt({ id: goalDecision.decisionId }, goalDecision.objective);
+const planAim = ({ plan }: TaskNow): Aim | undefined => plan && { pin: String(plan.revision) };
 const planAct =
   (decision: 'start' | 'cancel') =>
   ({ plan }: TaskNow): Ask | string =>
     plan?.state === 'awaiting' ? post('/plan', { decision, revision: plan.revision }) : 'No plan of it waits.';
+const oneOf = <T extends { id: string }>(all: readonly T[], id: string | undefined): T | undefined =>
+  all.find((each) => each.id === id) ?? (all.length === 1 ? all[0] : undefined);
+const byHandAim = ({ byHand: all }: TaskNow, { id }: ActArgs): Aim | undefined => {
+  const item = oneOf(all, id);
+  return aimAt(item, item?.title);
+};
 const byHand =
   (status: 'done' | 'failed') =>
   ({ byHand: all }: TaskNow, { id }: ActArgs): Ask | string => {
-    const item = all.find((each) => each.id === id) ?? (all.length === 1 ? all[0] : undefined);
+    const item = oneOf(all, id);
     return item ? post('/user-action', { id: item.id, status }) : all.length ? NO_ID : 'It asks for nothing by hand.';
   };
+const letInAim = ({ letIn: all }: TaskNow, { id }: ActArgs): Aim | undefined => {
+  const item = oneOf(all, id);
+  return aimAt(item, item && `${item.from}: ${item.text}`, String(item?.revision));
+};
 const letIn =
   (decision: 'approve' | 'deny') =>
   ({ letIn: all }: TaskNow, { id }: ActArgs): Ask | string => {
-    const item = all.find((each) => each.id === id) ?? (all.length === 1 ? all[0] : undefined);
+    const item = oneOf(all, id);
     if (!item) return all.length ? NO_ID : 'None waits.';
     const { id: requestId, revision } = item;
     return post('/instruction-approval', { requestId, decision, revision });
   };
+const processOf = (known: Json | undefined, id: string | undefined) => {
+  type One = { pid: number; startToken: string; name?: string; command?: string };
+  const { processes } = (known?.session ?? {}) as { processes?: One[] };
+  return processes?.find(({ pid }) => String(pid) === id);
+};
 const processAct =
   (op: 'pause' | 'resume') =>
-  (_now: TaskNow, { id }: ActArgs, known: Json = {}): Ask | string => {
-    const session = known.session as { processes?: { pid: number; startToken: string }[] } | undefined;
-    const found = session?.processes?.find(({ pid }) => String(pid) === id);
+  (_now: TaskNow, { id }: ActArgs, known?: Json): Ask | string => {
+    const found = processOf(known, id);
     return found ? post(`/processes/${found.pid}/${op}`, { startToken: found.startToken }) : NO_ID;
   };
 
@@ -139,9 +187,13 @@ export function pointsOf(view: Json): (Point & { source: 'input' | 'worklog'; n:
 const pointAt = (known: Json | undefined, id: string | undefined) =>
   pointsOf(known ?? {}).find((point) => String(point.n) === id || point.anchor === id);
 
-/** What a person types into a task's field that is no instruction, and changes the task's own settings. */
+/**
+ * What a person types into a task's field that is no instruction: whole, with nothing behind it that the task would read as
+ * their words. So no `%nogoal`, which is there for an instruction.
+ */
 const COMMANDS =
-  /^\/?(compact|context|autocompact|link|queue)\b|^%(verbosity|thinking|thinking_summary|nogoal|model|effort)?\b|^%$/i;
+  /^\/?(compact( --yes)?|context|queue|autocompact( [\w.-]{1,24})?)$|^%((verbosity|thinking|thinking_summary|model|effort)( [\w.[\]-]{1,60})?)?$/i;
+const LINK = /^(issue|pr|doc) https?:\/\/\S+$/i;
 
 export const ACTS = {
   model: {
@@ -158,7 +210,7 @@ export const ACTS = {
   },
   title: {
     about: 'give it another title; value: the title',
-    tells: true,
+    tells: 'name',
     name: '제목 변경',
     offer: '제목을 바꿀까요?',
     ask: (_now, { value }) => (value?.trim() ? post('/title', { title: value.trim() }) : NO_VALUE),
@@ -180,6 +232,7 @@ export const ACTS = {
     needsWord: true,
     name: '하던 일 멈춤',
     offer: '하던 일을 멈출까요?',
+    aim: ({ turn }) => ({ pin: String(turn) }),
     ask: ({ taskId, turn, goals }) => {
       const goal = goals.find(({ state }) => state === 'active');
       return post('/stop', {
@@ -214,6 +267,10 @@ export const ACTS = {
     needsWord: true,
     name: '대화 되돌리기',
     offer: '대화를 되돌릴까요?',
+    aim: (_now, { id }, known) => {
+      const point = pointAt(known, id);
+      return point && { pin: point.anchor, shown: point.label };
+    },
     first: () => ({ method: 'GET', path: '/rollback-points' }),
     ask: (_now, { id }, known) => {
       const point = pointAt(known, id);
@@ -243,36 +300,39 @@ export const ACTS = {
   fork: {
     about:
       'start another task that knows all this one knows; value: what the new one is to do; id: only up to this point (`part: rollback`)',
-    tells: true,
+    tells: 'order',
     name: '작업 복제',
     offer: '작업을 복제할까요?',
     first: () => ({ method: 'GET', path: '/rollback-points' }),
-    ask: (_now, { id, value }, known) => {
+    ask: (_now, args, known) => {
+      const { id, value } = args;
       if (!value?.trim()) return NO_VALUE;
       const point = id ? pointAt(known, id) : undefined;
       if (id && !point) return NO_ID;
-      return post('/fork', { message: value.trim(), ...(point ? { anchor: point.anchor } : {}) });
+      const { text: message, ...by } = written(args);
+      return post('/fork', { message, ...by, ...(point ? { anchor: point.anchor } : {}) });
     },
   },
   goal_add: {
     about: 'give it a goal to work towards by itself; value: the goal',
-    tells: true,
+    tells: 'order',
     name: '목표 추가',
     offer: '목표를 더할까요?',
-    ask: (_now, { value }) => (value?.trim() ? post('/goal', { action: 'add', objective: value }) : NO_VALUE),
+    ask: (_now, args) => {
+      const { text: objective, ...by } = written(args);
+      return args.value?.trim() ? post('/goal', { action: 'add', objective, ...by }) : NO_VALUE;
+    },
   },
   goal_edit: {
     about: 'change a goal that waits; id, value',
-    tells: true,
+    tells: 'order',
     name: '목표 수정',
     offer: '목표를 고칠까요?',
-    ask: (now, { id, value }) => {
-      const goal = goalOf(now, id, 'queued');
-      return !goal
-        ? 'It has no such goal.'
-        : value?.trim()
-          ? post('/goal', { action: 'edit', goalId: goal.id, objective: value })
-          : NO_VALUE;
+    ask: (now, args) => {
+      const goal = goalOf(now, args.id, 'queued');
+      if (!goal) return 'It has no such goal.';
+      const { text: objective, ...by } = written(args);
+      return args.value?.trim() ? post('/goal', { action: 'edit', goalId: goal.id, objective, ...by }) : NO_VALUE;
     },
   },
   goal_move: {
@@ -292,6 +352,7 @@ export const ACTS = {
     reads: 'pause its goal',
     name: '목표 멈춤',
     offer: '목표를 멈출까요?',
+    aim: goalAim('active'),
     ask: goalAct('pause', 'active'),
   },
   goal_resume: {
@@ -306,6 +367,7 @@ export const ACTS = {
     reads: 'drop one of its goals',
     name: '목표 삭제',
     offer: '목표를 지울까요?',
+    aim: goalAim(),
     ask: (now, { id }) => {
       const goal = goalOf(now, id);
       const expect = goal && { active: 'current', complete: 'current', queued: 'queued', paused: 'paused' }[goal.state];
@@ -318,6 +380,7 @@ export const ACTS = {
     reads: 'let its goal go on',
     name: '목표 계속',
     offer: '목표를 계속할까요?',
+    aim: decisionAim,
     ask: decide('continue'),
   },
   goal_give_up: {
@@ -326,6 +389,7 @@ export const ACTS = {
     reads: 'give up its goal',
     name: '목표 그만두기',
     offer: '목표를 그만둘까요?',
+    aim: decisionAim,
     ask: decide('cancel'),
   },
   plan_start: {
@@ -334,6 +398,7 @@ export const ACTS = {
     reads: 'let its plan start',
     name: '계획대로 시작',
     offer: '계획대로 시작할까요?',
+    aim: planAim,
     ask: planAct('start'),
   },
   plan_cancel: {
@@ -342,6 +407,7 @@ export const ACTS = {
     reads: 'turn its plan down',
     name: '계획 취소',
     offer: '계획을 취소할까요?',
+    aim: planAim,
     ask: planAct('cancel'),
   },
   by_hand_done: {
@@ -350,6 +416,7 @@ export const ACTS = {
     reads: 'tell it that the person has done what it asked them to do by hand',
     name: '직접 할 일 완료',
     offer: '직접 할 일을 마쳤나요?',
+    aim: byHandAim,
     ask: byHand('done'),
   },
   by_hand_failed: {
@@ -358,6 +425,7 @@ export const ACTS = {
     reads: 'tell it that what it asked the person to do by hand did not work',
     name: '직접 할 일 안 됨',
     offer: '직접 할 일이 안 됐나요?',
+    aim: byHandAim,
     ask: byHand('failed'),
   },
   queue_now: {
@@ -368,7 +436,7 @@ export const ACTS = {
   },
   queue_edit: {
     about: 'change a waiting message; id, value',
-    tells: true,
+    tells: 'order',
     name: '대기 중인 말 수정',
     offer: '기다리는 말을 고칠까요?',
     ask: queueAct('edit'),
@@ -379,6 +447,10 @@ export const ACTS = {
     reads: 'take out a message that waits in it',
     name: '대기 중인 말 취소',
     offer: '기다리는 말을 뺄까요?',
+    aim: (now, { id }) => {
+      const item = itemOf(now, id);
+      return aimAt(item, item?.text);
+    },
     ask: queueAct('cancel'),
   },
   line_first: {
@@ -405,6 +477,7 @@ export const ACTS = {
     reads: 'let in what somebody else told it to do',
     name: '다른 사람의 지시 허락',
     offer: '다른 사람의 지시를 허락할까요?',
+    aim: letInAim,
     ask: letIn('approve'),
   },
   turn_away: {
@@ -413,6 +486,7 @@ export const ACTS = {
     reads: 'turn down what somebody else told it to do',
     name: '다른 사람의 지시 거절',
     offer: '다른 사람의 지시를 거절할까요?',
+    aim: letInAim,
     ask: letIn('deny'),
   },
   process_pause: {
@@ -421,6 +495,12 @@ export const ACTS = {
     name: '프로세스 일시중지',
     offer: '프로세스를 멈출까요?',
     first: () => ({ method: 'GET', path: '/processes' }),
+    aim: (_now, { id }, known) => {
+      const found = processOf(known, id);
+      return (
+        found && { pin: `${found.pid} ${found.startToken}`, shown: found.command || found.name || String(found.pid) }
+      );
+    },
     ask: processAct('pause'),
   },
   process_resume: {
@@ -437,6 +517,17 @@ export const ACTS = {
     offer: '대화를 비우고 새로 시작할까요?',
     ask: ({ taskId }, { value }) =>
       value === 'renew' || value === 'new' ? post('/command', { message: `/${value}`, task: taskId }) : NO_VALUE,
+  },
+  link: {
+    about:
+      'write down an issue, a pull request or a document of it; value: `issue`, `pr` or `doc`, a space, its address',
+    tells: 'name',
+    name: '링크 추가',
+    offer: '링크를 추가할까요?',
+    ask: ({ taskId }, { value }) =>
+      LINK.test(value?.trim() ?? '')
+        ? post('/command', { message: `/link ${value?.trim()}`, task: taskId })
+        : 'Say `issue`, `pr` or `doc` and its address.',
   },
   command: {
     about:
@@ -486,9 +577,11 @@ export const actWords = (name: string): { name: string; offer?: string } => {
   const { name: done, offer } = ALL[name];
   return { name: done, offer };
 };
-/** What is done, in words that say all of it. */
-export const actReads = (name: ActName, { value }: ActArgs): string =>
-  [ALL[name].reads ?? ALL[name].about.split(/[;:]/)[0].trim(), value].filter(Boolean).join(': ');
+/** What is done, in words that say all of it. `shown`: which one of the task's it is about. */
+export const actReads = (name: ActName, { value }: ActArgs, shown?: string): string =>
+  [ALL[name].reads ?? ALL[name].about.split(/[;:]/)[0].trim(), value, shown && `“${cut(shown, 600)}”`]
+    .filter(Boolean)
+    .join(': ');
 /** Every act with what it takes, for the model. */
 export const actsText = (): string => ACT_NAMES.map((name) => `${name}: ${ALL[name].about}`).join('\n');
 

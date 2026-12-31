@@ -53,7 +53,15 @@ const described = (source: ConversationSession, key: string, closedAt?: number):
 };
 
 /** The last active first. A closed one that was opened again, or whose thread went on, is there once. */
-export function tasksOutside(userId: string): OutsideTask[] {
+export async function tasksOutside(userId: string): Promise<OutsideTask[]> {
+  // The files first, one after the other: what lives is looked at when nothing is waited for any more.
+  const closed = new Map<string, { task: OutsideTask; sessionKey: string }>();
+  for await (const archived of getArchiveStore().newestFirst(Date.now() - CLOSED_MS)) {
+    const { taskId, ownerId, sessionKey, archivedAt } = archived;
+    if (ownerId !== userId || !taskId || closed.has(taskId) || special(archived)) continue;
+    const task = described(archived as unknown as ConversationSession, sessionKey, archivedAt);
+    closed.set(taskId, { task, sessionKey });
+  }
   const found = new Map<string, OutsideTask>();
   const threads = new Set<string>();
   for (const [key, session] of sessions()) {
@@ -62,12 +70,10 @@ export function tasksOutside(userId: string): OutsideTask[] {
     if (!session.taskId || session.trashed || special(session) || projectMembershipOf(session.taskId)) continue;
     found.set(session.taskId, described(session, key));
   }
-  for (const archived of getArchiveStore().listRecent(CLOSED_MS)) {
-    const { taskId, ownerId, sessionKey } = archived;
-    if (ownerId !== userId || !taskId || threads.has(sessionKey) || special(archived)) continue;
+  for (const [taskId, { task, sessionKey }] of closed) {
     const known = found.get(taskId);
-    if ((known && known.lastActivityAt >= archived.archivedAt) || projectMembershipOf(taskId)) continue;
-    found.set(taskId, described(archived as unknown as ConversationSession, sessionKey, archived.archivedAt));
+    if (threads.has(sessionKey) || (known && known.lastActivityAt >= task.lastActivityAt)) continue;
+    if (!projectMembershipOf(taskId)) found.set(taskId, task);
   }
   return [...found.values()].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
 }
@@ -75,25 +81,26 @@ export function tasksOutside(userId: string): OutsideTask[] {
 const keyOf = (taskId: string): string | undefined =>
   [...sessions()].find(([, session]) => session.taskId === taskId && !session.terminated)?.[0];
 
+function restsNow(sessionKey: string): boolean {
+  const live = liveCardOf(sessionKey);
+  if (!live || live.column === 'working' || live.card.turnBusy || cardGoesOn(sessionKey)) return false;
+  if (live.card.followups?.items.length) return false;
+  const line = getActiveUserTaskQueue()?.queue.snapshot().entries ?? [];
+  return !line.some((entry) => entry.sessionKey === sessionKey);
+}
+
 /**
  * Whether nothing of the task runs or is on its way: no turn, nothing that starts one, no message that waits, and no
  * process that its turns left behind. Not known is no.
  */
 export async function nothingLeftOf(sessionKey: string): Promise<boolean> {
-  const live = liveCardOf(sessionKey);
-  if (!live || live.column === 'working' || live.card.turnBusy || cardGoesOn(sessionKey)) return false;
-  if (live.card.followups?.items.length) return false;
-  if (
-    getActiveUserTaskQueue()
-      ?.queue.snapshot()
-      .entries.some((entry) => entry.sessionKey === sessionKey)
-  )
-    return false;
+  if (!restsNow(sessionKey)) return false;
   const source = getNodeProcessSource();
   if (!source) return false;
   try {
     const view = source.book.view(await source.fresh());
-    return !view.tasks.some((task) => task.sessionKey === sessionKey && task.processCount > 0);
+    // The sample took a moment, and a turn may have started in it.
+    return restsNow(sessionKey) && !view.tasks.some((task) => task.sessionKey === sessionKey && task.processCount > 0);
   } catch {
     return false;
   }

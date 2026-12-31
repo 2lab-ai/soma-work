@@ -358,7 +358,7 @@ function chActTask(t) {
 }
 function chAct(a) {
   var many = a.tasks.length > 1;
-  var names = '<ul class="ch-act-tasks">' + a.tasks.map(function (t) { return '<li>' + chActTask(t) + '</li>'; }).join('') + '</ul>';
+  var names = '<ul class="ch-act-tasks">' + a.tasks.map(function (t) { return '<li>' + chActTask(t) + (t.shown ? ' <q>' + esc(t.shown) + '</q>' : '') + '</li>'; }).join('') + '</ul>';
   var ask = a.state === 'open' && a.may;
   var offer = esc(a.offer || a.name);
   var title = !ask ? esc(a.name) : !many ? offer : a.act === 'take_in' ? a.tasks.length + '개 작업을 프로젝트에 추가할까요?' : a.act === 'take_out' ? a.tasks.length + '개 작업을 프로젝트에서 뺄까요?' : a.tasks.length + '개 작업: ' + offer;

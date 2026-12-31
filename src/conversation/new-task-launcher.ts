@@ -272,7 +272,7 @@ export async function launchNewTask(
     type: 'message',
     user: userId,
     // #1584 — the signed-in person's own words; an order the project's chat wrote for them is not.
-    ...(order ? {} : { saidBy: userId }),
+    ...(order || submission.unsigned ? {} : { saidBy: userId }),
     channel,
     thread_ts: rootTs,
     ts: rootTs,

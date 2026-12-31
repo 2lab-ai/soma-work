@@ -9,6 +9,12 @@ describe('whose it is to answer', () => {
     'main에 강제로 올릴까요?',
     '환불 메일을 보낼까요?',
     'Restart production now?',
+    'Commit straight to main?',
+    '기존 사용자 데이터를 제거할까요?',
+    '이 표를 없앨까요?',
+    '큐를 비울까요?',
+    'Truncate the log table?',
+    '변경을 커밋할까요?',
   ])('“%s” is its person’s', (question) => expect(cannotBeUndone(question)).toBe(true));
 
   it.each([

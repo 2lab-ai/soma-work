@@ -94,12 +94,13 @@ export interface ChatDecision {
 export interface ChatAct {
   id: string;
   act: string;
-  tasks: { taskId: string; title: string }[];
+  /** `shown`, `pin`: which one of the task's it is about, for whoever is asked and for the host (`acts.ts` `Aim`). */
+  tasks: { taskId: string; title: string; shown?: string; pin?: string }[];
   /** What the act was given, as the tool takes it. */
   value?: string;
   ref?: string;
-  /** The same for a person, where `value` or `ref` says nothing to them. */
-  shown?: string;
+  /** `value` is what the person wrote, word for word. */
+  own?: true;
   because: string;
   /** The person's own words it was done on, when it needed any. */
   said?: { postId: string; words: string; at: number };
@@ -913,9 +914,21 @@ export class ChatStore {
 
   // ── Acts ──
 
-  /** The running turn does something: written down before, and again with what came of it. Undefined: nothing did. */
+  /**
+   * The running turn does something: written down before, and again with what came of it. Undefined: nothing did. When the
+   * turn was stopped meanwhile, its post has what was under way, and is told there.
+   */
   noteAct(turnId: string, id: string, act: ChatAct | undefined): void {
-    if (this.read().turn?.id !== turnId) return;
+    if (this.read().turn?.id !== turnId) {
+      if (this.act(id)?.act.state !== 'doing') return;
+      this.change((next) => {
+        const post = next.posts.find((each) => each.acts?.some((known) => known.id === id)) as ChatPost;
+        const acts = (post.acts ?? []).flatMap((each) => (each.id === id ? (act ?? []) : each));
+        if (acts.length) post.acts = acts;
+        else delete post.acts;
+      });
+      return;
+    }
     this.change((next) => {
       const turn = next.turn as ChatTurn;
       const others = (turn.acts ?? []).filter((each) => each.id !== id);

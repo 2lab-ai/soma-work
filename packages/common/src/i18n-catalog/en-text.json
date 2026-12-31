@@ -3108,5 +3108,8 @@
   "기록을 읽을 수 없는 작업은 뺄 수 없습니다": "A task whose record cannot be read cannot be removed",
   "아직 복제할 대화가 없는 작업입니다": "This task has no conversation to fork yet",
   "원격 노드나 장애 대응의 작업은 복제할 수 없습니다": "Tasks of a remote node or an incident cannot be forked",
-  "그 뒤로 대화가 압축되었거나 새로 시작되어 이 시점에서 복제할 수 없습니다": "The conversation was compacted or started over since, so it cannot be forked from here"
+  "그 뒤로 대화가 압축되었거나 새로 시작되어 이 시점에서 복제할 수 없습니다": "The conversation was compacted or started over since, so it cannot be forked from here",
+  "링크 추가": "Link added",
+  "링크를 추가할까요?": "Add the link?",
+  "그사이 달라져서 하지 않았습니다. 지금 것을 보고 다시 정해 주세요": "It has changed since, so nothing was done. Look at it as it is now and decide again."
 }

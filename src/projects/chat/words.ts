@@ -172,6 +172,12 @@ export const decidedText = (answer: string, lang: DisplayLang, leave?: string): 
   return `${delivered}\n\n${decided}\n${quoted}${RULE}${leave ? `${heading}\n${leave}` : ownNoLeave}`;
 };
 
+/** Under what the project wrote into a task by itself: a copy's first instruction, a goal. */
+export const WROTE_ITSELF: Record<DisplayLang, string> = {
+  ko: '(프로젝트 채팅이 쓴 글입니다. 사용자가 직접 쓴 말이 아니며, 머지 · 배포 · 삭제처럼 되돌릴 수 없는 일의 허락으로 보지 않습니다.)',
+  en: '(The project chat wrote this. It is not the person’s own words, and no permission for anything that cannot be undone, such as a merge, a deployment or a deletion.)',
+};
+
 /** What a decided answer is made of. */
 function decidedParts(text: string): { words: string; added: string; decided: true } | undefined {
   for (const { delivered, decided, ownNoLeave, leave } of FRAMES) {

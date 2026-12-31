@@ -3,27 +3,51 @@
  * what it offered. Whether it may be done is asked before; here the task's own route says whether it can.
  */
 
+import type { DisplayLang } from '@soma/common/i18n';
 import type { ProjectTaskView } from '../board';
 import type { Project } from '../vault';
-import { type ActArgs, type ActName, isListAct, type PartName, pointsOf, taskActOf } from './acts';
+import {
+  type ActArgs,
+  type ActName,
+  type Aim,
+  type Ask,
+  actOf,
+  isAct,
+  isListAct,
+  type PartName,
+  pointsOf,
+  taskActOf,
+} from './acts';
 import type { Asked, ChatHost } from './port';
+import type { ChatAct } from './store';
+import { WROTE_ITSELF } from './words';
 
-const no = (message: string): Asked => ({ ok: false, message });
+const no = (message: string): Extract<Asked, { ok: false }> => ({ ok: false, message });
 const OVER = '끝난 작업입니다. 먼저 다시 열어 주세요';
 const MISSING = '작업을 찾을 수 없습니다';
 
-/** `task`: as the person sees it, or for `take_in` only its number. */
-export async function doAct(
+/** What an act on record is done with. `lang`: of whoever it is done for. */
+export const actArgsOf = (
+  { act, value, ref, own }: Pick<ChatAct, 'act' | 'value' | 'ref' | 'own'>,
+  lang: DisplayLang = 'ko',
+): ActArgs => ({
+  ...(value ? { value } : {}),
+  ...(ref ? { id: ref } : {}),
+  ...(value && !own && isAct(act) && actOf(act).tells === 'order' ? { note: WROTE_ITSELF[lang] } : {}),
+});
+
+const CHANGED = '그사이 달라져서 하지 않았습니다. 지금 것을 보고 다시 정해 주세요';
+
+/** The request an act makes now, and what it is about; or why there is none. */
+export async function planAct(
   host: ChatHost,
   project: Project,
   userId: string,
   name: ActName,
-  task: ProjectTaskView | { taskId: string },
+  task: ProjectTaskView,
   args: ActArgs = {},
-): Promise<Asked> {
-  if (name === 'take_in') return host.takeIn(project, task.taskId, userId);
-  if (name === 'take_out') return host.takeOut(project, task.taskId, userId);
-  if (isListAct(name) || !('group' in task)) return no(MISSING);
+): Promise<{ ok: true; ask: Ask; aim?: Aim } | { ok: false; message: string }> {
+  if (isListAct(name)) return no(MISSING);
   const act = taskActOf(name);
   const now = host.now(task);
   // Nothing else can be done with one that is over, and nothing is to be opened of one that is not.
@@ -35,7 +59,31 @@ export async function doAct(
     known = read.body;
   }
   const ask = act.ask(now, args, known);
-  return typeof ask === 'string' ? no(ask) : host.request(userId, project, task, ask);
+  if (typeof ask === 'string') return no(ask);
+  const aim = act.aim?.(now, args, known);
+  return { ok: true, ask, ...(aim ? { aim } : {}) };
+}
+
+/**
+ * `task`: as the person sees it, or for `take_in` only its number. `pin`: what they were asked about, or what was read
+ * with their words (`Aim`); it is done with nothing else.
+ */
+export async function doAct(
+  host: ChatHost,
+  project: Project,
+  userId: string,
+  name: ActName,
+  task: ProjectTaskView | { taskId: string },
+  args: ActArgs = {},
+  pin?: string,
+): Promise<Asked> {
+  if (name === 'take_in') return host.takeIn(project, task.taskId, userId);
+  if (name === 'take_out') return host.takeOut(project, task.taskId, userId);
+  if (isListAct(name) || !('group' in task)) return no(MISSING);
+  const plan = await planAct(host, project, userId, name, task, args);
+  if (!plan.ok) return plan;
+  if (pin !== undefined && plan.aim?.pin !== pin) return no(CHANGED);
+  return host.request(userId, project, task, plan.ask);
 }
 
 const TEXT_MAX = 12_000;

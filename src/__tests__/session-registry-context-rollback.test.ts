@@ -97,4 +97,13 @@ describe('SessionRegistry — context rollback fields', () => {
     expect(s.contextRewinds).toEqual([{ from: 1, to: 3, label: 'x', at: 3 }]);
     expect(s.rewindRedo).toBeUndefined();
   });
+
+  it('a copy whose first turn never opened can be started over, and is then made of nothing', () => {
+    const reg = new SessionRegistry();
+    const s = reg.createSession('U1', 'Tester', 'C1', '171.4');
+    s.forkFrom = { sessionId: SID };
+    expect(reg.resetSessionContext('C1', '171.4')).toBe(true);
+    expect(s.forkFrom).toBeUndefined();
+    expect(reg.resetSessionContext('C1', '171.4')).toBe(false);
+  });
 });

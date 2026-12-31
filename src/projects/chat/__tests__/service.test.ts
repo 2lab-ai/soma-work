@@ -163,7 +163,7 @@ function bot(): ProjectChats {
       requested.push({ userId, taskId: task.taskId, ...ask });
       return route(ask);
     },
-    outside: (userId) => (userId === OWNER ? outside : []),
+    outside: async (userId) => (userId === OWNER ? outside : []),
     takeIn: async (_project, taskId, by) => {
       requested.push({ userId: by, taskId, method: 'POST', path: 'in' });
       return route({ method: 'POST', path: 'in' });
@@ -2854,6 +2854,8 @@ describe('a task’s request comes to the project first (O13)', () => {
     wantsTo('a', { input: 'rm -rf data ', irreversible: 'rm-recursive', advice: 'deny' });
     await hears({ answer: 'approve', their_words: 'data는 삭제해.' });
     expect(pressed).toEqual([{ taskId: 'a', userId: OWNER, decision: 'approve', said: 'data는 삭제해.' }]);
+    // They have not seen the call: whoever reads what they meant has, and that the bot advises against it.
+    expect(readings[readings.length - 1].operations[1].what).toMatch(/rm -rf data[^]*advises against/);
     wantsTo('a', { input: 'rm -rf other', irreversible: 'rm-recursive' });
     await hears({ answer: 'deny' });
     expect(pressed[1]).toEqual({ taskId: 'a', userId: OWNER, decision: 'deny' });
@@ -3141,7 +3143,7 @@ describe('what a person can do with a task, the project does for them (O29, O30)
     const sent = requested.filter(({ method }) => method === 'POST');
     expect(sent).toMatchObject([
       { path: '/rollback', body: { anchor: 'n1', label: 'first', source: 'input', at: 1 } },
-      { path: '/fork', body: { message: '다르게 해봐', anchor: 'n2' } },
+      { path: '/fork', body: { message: expect.stringMatching(/^다르게 해봐\n\n\(프로젝트 채팅이/), anchor: 'n2' } },
     ]);
   });
 
@@ -3175,6 +3177,121 @@ describe('what a person can do with a task, the project does for them (O29, O30)
     await say('이름을 로켓 으로 바꿔');
     expect(did.map(({ ok }: { ok: boolean }) => ok)).toEqual([false, true]);
     expect(paths()).toEqual(['/title']);
+  });
+
+  it('nor a piece of a sentence, which can say the opposite', async () => {
+    live('a');
+    put('p', { channelId: CLOSED });
+    script = async ({ call }) => {
+      await call('read_task', { task: 'p' });
+      did = [
+        await call('act_on_tasks', { act: 'goal_add', value: 'merge PR 12 and deploy it', tasks: ['a'], because: 'x' }),
+        await call('act_on_tasks', { act: 'goal_add', value: 'Fix the tests of it.', tasks: ['a'], because: 'x' }),
+      ];
+      return 'ok';
+    };
+    await say("Don't merge PR 12 and deploy it yet. Fix the tests of it.");
+    expect(did.map(({ ok }: { ok: boolean }) => ok)).toEqual([false, true]);
+    expect(requested.map(({ body }) => body)).toEqual([{ action: 'add', objective: 'Fix the tests of it.' }]);
+  });
+
+  it('what the project wrote itself is not said to be the person’s: the task reads that, and it is not signed', async () => {
+    live('a', { followups: { items: [{ id: 'q1', text: 'old', epoch: 1 }], turnEpoch: 2 } as never });
+    await orders(
+      '그거 복제해서 정리 이어 가. 테스트도 고쳐.',
+      { act: 'fork', value: '정리를 끝내고 PR 40을 병합해' },
+      { act: 'goal_add', value: '정리를 끝낸다' },
+      { act: 'queue_edit', id: 'q1', value: '정리부터' },
+      { act: 'goal_add', value: '테스트도 고쳐.' },
+    );
+    const bodies = requested
+      .filter(({ method }) => method === 'POST')
+      .map(({ body }) => body as { message?: string; objective?: string; text?: string; unsigned?: true });
+    for (const { message, objective, text, unsigned } of bodies.slice(0, 3)) {
+      expect(message ?? objective ?? text).toMatch(
+        /^(정리를 끝내고 PR 40을 병합해|정리를 끝낸다|정리부터)\n\n\(프로젝트 채팅이 쓴 글입니다/,
+      );
+      expect(unsigned).toBe(true);
+    }
+    expect(bodies[3]).toEqual({ action: 'add', objective: '테스트도 고쳐.' });
+    expect(acts()[0]).toMatchObject({ act: 'fork', value: '정리를 끝내고 PR 40을 병합해' });
+  });
+
+  it('which of several it is about is read, and shown with the question', async () => {
+    const goals = (docs: string) =>
+      live('a', {
+        goal: {
+          current: { goalId: 'g1', status: 'active', objective: 'write the docs' },
+          queue: [{ goalId: 'g2', objective: docs }],
+          paused: [],
+        } as never,
+      });
+    goals('make the release');
+    reader = ({ what }) => (what.includes('make the release') ? 'they mean the docs' : undefined);
+    await orders('문서 목표는 빼', { act: 'goal_delete', id: 'g2' });
+    expect(requested).toEqual([]);
+    const [offer] = acts();
+    expect(offer).toMatchObject({ state: 'open', tasks: [{ taskId: 'a', shown: 'make the release' }] });
+    // It says something else by now: nobody was asked about that.
+    goals('make the release and publish it');
+    expect((await chats.answerAct(project, offer.id, OWNER, true)).ok).toBe(false);
+    expect(requested).toEqual([]);
+    goals('make the release');
+    expect((await chats.answerAct(project, offer.id, OWNER, true)).ok).toBe(true);
+    expect(requested).toMatchObject([{ body: { action: 'delete', goalId: 'g2', expect: 'queued' } }]);
+  });
+
+  it('a yes to a plan is for the plan that was there', async () => {
+    live('a', { taskPlan: { revision: 1, state: 'awaiting' } as never });
+    onlyAsks();
+    await orders('요즘 어때?', { act: 'plan_start' });
+    live('a', { taskPlan: { revision: 2, state: 'awaiting' } as never });
+    expect((await chats.answerAct(project, acts()[0].id, OWNER, true)).ok).toBe(false);
+    expect(requested).toEqual([]);
+  });
+
+  it('what cannot be done is not offered', async () => {
+    live('a');
+    onlyAsks();
+    await orders('요즘 어때?', { act: 'plan_start' }, { act: 'goal_delete', id: 'g9' });
+    expect(did.map(({ ok }: { ok: boolean }) => ok)).toEqual([false, false]);
+    expect(acts()).toEqual([]);
+  });
+
+  it('an offer is there once, and gone when the thing was done after all', async () => {
+    live('a');
+    reader = (_operation, { message }) => (message[2] ? undefined : 'not that');
+    onlyAsks();
+    await orders('요즘 어때?', { act: 'close' }, { act: 'close' }, { act: 'trash' });
+    expect(acts().map(({ act, state }) => [act, state])).toEqual([
+      ['close', 'open'],
+      ['trash', 'open'],
+    ]);
+    await orders('끝나면 닫아');
+    reader = (_operation, { message }) => (message[1] === '뭐 해?' ? 'not that' : undefined);
+    await orders('뭐 해?', { act: 'close' }, { act: 'close', their_words: '끝나면 닫아' });
+    expect(acts().map(({ act, state }) => [act, state])).toEqual([['close', 'done']]);
+  });
+
+  it('a stop ends it between two tasks, and what is under way then is in the post', async () => {
+    for (const taskId of ['a', 'b', 'c']) live(taskId);
+    let answer: (done: Asked) => void = () => {};
+    route = () => new Promise<Asked>((resolve) => (answer = resolve)) as never;
+    script = async ({ call, signal }) => {
+      const stopped = new Promise((resolve) => signal.addEventListener('abort', resolve));
+      await Promise.race([call('act_on_tasks', { act: 'close', tasks: ['a', 'b', 'c'], because: 'x' }), stopped]);
+      return '';
+    };
+    await say('다 닫아');
+    expect(paths()).toEqual(['/close']);
+    chats.stop(project.id, chats.chat(project.id).read().turn?.id ?? '');
+    await settle(1);
+    expect(last().cut).toBe('stopped');
+    expect(acts()).toMatchObject([{ act: 'close', state: 'doing' }]);
+    answer({ ok: true, body: {} });
+    await settle(1);
+    expect(paths()).toEqual(['/close']);
+    expect(acts()).toMatchObject([{ act: 'close', state: 'done', tasks: [{ taskId: 'a' }] }]);
   });
 
   const other = (taskId: string, over: Partial<OutsideTask> = {}): OutsideTask => ({

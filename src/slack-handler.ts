@@ -7999,6 +7999,7 @@ export class SlackHandler {
     turnEpoch: number;
     text?: string;
     actorUserId?: string;
+    unsigned?: true;
     manages?: boolean;
     /** Z 2026-11-27 — an admin in 관리자 모드 pressed it (the route checked it): an Edit's words keep the mode. */
     adminMode?: true;
@@ -8086,6 +8087,7 @@ export class SlackHandler {
       epoch: number;
       text?: string;
       actorUserId?: string;
+      unsigned?: true;
       adminMode?: true;
     },
     presser: string,
@@ -8113,7 +8115,7 @@ export class SlackHandler {
     const result = queue.editQueued(request.sessionKey, request.itemId, request.epoch, text, {
       adminModeInstruction: request.adminMode === true,
       // #1584 — and they are signed only when their writer signed in (a viewer token edits as the owner).
-      saidBy: request.actorUserId,
+      saidBy: request.unsigned ? undefined : request.actorUserId,
     });
     if (!result.ok) return { ok: false, status: 409, message: SlackHandler.dashboardEditRefusal(result.reason, item) };
     // #1472 — an edit can turn the head of the line into a command: the held turn asks its gate again.
@@ -12428,7 +12430,7 @@ export class SlackHandler {
         actor,
         userSettingsStore.getUserGoalMaxContinuations(actor),
       );
-      noteGoalSigner(result.goal, actorUserId);
+      noteGoalSigner(result.goal, request.unsigned ? undefined : actorUserId);
       // On the goal itself: its opening turn carries them whenever it runs (`admitGoalOpeningTurnOrThrow`).
       if (openingFiles?.length) result.goal.openingFiles = openingFiles;
       if (openingPrompt) result.goal.openingPrompt = openingPrompt;
@@ -12484,7 +12486,13 @@ export class SlackHandler {
     if (request.action === 'resume') return this.resumeGoalFromHost(sessionKey, session, request.goalId, actor);
     if (request.action === 'move') return this.moveGoalFromHost(session, request.goalId, request.to);
     if (request.action === 'edit') {
-      return this.editGoalFromHost(session, request.goalId, request.objective, actor, actorUserId);
+      return this.editGoalFromHost(
+        session,
+        request.goalId,
+        request.objective,
+        actor,
+        request.unsigned ? undefined : actorUserId,
+      );
     }
 
     // ── delete ──

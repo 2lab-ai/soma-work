@@ -338,6 +338,8 @@ export interface NewTaskSubmission {
   projectOrder?: ProjectOrderSend;
   /** Set by the route: it starts with another task's conversation, under this title. */
   fork?: { from: TaskFork; title: string };
+  /** The words are not its person's own: the project's chat wrote them (`acts.ts`). */
+  unsigned?: true;
 }
 
 export type NewTaskParseResult = { ok: true; value: NewTaskSubmission } | { ok: false; error: string };

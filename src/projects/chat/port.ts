@@ -118,7 +118,7 @@ export interface ChatHost {
   /** Ask one of the bot's own routes what this person's page would ask it, with their rights and no more. */
   request(userId: string, project: Project, task: ProjectTaskView, ask: Ask): Promise<Asked>;
   /** This person's tasks that are in no project. */
-  outside(userId: string): OutsideTask[];
+  outside(userId: string): Promise<OutsideTask[]>;
   takeIn(project: Project, taskId: string, by: string): Promise<Asked>;
   takeOut(project: Project, taskId: string, by: string): Asked;
   /** The files and pages a task has sent, the newest first. */
