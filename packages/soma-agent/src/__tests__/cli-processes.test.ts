@@ -15,7 +15,6 @@ import {
   acquireAgentLock,
   createCliProcessLedger,
   lockOwnerState,
-  machineStartedAt,
   processStartTime,
   sweepOrphanClis,
 } from '../cli-processes';
@@ -217,7 +216,6 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       turnStartedAt: T0_MS,
     });
     const fileOf = (dir: string, n: number) => path.join(dir, `turn-${run(n)}.json`);
-    const beforeStart = () => Date.now() / 1_000 - os.uptime() - 60;
 
     it('one that started, of that session: until its record goes. Not one that never did, nor another session’s', () => {
       const dir = runDir();
@@ -230,24 +228,11 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       expect(ledger.leftFor('b')).toBeUndefined();
     });
 
-    it('not one from before this machine started: no process is that old', () => {
-      const dir = runDir();
-      const ledger = createCliProcessLedger(dir);
-      ledger.record(spawned(1, 'a'));
-      fs.utimesSync(fileOf(dir, 1), beforeStart(), beforeStart());
-      expect(ledger.leftFor('a')).toBeUndefined();
-      expect(Math.abs(machineStartedAt() - (Date.now() - os.uptime() * 1_000))).toBeLessThan(5_000);
-      const untold = machineStartedAt(() => {
-        throw new Error('not told');
-      });
-      expect(untold).toBe(0); // everything is later than that
-    });
-
     it.each([
       ['cannot be parsed', '{"state":"spaw', /JSON/],
       ['is no record', '{}', /not a turn record/],
       ['cannot be read', undefined, /EISDIR/],
-    ])('a record that %s counts for every session, by its name; one from before the start does not', (_what, content, reason) => {
+    ])('a record that %s counts for every session, by its name, until it is gone', (_what, content, reason) => {
       const dir = runDir();
       const ledger = createCliProcessLedger(dir);
       const file = fileOf(dir, 1);
@@ -256,7 +241,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       expect(ledger.leftFor('a')).toEqual({ unreadable: file, reason: expect.stringMatching(reason) });
       ledger.record(spawned(2, 'a'));
       expect(ledger.leftFor('a')).toBe('cli');
-      fs.utimesSync(file, beforeStart(), beforeStart());
+      fs.rmSync(file, { recursive: true });
       expect(ledger.leftFor('b')).toBeUndefined();
     });
 
