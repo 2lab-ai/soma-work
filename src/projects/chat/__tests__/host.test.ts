@@ -99,6 +99,10 @@ beforeEach(() => {
     modelOf: () => ({ model: 'm' }),
     think: async () => ({ end: 'done', text: '' }),
     heard: () => {},
+    reads: () => true,
+    hears: () => true,
+    tell: async () => {},
+    pageOf: () => undefined,
   };
 });
 afterEach(() => {
@@ -310,8 +314,17 @@ describe('what is known of a task', () => {
       id: 'p1',
       text: 'Bash · force push',
     });
-    expect(of({}, { pendingGoalDecision: { decisionId: 'd1' } })).toMatchObject({ kind: 'permission', id: 'd1' });
+    expect(of({}, { pendingGoalDecision: { decisionId: 'd1' } })).toMatchObject({
+      kind: 'permission',
+      id: 'd1',
+      told: true,
+    });
     expect(of({ taskPlan: { state: 'awaiting', revision: 2 } })).toMatchObject({ kind: 'permission', id: 'plan:2' });
+    // What a person asked for is told them, a permission to the one who may give it; a goal and a plan are the owner's.
+    expect(of({ currentInitiatorId: GUEST }, { pendingPermissions: [permission] })?.by).toBe(GUEST);
+    const raised = { ...permission, requesterId: OWNER, createdAt: 7 };
+    expect(of({ currentInitiatorId: GUEST }, { pendingPermissions: [raised] })).toMatchObject({ by: OWNER, at: 7 });
+    expect(of({ currentInitiatorId: GUEST, taskPlan: { state: 'awaiting', revision: 2 } })?.by).toBeUndefined();
     const asks = { activityState: 'waiting', actionPanel: { pendingQuestion: question } };
     expect(of(asks)).toMatchObject({ kind: 'question', text: 'Which colour?\n- Blue: like the sky' });
     expect(of({ ...asks, actionPanel: { pendingChoice: { turnId: 'q1', question } } })?.id).toBe('q1');

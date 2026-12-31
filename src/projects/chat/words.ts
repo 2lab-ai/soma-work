@@ -141,6 +141,84 @@ export const withoutTaskIds = (text: string, ids: Iterable<string>): string =>
 /** Said alone: there is nothing to tell the person. */
 export const NOTHING_NEW = 'NOTHING_NEW';
 
+/** The letters as they are written, each with its marks: "é" is one, however it is spelled. */
+const lettersOf = (text: string): string[] => {
+  type Segments = new () => { segment(text: string): Iterable<{ segment: string }> };
+  const { Segmenter } = Intl as unknown as { Segmenter: Segments };
+  return Array.from(new Segmenter().segment(text), ({ segment }) => segment);
+};
+
+/**
+ * The part of what a person wrote that has these words, as they wrote it; undefined when it is not theirs. `cut`: it is,
+ * but not in whole sentences or lines, which could turn what it says around ("do not merge" without its end).
+ */
+export function partOf(
+  said: string,
+  words: string,
+): { text: string; whole: boolean; under: string } | 'cut' | undefined {
+  // Compared in one spelling of its letters, given back in theirs.
+  const letters = lettersOf(said);
+  const all = letters.map((each) => each.normalize('NFC')).join('');
+  const original = (from: number, to: number): string => {
+    let at = 0;
+    return letters
+      .filter((each) => {
+        const start = at;
+        at += each.normalize('NFC').length;
+        return start >= from && start < to;
+      })
+      .join('');
+  };
+  const wanted = words.normalize('NFC').trim();
+  if (!wanted) return undefined;
+  const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let cut = false;
+  // As it was copied, before one that differs in its spaces.
+  for (const pattern of [literal(wanted), wanted.split(/\s+/).map(literal).join('\\s+')]) {
+    for (const { 0: text, index } of all.matchAll(new RegExp(pattern, 'g'))) {
+      const before = all.slice(0, index);
+      const after = all.slice(index + text.length);
+      if (endsHere(before, text) && endsHere(text, after)) {
+        // The lines over it that say what the ones below are: “Private:”.
+        const under = (
+          before
+            .split(/\n\s*\n/)
+            .pop()
+            ?.match(/^.*[:：][ \t]*$/gm) ?? []
+        ).join('\n');
+        return { text: original(index, index + text.length), whole: text === all.trim(), under };
+      }
+      cut = true;
+    }
+  }
+  return cut ? 'cut' : undefined;
+}
+
+/**
+ * Whether a sentence or a line is over between these two. Rather no than yes: what goes on in a small letter, or after a
+ * comma, may say when or for whom, and the stop of a quote inside a sentence, a number ("0.5") or a short form is none.
+ */
+function endsHere(before: string, after: string): boolean {
+  if (!before.trim() || !after.trim()) return true;
+  const gap = `${before.match(/\s*$/)?.[0]}${after.match(/^\s*/)?.[0]}`;
+  if (/\n\s*\n/.test(gap)) return true;
+  if (/^\s*\p{Ll}/u.test(after) || /[,:;、，：；]\s*$/.test(before)) return false;
+  if (gap.includes('\n') || /[。！？]["'”’」』)\]]*\s*$/.test(before)) return true;
+  return gap !== '' && /[.!?…]["'”’)\]]*\s*$/.test(before) && !SHORT_FORM.test(before);
+}
+
+/** The stop of a short form ends no sentence. Rather one sentence too long than half of one. */
+const SHORT_FORM =
+  /(^|[\s("'])([A-Za-z]|e\.g|i\.e|etc|vs|cf|al|nr|mr|mrs|ms|dr|st|approx|ca|resp|incl|excl|pp?|fig|inc|corp|ltd|llc|jr|sr)\.\s*$/i;
+
+/** Whether there is more than one sentence or line in it: then a part of it can be meant for somebody else. */
+export const severalSentences = (text: string): boolean => /(\n|[。！？]|[.!?…]["'”’)\]]*\s)\s*\S/.test(text.trim());
+
+/** Words by which people say themselves that something is not for everyone. */
+const SAID_PRIVATE =
+  /비공개|비밀(?!번호)|기밀|대외비|\b(private(ly)?|confidential|secret(ly)?|off[\s-]+the[\s-]+record|DMs?)\b/i;
+export const saidPrivate = (text: string): boolean => SAID_PRIVATE.test(text.normalize('NFC'));
+
 /** The same words again are the same order, however they are spaced. */
 export const sameWords = (text: string): string => text.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
 

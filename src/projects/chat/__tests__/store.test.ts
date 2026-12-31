@@ -288,6 +288,12 @@ describe('orders', () => {
     expect(chat.ordersFor('t3', 't3#1', [])).toEqual([]);
   });
 
+  it('an order that carried several messages is found by each of them', () => {
+    chat.beginOrder(order({ posts: ['u1', 'u2'] }));
+    expect(chat.ordersFor('t2', 't2#1', ['u2'])).toHaveLength(1);
+    expect(chat.ordersFor('t2', 't2#1', ['u3'])).toEqual([]);
+  });
+
   it('counts what the project gave by itself since a person last wrote, also after a restart', () => {
     say('go');
     clock = 2_000;

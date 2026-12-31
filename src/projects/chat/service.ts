@@ -20,7 +20,7 @@ import { type Project, projectVault, type TaskCut } from '../vault';
 import { isAtHome, isPrivate, seesPost } from './access';
 import { fileBlock, keepChatFile, readChatFile } from './files';
 import { OrderDesk, type OrderGiven } from './orders';
-import type { ChatFileData, ChatHost } from './port';
+import type { ChatFileData, ChatHost, Reminder, TaskWait } from './port';
 import {
   type ChatEvent,
   type ChatFile,
@@ -43,6 +43,8 @@ const logger = new Logger('ProjectChat');
 export const NEWS_QUIET_MS = 8_000;
 export const NEWS_WAIT_MAX_MS = 30_000;
 export const LOOK_AGAIN_MS = 30_000;
+/** Whoever is at the page answers there: only what waits longer than this is told in Slack. */
+export const REMIND_AFTER_MS = 60_000;
 const STEPS_MAX = 40;
 const TRIES_MAX = 3;
 const RETRY_MS = 5 * 60_000;
@@ -60,6 +62,13 @@ const NO_IDEA = '이 제안은 여기서 시작할 수 없습니다. 채팅에 �
 
 /** The end of a task's turn, by the turn: the same end has the same number however often it is told. */
 export const endId = (taskId: string, turnAt: number): string => `${taskId}:${turnAt}`;
+
+/** A task's wait, by what it waits with: another question of the same task has another number. */
+const waitId = (taskId: string, wait: TaskWait): string => `${taskId}:${wait.id}`;
+/** … and for the DM: a turn may ask twice, and is asked for each. */
+const reminderId = ({ taskId }: { taskId: string }, wait: TaskWait): string =>
+  [waitId(taskId, wait), ...(wait.kind === 'question' && wait.at ? [wait.at] : [])].join(':');
+const isWait = ({ kind }: ChatEvent): boolean => kind === 'question' || kind === 'permission';
 
 /** The turn of a task the bot went down in. */
 const cutEvent = (taskId: string, { since, at, request }: TaskCut): Omit<ChatEvent, 'state' | 'postId'> => ({
@@ -284,7 +293,7 @@ export class ProjectChats {
     for (const { taskId, group, sessionKey } of this.host.board(project).tasks) {
       const wait = group === 'answer' && sessionKey ? this.host.waitsFor(taskId) : undefined;
       if (!wait) continue;
-      chat.addEvent({ id: `${taskId}:${wait.id}`, taskId, kind: wait.kind, at: this.now(), detail: wait.text });
+      chat.addEvent({ id: waitId(taskId, wait), taskId, kind: wait.kind, at: this.now(), detail: wait.text });
     }
   }
 
@@ -396,7 +405,10 @@ export class ProjectChats {
   }
 
   private lookAgain(): void {
-    for (const [projectId, live] of this.live) void this.findOrders(projectId, live);
+    for (const [projectId, live] of this.live) {
+      void this.findOrders(projectId, live);
+      this.remind(projectId, live);
+    }
     this.look();
   }
 
@@ -406,6 +418,52 @@ export class ProjectChats {
       if (project && settled && chat.exists() && (await desk.finish(project, false))) this.changed(projectId);
     } catch (error) {
       logger.error('A project’s open orders were not looked for', { projectId, error });
+    }
+  }
+
+  /**
+   * What has waited for a person for a while is told them in Slack, once: a question, a permission. All other news stays
+   * in the chat. Also while the chat answers someone: the task waits all the same.
+   */
+  private remind(projectId: string, { chat, settled }: Live): void {
+    try {
+      const project = this.active(projectId);
+      if (!project || !settled || this.down || !chat.exists() || !chat.read().openedAt) return;
+      const open = this.host
+        .board(project)
+        .tasks.filter(({ group, sessionKey }) => group === 'answer' && sessionKey)
+        .flatMap((task) => this.host.waitsOf(task.taskId).map((wait) => ({ task, wait, id: reminderId(task, wait) })))
+        .filter(({ wait }) => !wait.told);
+      const seen = chat.seeWaits(open.map(({ id, wait: { by } }) => ({ id, by })));
+      const people = new Map<string, Reminder[]>();
+      const due: string[] = [];
+      for (const { task, wait, id } of open) {
+        const { at = 0, by, remindedAt } = seen.get(id) ?? {};
+        // It may have asked before the chat was there to see it.
+        const since = wait.at ?? at;
+        if (remindedAt !== undefined || this.now() - since < REMIND_AFTER_MS) continue;
+        // The project was put away with it: bringing it back asks nobody.
+        if (since <= (chat.read().shutAt ?? 0)) continue;
+        due.push(id);
+        const asked = [by ?? wait.by, task.ownerId, project.ownerId];
+        const userId = asked.find((each) => !!each && this.host.reads(project, each, task));
+        if (!userId) continue;
+        const title = task.title || task.request;
+        const said = wait.kind === 'question' ? { text: wait.text } : {};
+        people.set(userId, [
+          ...(people.get(userId) ?? []),
+          { taskId: task.taskId, wait: wait.id, title, kind: wait.kind, ...said },
+        ]);
+      }
+      if (!due.length) return;
+      chat.reminded(due);
+      for (const [userId, waits] of people) {
+        this.host
+          .remind(project, userId, waits)
+          .catch((error) => logger.warn('A person was not told what waits for them', { projectId, userId, error }));
+      }
+    } catch (error) {
+      logger.error('What waits in a project was not looked for', { projectId, error });
     }
   }
 
@@ -490,7 +548,7 @@ export class ProjectChats {
     const tasks = byNumber(this.host.board(project));
     const over: string[] = [];
     const ready = pending.filter((event) => {
-      if (event.kind === 'question' || event.kind === 'permission') {
+      if (isWait(event)) {
         const wait = this.host.waitsFor(event.taskId);
         const open = wait?.kind === event.kind;
         if (!open) over.push(event.id);
@@ -560,7 +618,7 @@ export class ProjectChats {
     });
 
     const given = chat.ordersFor(turn.id, runId, turn.postIds);
-    for (const order of given) tools.recall(order);
+    for (const order of chat.triedFor(turn.id, runId, turn.postIds)) tools.recall(order);
 
     let result: Awaited<ReturnType<ChatHost['think']>>;
     try {
@@ -618,7 +676,7 @@ export class ProjectChats {
     live.failures = bare ? 0 : failures;
     const silent = turn.kind === 'report' && said === NOTHING_NEW && !tools.refs.length && !tools.suggestions.length;
     const text = silent || said === NOTHING_NEW ? '' : withTaskLinks(said, project.id, tools.met);
-    const about = [...tools.about, ...tools.unnamed];
+    const about = [...tools.about, ...tools.unnamed, ...tools.unmade];
     const shown = [
       ...tools.refs,
       ...(turn.kind === 'report' ? reported : [])

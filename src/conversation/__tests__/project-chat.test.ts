@@ -81,6 +81,7 @@ describe('a project’s chat', () => {
       board: (at) => boardsOnce()(at),
       goesOn: () => false,
       waitsFor: () => undefined,
+      waitsOf: () => [],
       lastAnswer: async () => undefined,
       lastSaid: async () => [],
       linkOf: () => '/task',
@@ -96,6 +97,8 @@ describe('a project’s chat', () => {
       langOf: () => 'ko',
       account: async () => ({ env: {}, model: 'm' }),
       think: (input) => think(input),
+      remind: async () => {},
+      reads: () => true,
       changed: (projectId) => active.projectChatChanged(projectId, false),
       growing: (projectId) => active.projectChatChanged(projectId, true),
     };

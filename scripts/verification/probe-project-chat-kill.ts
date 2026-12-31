@@ -129,6 +129,10 @@ async function child(dir: string, epoch: number, messages: number): Promise<void
       return { end: 'done', text: jobs.length ? `Started ${jobs.join(', ')}.` : 'Told.' };
     },
     heard: () => {},
+    reads: () => true,
+    hears: () => false,
+    tell: async () => {},
+    pageOf: () => undefined,
   });
 
   const cuts = cutTurns.settleCutTurns();

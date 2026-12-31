@@ -105,6 +105,17 @@ export interface ChatEvent {
   postId?: string;
 }
 
+/** Something a task waits for a person with, for the DM that tells them (`ProjectChats.remind`). Not news: see events. */
+export interface ChatWait {
+  id: string;
+  /** When it was first seen. */
+  at: number;
+  /** Whose words the turn that asks works on. The running bot knows it, and forgets it when it stops. */
+  by?: string;
+  /** When its person was told. */
+  remindedAt?: number;
+}
+
 /** A task by the numbers it has and had, and the thread it runs in (`ProjectTaskView`). */
 export interface TaskNumbers {
   taskId: string;
@@ -146,8 +157,14 @@ export interface ChatOrder {
   answers?: string;
   /** The private tasks whose content the one who wrote it had read: only who reads those may read it. */
   about?: string[];
+  /** The messages whose words it carries, when there are more than the root. */
+  posts?: string[];
+  /** … and those a turn had read that gave only a person's own words: the turn may read on after a restart. */
+  read?: string[];
   /** The new task would be, or is, in a conversation not everyone reads. */
   hidden?: true;
+  /** That conversation. */
+  channelId?: string;
   /** Not there: a new task that has no number yet. */
   taskId?: string;
   /** The task's thread, once it is known. */
@@ -190,11 +207,14 @@ export interface ChatState {
   posts: ChatPost[];
   events: ChatEvent[];
   orders: ChatOrder[];
+  waits?: ChatWait[];
   turn?: ChatTurn;
   usage: ChatUsage;
   /** The part of it that went into turns about private tasks: only who sees them all is told of that. */
   hidden?: ChatUsage;
 }
+
+const WAITS_KEEP = 200;
 
 const isPending = (event: ChatEvent): boolean => event.state === 'pending';
 const isBegun = (order: ChatOrder): boolean => order.state === 'begun';
@@ -212,6 +232,7 @@ const rows = (value: unknown): value is { id: string }[] =>
 function validState(raw: unknown): ChatState {
   if (!isRecord(raw) || raw.version !== 1 || typeof raw.rolled !== 'number') throw new Error('not a chat');
   if (!rows(raw.posts) || !rows(raw.events) || !rows(raw.orders)) throw new Error('not a chat');
+  if (raw.waits !== undefined && !rows(raw.waits)) throw new Error('not a chat');
   if (!isRecord(raw.usage) || !isRecord(raw.usage.tokens)) throw new Error('not a chat');
   return raw as unknown as ChatState;
 }
@@ -515,6 +536,28 @@ export class ChatStore {
     return this.read().events.filter(isPending);
   }
 
+  /** What waits now, each with when it was first seen. One that is over is forgotten only when many newer ones are too. */
+  seeWaits(open: readonly Pick<ChatWait, 'id' | 'by'>[]): ReadonlyMap<string, ChatWait> {
+    const { waits: known = [] } = this.read();
+    const fresh = open.filter(({ id }) => !known.some((each) => each.id === id));
+    if (fresh.length) {
+      const now = new Set(open.map(({ id }) => id));
+      const over = known.filter(({ id }) => !now.has(id)).slice(-WAITS_KEEP);
+      this.change((next) => {
+        next.waits = [...over, ...known.filter(({ id }) => now.has(id))].map((each) => ({ ...each }));
+        for (const { id, by } of fresh) next.waits.push({ id, at: this.now(), ...(by ? { by } : {}) });
+      });
+    }
+    return new Map((this.read().waits ?? []).map((each) => [each.id, each]));
+  }
+
+  /** Its person is told in Slack now. Written before it is sent: twice would be worse than not. */
+  reminded(ids: readonly string[]): void {
+    this.change((next) => {
+      for (const wait of next.waits ?? []) if (ids.includes(wait.id)) wait.remindedAt = this.now();
+    });
+  }
+
   /** What there is no longer a reason to tell: a question that was answered. */
   dropEvents(ids: readonly string[]): void {
     if (!this.pending().some((event) => ids.includes(event.id))) return;
@@ -545,7 +588,7 @@ export class ChatStore {
   settleOrder(
     id: string,
     state: ChatOrder['state'],
-    task: Pick<ChatOrder, 'taskId' | 'threadKey' | 'hidden'> = {},
+    task: Pick<ChatOrder, 'taskId' | 'threadKey' | 'hidden' | 'channelId'> = {},
   ): ChatOrder | undefined {
     const now = this.read().orders.find((order) => order.id === id);
     if (!now || !isBegun(now)) return now;
@@ -553,6 +596,7 @@ export class ChatStore {
       const order = next.orders.find((each) => each.id === id) as ChatOrder;
       order.state = state;
       if (task.hidden) order.hidden = true;
+      if (task.channelId) order.channelId = task.channelId;
       if (task.taskId) order.taskId = task.taskId;
       if (task.threadKey) order.threadKey = task.threadKey;
       return order;
@@ -593,11 +637,16 @@ export class ChatStore {
    * itself because of them.
    */
   ordersFor(turnId: string, runId: string, postIds: readonly string[]): ChatOrder[] {
+    return this.triedFor(turnId, runId, postIds).filter((order) => order.state !== 'refused');
+  }
+
+  /** … and what it gave in vain: that it had read something private then still holds. */
+  triedFor(turnId: string, runId: string, postIds: readonly string[]): ChatOrder[] {
     return this.read().orders.filter(
       (order) =>
-        order.state !== 'refused' &&
         order.runId !== runId &&
-        (order.runId.startsWith(`${turnId}#`) || (!order.own && postIds.includes(order.rootPostId))),
+        (order.runId.startsWith(`${turnId}#`) ||
+          (!order.own && (order.posts ?? [order.rootPostId]).some((id) => postIds.includes(id)))),
     );
   }
 
