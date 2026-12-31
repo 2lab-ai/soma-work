@@ -522,6 +522,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       const workspace = createNodeWorkspace(askNode);
 
       const factory = createRemoteProcessFactory({
+        ...(request.abort ? { abort: request.abort } : {}),
         cliVersion,
         cwd,
         profile,

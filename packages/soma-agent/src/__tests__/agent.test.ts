@@ -387,6 +387,21 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
       expect(Math.min(...gaps)).toBeGreaterThanOrEqual(50);
     });
 
+    it('each loss has its own time of quick looks, also one that comes after the first one’s is over', async () => {
+      const agent = start({ ...TIMING, reconnectSoonMs: 1_000 });
+      await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
+      main.dropControl(credentials.nodeId);
+      await waitFor(() => main.count('hello') === 2, 5_000, 'the agent back');
+      await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online again');
+      await new Promise((r) => setTimeout(r, 1_200)); // the first loss is older than its time now
+      main.away('cut');
+      main.dropControl(credentials.nodeId);
+      const before = main.count('connect');
+      await new Promise((r) => setTimeout(r, 700)); // a back-off would look at 100 and 300 ms, then at 700
+      expect(main.count('connect') - before).toBeGreaterThanOrEqual(5);
+      expect(waits()).toEqual([60, 60]);
+    });
+
     it('it backs off as ever once the main host stays away longer than a restart takes', async () => {
       await lost({ ...TIMING, reconnectSoonMs: 600 }, 'cut');
       await waitFor(() => waits().length >= 5, 10_000, 'four waits after that time');

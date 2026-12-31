@@ -25,6 +25,7 @@ import type { NodeCredentials } from '@soma/soma-agent/credentials';
 import { agentPaths } from '@soma/soma-agent/paths';
 import { registerNode } from '@soma/soma-agent/register';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { RemoteClaudeProcess } from '../../agent-runtime/remote/remote-claude-process';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import { CHANNEL_TOKEN_TTL_MS } from '../hub';
 import { deferredChannel } from '../turn-channel';
@@ -412,14 +413,45 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     expect(cliPid('second')).toBeUndefined();
   });
 
-  it('two turns of one session that wait go one after the other', async () => {
+  it('… and ends at once where it was stopped, so that nothing of it is ever sent; the next turn goes on', async () => {
     await startNode(60_000);
     const first = await startEchoTurn('first', 'thread');
     first.input('line-1');
     await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
-    const later = [await startEchoTurn('second', 'thread'), await startEchoTurn('third', 'thread')];
-    for (const turn of later) turn.input('line-2');
+    const stop = new AbortController();
+    const ref = { sessionKey: 'work:C1676:thread', sdkVersion: SDK_VERSION, cliVersion: CLI_VERSION };
+    const second = new RemoteClaudeProcess({
+      channel: deferredChannel(main.services.hub.openChannel(credentials.nodeId, { ...ref, turnId: 'second' })),
+      spawn: { cwd: credentials.workRoot, args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'second' },
+      abort: stop.signal,
+    });
+    const exits: unknown[] = [];
+    second.on('exit', (...args) => exits.push(args));
+    await new Promise((r) => setTimeout(r, 300)); // it waits
+    stop.abort();
+    await new Promise((r) => setImmediate(r));
+    expect(exits).toEqual([[null, 'SIGTERM']]);
+    expect(second.exitConfirmed).toBe(true);
+    const third = await startEchoTurn('third', 'thread');
+    third.input('line-3');
     first.channel.send({ type: 'stdin-end' });
+    await waitFor(() => third.stdout().includes('line-3\n'), 15_000, 'the next turn to answer');
+    expect(cliPid('second')).toBeUndefined();
+  });
+
+  it.each([
+    'behind an earlier one',
+    'at once, while the CLI is fetched',
+  ])('two turns of one session that come %s go one after the other', async (how) => {
+    await startNode(60_000);
+    if (how === 'behind an earlier one') {
+      const first = await startEchoTurn('first', 'thread');
+      first.input('line-1');
+      await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+      setTimeout(() => first.channel.send({ type: 'stdin-end' }), 300);
+    } else cliFetched = () => new Promise((r) => setTimeout(r, 500));
+    const later = await Promise.all([startEchoTurn('second', 'thread'), startEchoTurn('third', 'thread')]);
+    for (const turn of later) turn.input('line-2');
     const answered = () => later.filter((turn) => turn.stdout().includes('line-2\n'));
     await waitFor(() => answered().length === 1, 15_000, 'one of them to answer');
     await new Promise((r) => setTimeout(r, 1_000));
@@ -506,6 +538,11 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     const turn = await startEchoTurn('kept');
     await waitFor(() => fetched.begun && !turn.channel.neverOpened, 5_000, 'the turn open, and fetching');
     turn.input('line-1');
+    // The node answers a call that comes too early: then it has the line before it, too.
+    let answered = false;
+    turn.channel.onFrame((frame) => (answered ||= 'ch' in frame && frame.ch === 'rpc' && frame.type === 'fail'));
+    turn.channel.send({ ch: 'rpc', type: 'call', id: 1, method: 'processes', token: 't'.repeat(43), params: {} });
+    await waitFor(() => answered, 5_000, 'the node to have the first line');
     proxy.cut('data');
     turn.input('line-2');
     await waitFor(() => agentLog.some((l) => l.includes('turn kept: re-attached')), 15_000, 'its connection back');

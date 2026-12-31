@@ -175,6 +175,65 @@ describe('a SIGKILL deadline that runs out before the channel opened (P1 ①, re
     expect(node.received).toEqual([]);
   });
 
+  // Bot review of #1768 at a0c278dd (P1): a turn may wait up to 20 s for its node, with its spawn queued here.
+  describe('stopped before the channel opened: it ends here, and neither the spawn nor the stop is ever sent', () => {
+    function waiting(abort?: AbortSignal) {
+      let open!: (channel: FrameChannel) => void;
+      const channel = deferredChannel(new Promise<FrameChannel>((resolve) => (open = resolve)));
+      const child = new RemoteClaudeProcess({ channel, spawn, ...(abort ? { abort } : {}) });
+      const exits: unknown[] = [];
+      const errors: unknown[] = [];
+      child.on('error', (error) => errors.push(error));
+      child.on('exit', (...args: unknown[]) => exits.push(args));
+      getClaudeChildProcessRegistry().track(child, { sessionKey: SESSION });
+      return { child, exits, errors, open };
+    }
+    async function nothingGoesOut(turn: ReturnType<typeof waiting>) {
+      expect(turn.exits).toEqual([[null, 'SIGTERM']]);
+      expect(turn.errors).toEqual([]);
+      expect(turn.child.killed).toBe(true);
+      expect(turn.child.exitConfirmed).toBe(true);
+      expect(getClaudeChildProcessRegistry().hasLiveChildFor(SESSION)).toBe(false);
+      const { main, node } = channelPair();
+      turn.open(main); // the node dials after all
+      await vi.waitFor(() => expect(node.isClosed).toBe(true));
+      expect(node.received).toEqual([]);
+    }
+
+    it('by a kill', async () => {
+      const turn = waiting();
+      expect(turn.child.kill('SIGTERM')).toBe(true);
+      await nothingGoesOut(turn);
+    });
+
+    it('by the turn’s own abort, which comes before the SDK’s signal', async () => {
+      const abort = new AbortController();
+      const turn = waiting(abort.signal);
+      abort.abort();
+      await nothingGoesOut(turn);
+    });
+
+    it('… also one that was aborted before it was spawned', async () => {
+      const turn = waiting(AbortSignal.abort());
+      await new Promise((resolve) => setImmediate(resolve));
+      await nothingGoesOut(turn);
+    });
+
+    it('once the channel is open the abort leaves the turn to the SDK, which lets the CLI end first', async () => {
+      const abort = new AbortController();
+      const turn = waiting(abort.signal);
+      const { main, node } = channelPair();
+      turn.open(main);
+      await vi.waitFor(() => expect(node.received.some((f) => f.type === 'spawn')).toBe(true));
+      abort.abort();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(turn.exits).toEqual([]);
+      expect(node.received.filter((f) => f.type === 'kill')).toEqual([]);
+      turn.child.kill('SIGTERM');
+      await vi.waitFor(() => expect(node.received).toContainEqual({ type: 'kill', signal: 'SIGTERM' }));
+    });
+  });
+
   it('sent: the same deadline after the channel opened holds the session until the node confirms', async () => {
     const registry = getClaudeChildProcessRegistry();
     const { main, node } = channelPair();

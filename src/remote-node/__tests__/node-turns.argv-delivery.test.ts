@@ -10,7 +10,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { type Options, query } from '@anthropic-ai/claude-agent-sdk';
+import { AbortError, type Options, query } from '@anthropic-ai/claude-agent-sdk';
 import type { FrameChannel } from '@soma/remote-node/channel';
 import { fromWireData, type SpawnFrame } from '@soma/remote-node/frames';
 import { inspectSpawnFrame } from '@soma/remote-node/wire-guard';
@@ -41,11 +41,14 @@ const TRACKER = { command: 'node', args: ['/main/app/tracker.js'], env: { TRACKE
 const SLACK_TOKEN = 'xoxb-argv-delivery-test-0001';
 
 let dataDir: string;
-let opened: Array<{ node: RecordingChannel }>;
+let opened: Array<{ node: RecordingChannel; open: () => void }>;
+/** The node dials a turn's channel only when the test says so (`open`), as one where an earlier turn still ends. */
+let holdChannels: boolean;
 
 beforeEach(() => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'argv-node-turns-'));
   opened = [];
+  holdChannels = false;
 });
 
 afterEach(() => {
@@ -60,8 +63,11 @@ function nodeTurns() {
     hub: {
       openChannel: (): Promise<FrameChannel> => {
         const { main, node } = channelPair();
-        opened.push({ node });
-        return Promise.resolve(main);
+        return new Promise((resolve) => {
+          const open = () => resolve(main);
+          opened.push({ node, open });
+          if (!holdChannels) open();
+        });
       },
     },
     tokens,
@@ -160,6 +166,29 @@ async function spawnFrameOf(options: Options, abortController: AbortController):
     await drained;
   }
 }
+
+// Bot review of #1768 at a0c278dd (P1) — the SDK's own signal comes about two seconds after the stop, and the node could
+// open the turn's channel in between.
+describe('a stop while the node has not opened the turn’s channel', () => {
+  it('buildStreamOptions → the SDK → the node-turn spawner: the turn ends at once, and the node never gets its spawn', async () => {
+    holdChannels = true;
+    const { options, abortController } = await nodeTurnOptions();
+    const q = query({ prompt: 'hello', options });
+    const ended = q.next().then(
+      () => 'a message',
+      (error: Error) => error,
+    );
+    const turn = await waitFor(() => opened[0], 'the turn’s channel to be asked for');
+    const stoppedAt = performance.now();
+    abortController.abort();
+    const error = await ended;
+    expect(performance.now() - stoppedAt).toBeLessThan(1_000);
+    expect(error).toBeInstanceOf(AbortError);
+    turn.open(); // the node dials after all
+    await waitFor(() => turn.node.isClosed, 'the channel closed unused');
+    expect(turn.node.received).toEqual([]);
+  });
+});
 
 describe('a node turn’s spawn frame keeps --mcp-config and --settings on argv', () => {
   it('buildStreamOptions → the SDK → the node-turn spawner: both flags are in the frame’s args, and the guard reads them', async () => {

@@ -9,7 +9,8 @@
  * - stdin → `stdin` frames (bounded pieces) and `stdin-end`; `stdout` frames → `stdout`, with flow control: a full
  *   buffer sends `flow pause`, the next read `flow resume`; `stderr` frames are always consumed into `onStderr`;
  * - `kill(signal)` → a `kill` frame; the SDK's forwarded abort signal kills with SIGTERM, as Node's spawn({signal})
- *   does for a local CLI;
+ *   does for a local CLI. Before the channel opened (the node may take its time: an earlier turn of the session ends
+ *   there first) a kill, and the turn's own abort, end the process here, and nothing is sent;
  * - 'exit' exactly once, 'error' at most once. A node that refused the spawn sends `error`, then an exit with no
  *   status (code and signal null). A channel that closes before the exit — lost, silent past its liveness bound, or a
  *   protocol violation — ends the process the same way: 'error' naming the cause, then 'exit' with no status. An
@@ -76,6 +77,8 @@ export interface RemoteClaudeProcessOptions {
   readonly maxBufferedStdout?: number;
   /** The SDK's forwarded abort signal (fires after its stdin-EOF grace). */
   readonly signal?: AbortSignal;
+  /** The turn's own abort, which fires at the stop itself: a turn whose channel has not opened yet ends then. */
+  readonly abort?: AbortSignal;
   readonly onStderr?: (data: string) => void;
 }
 
@@ -95,8 +98,8 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
   private exited = false;
   private errored = false;
   private stdoutPaused = false;
-  /** Detaches the abort listener; called once the process has exited. */
-  private releaseSignal: () => void = () => {};
+  /** Detach the abort listeners; called once the process has exited. */
+  private readonly releaseSignals: Array<() => void> = [];
   private confirmed = false;
   private killDeadline: ReturnType<typeof setTimeout> | undefined;
   /** The main side's id for this turn's process (sent in the spawn frame; a confirmation names it). */
@@ -169,18 +172,24 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
       env: { ...options.spawn.env },
     });
 
-    const signal = options.signal;
-    if (signal) {
-      const onAbort = () => {
-        if (!this.exited) this.kill('SIGTERM');
-      };
-      if (signal.aborted) queueMicrotask(onAbort);
-      else {
-        signal.addEventListener('abort', onAbort, { once: true });
-        // A signal can outlive the process (one controller across spawns): do not keep the process alive through it.
-        this.releaseSignal = () => signal.removeEventListener('abort', onAbort);
-      }
+    this.onAbort(options.signal, () => this.kill('SIGTERM'));
+    this.onAbort(options.abort, () => {
+      if (this.channel.neverOpened === true) this.kill('SIGTERM');
+    });
+  }
+
+  private onAbort(signal: AbortSignal | undefined, stop: () => void): void {
+    if (!signal) return;
+    const listener = () => {
+      if (!this.exited) stop();
+    };
+    if (signal.aborted) {
+      queueMicrotask(listener);
+      return;
     }
+    signal.addEventListener('abort', listener, { once: true });
+    // A signal can outlive the process (one controller across spawns): do not keep the process alive through it.
+    this.releaseSignals.push(() => signal.removeEventListener('abort', listener));
   }
 
   get exitCode(): number | null {
@@ -206,6 +215,13 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
   kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
     if (this.exited || this.channel.isClosed) return false;
     if (signal !== 'SIGTERM' && signal !== 'SIGKILL' && signal !== 'SIGINT' && signal !== 'SIGHUP') return false;
+    // Its spawn is still here, waiting for the node: it ends here, and nothing of it is sent. A kill put behind the spawn
+    // would reach the node after it, and the CLI could have started in between (#1768).
+    if (this.channel.neverOpened === true) {
+      this.wasKilled = true;
+      this.finish(null, signal);
+      return true;
+    }
     const sent = this.channel.send({ type: 'kill', signal });
     if (sent) this.wasKilled = true;
     if (sent && signal === 'SIGKILL' && !this.killDeadline) {
@@ -270,7 +286,7 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
     // before the connection came). Any other end leaves it to the node.
     if (this.channel.neverOpened === true) this.confirmed = true;
     this.exited = true;
-    this.releaseSignal();
+    for (const release of this.releaseSignals) release();
     if (this.killDeadline) clearTimeout(this.killDeadline);
     this.code = code;
     this.signalName = signal;
@@ -319,6 +335,8 @@ export interface RemoteSpawnTarget {
   readonly nodePaths?: readonly string[];
   readonly killExitDeadlineMs?: number;
   readonly maxBufferedStdout?: number;
+  /** The turn's own abort ({@link RemoteClaudeProcessOptions.abort}). */
+  readonly abort?: AbortSignal;
 }
 
 /**
@@ -361,6 +379,7 @@ export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteCla
       nodePaths: target.nodePaths ?? [],
       ...(approvedCheckout ? { approvedCheckout } : {}),
       signal: options.signal,
+      ...(target.abort ? { abort: target.abort } : {}),
       onStderr,
       killExitDeadlineMs: target.killExitDeadlineMs,
       maxBufferedStdout: target.maxBufferedStdout,

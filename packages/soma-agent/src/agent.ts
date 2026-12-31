@@ -409,7 +409,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
   let lastError: string | undefined;
   let finishing = false;
   let attempt = 0;
-  /** When the last accepted control connection was lost. */
+  /** When the accepted control connection was lost; unset while there is one. */
   let lostAt: number | undefined;
   let control: WebSocket | undefined;
   /** The control connection the main side accepted (turn-ended goes only there). */
@@ -626,15 +626,33 @@ export function startAgent(options: AgentOptions): RunningAgent {
 
   const scheduleRetrySweep = () => {
     if (finishing || retryTimer) return;
-    retryTimer = setTimeout(retrySweep, timing.orphanRetryMs);
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      retrySweep();
+    }, timing.orphanRetryMs);
     retryTimer.unref?.();
   };
+  /** One at a time: two of the same records signal and report the same turns, and take twice as long. */
+  let sweeping = false;
+  /** How many have begun. One that began after a record was seen looks at it. */
+  let sweeps = 0;
   const retrySweep = () => {
+    if (sweeping) {
+      scheduleRetrySweep(); // It may have begun before what this one is for.
+      return;
+    }
+    clearTimeout(retryTimer);
     retryTimer = undefined;
-    void sweep(timing.killGraceMs, 'sweep').catch((error) => {
-      log(`sweep: ${(error as Error).message}`);
-      scheduleRetrySweep();
-    });
+    sweeping = true;
+    sweeps += 1;
+    void sweep(timing.killGraceMs, 'sweep')
+      .catch((error) => {
+        log(`sweep: ${(error as Error).message}`);
+        scheduleRetrySweep();
+      })
+      .finally(() => {
+        sweeping = false;
+      });
   };
 
   // ── data connections ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -685,21 +703,39 @@ export function startAgent(options: AgentOptions): RunningAgent {
     }
   };
 
+  /**
+   * RN-10a — a turn before the swap cancels the update (it answers `update-deferred`); after it, the agent is restarting
+   * into the new bundle and takes no turn (the main side's channel ends with the control connection).
+   */
+  const comesBeforeUpdate = (frame: OpenChannelFrame): boolean => {
+    if (update?.committed) {
+      log(`channel ${frame.channelId}: the agent is restarting into a new bundle; not opening it`);
+      return false;
+    }
+    if (update && !update.controller.signal.aborted) {
+      log(`channel ${frame.channelId}: a turn came; the update to ${update.version} waits`);
+      update.controller.abort('turn-came');
+    }
+    return true;
+  };
+
   const openChannel = async (frame: OpenChannelFrame) => {
+    // Now, and again after the wait below: an offer can come while the turn waits.
+    if (!comesBeforeUpdate(frame)) return;
     // The CLI of an earlier turn of the session may still run here: that one ends first. A main host that was killed and is
     // back resumes the session at once, and has the cut turn ended only now (its `resume-turn` is answered
-    // `resume-refused`). Or a turn ended without a sign that its processes are gone: the sweep that looks again comes now.
-    // Until then nothing of this turn is here. What the main side sends for it waits there in order, a stop too, and a
-    // token that is not used in time ends it there as a turn whose connection was lost, which the main side runs again.
+    // `resume-refused`). Or a turn ended without a sign that its processes are gone: the next sweep comes now, for all that
+    // wait. Until then nothing of this turn is here. What the main side sends for it waits there, a turn stopped meanwhile
+    // ends there, and a token that is not used in time ends the turn there as one whose connection was lost, which the
+    // main side runs again.
     const from = accepted;
     const since = performance.now();
-    let swept = false;
+    let sweepsBefore: number | undefined;
     for (let left = leftOfSession(frame.sessionKey); left; left = leftOfSession(frame.sessionKey)) {
       if (typeof left === 'object') tellUnreadable(left);
-      if (!swept && left !== 'turn') {
-        swept = true;
-        clearTimeout(retryTimer);
-        retrySweep();
+      if (left !== 'turn') {
+        sweepsBefore ??= sweeps;
+        if (sweeps === sweepsBefore) retrySweep();
       }
       if (performance.now() - since >= timing.earlierTurnWaitMs) {
         log(`channel ${frame.channelId}: an earlier turn of its session has not ended here; not opening it`);
@@ -708,17 +744,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
       await new Promise((resolve) => setTimeout(resolve, timing.earlierTurnLookMs));
       if (finishing || accepted !== from) return; // Its token went with that connection.
     }
-    // Nothing is awaited from the last look to `turns.set`: of two turns of a session that wait, one goes first.
-    // RN-10a — a turn before the swap cancels the update (it answers `update-deferred`); after it, the agent is
-    // restarting into the new bundle and takes no turn (the main side's channel ends with the control connection).
-    if (update?.committed) {
-      log(`channel ${frame.channelId}: the agent is restarting into a new bundle; not opening it`);
-      return;
-    }
-    if (update) {
-      log(`channel ${frame.channelId}: a turn came; the update to ${update.version} waits`);
-      update.controller.abort('turn-came');
-    }
+    if (!comesBeforeUpdate(frame)) return;
+    // From the last look to `turns.set` below nothing is awaited (the CLI is fetched after it): the turn there is what the
+    // next one of its session sees, so of two that wait, or come at once, one goes first.
     const runId = newRunId();
     // On disk before its data connection opens: an agent that dies from here on — while it fetches the CLI, say —
     // leaves the next one this turn to report. A turn that cannot be written down gets no data connection (its
@@ -1362,6 +1390,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       isAccepted = true;
       accepted = socket;
       attempt = 0;
+      lostAt = undefined;
       lastError = undefined;
       log(`online as ${credentials.nodeId} at ${credentials.url}`);
       setState('online');

@@ -30,6 +30,8 @@ export interface NodeTurnRequest {
   readonly mainEnv: Readonly<Record<string, string | undefined>>;
   /** The turn's model: on the LLM proxy's list for this turn. */
   readonly model?: string;
+  /** The turn's own abort: a stop ends a turn that still waits for its node before anything is sent. */
+  readonly abort?: AbortSignal;
   /**
    * #1532 — the MCP servers the ordinary assembly gave the turn. The port relays the main side's (soma's own, and
    * every server the main side fills an env or a header of) and gates the in-process ones; only what carries nothing

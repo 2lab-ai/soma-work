@@ -550,7 +550,13 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
 });
 
 describe('RN-10b review R1 — G2: many turns come back at once', () => {
-  it('12 detached turns of one node are all re-attached (re-attach tokens do not count against the 8 unused tokens)', async () => {
+  it('12 detached turns of one node are all re-attached (re-attach tokens do not count against, here, 8 unused tokens)', async () => {
+    await main.close();
+    main = await startRoutesServer({
+      dataDir,
+      hub: { pingIntervalMs: 60_000, resumeWindowMs: WINDOW_MS },
+      limits: { maxPendingChannelsPerNode: 8 },
+    });
     const node = addNode();
     const peer = await online(node);
     const turns: Array<{ ref: { sessionKey: string; turnId: string }; secret: string; link: TurnLink }> = [];

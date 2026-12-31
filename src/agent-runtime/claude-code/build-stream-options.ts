@@ -1696,6 +1696,7 @@ function nodeTurnOptions(
     placement: args.placement,
     mainEnv: ordinary.env ?? {},
     ...(ordinary.model ? { model: ordinary.model } : {}),
+    ...(ordinary.abortController ? { abort: ordinary.abortController.signal } : {}),
     ...(ordinary.mcpServers ? { mcpServers: ordinary.mcpServers } : {}),
     ...(ordinary.permissionPromptToolName ? { permissionPromptToolName: ordinary.permissionPromptToolName } : {}),
     ...(args.policy ? { policy: args.policy } : {}),

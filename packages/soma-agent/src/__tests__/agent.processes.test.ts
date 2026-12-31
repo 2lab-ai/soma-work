@@ -353,6 +353,40 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(await held).toMatchObject({ code: 0 });
   });
 
+  // Bot review of #1768 at f5501e3a (P1): each waiting turn began a sweep of its own, beside the others.
+  it('turns that wait for what an earlier agent left share the sweeps: one runs at a time', async () => {
+    const children = new Map(['a', 'b', 'c'].map((name) => [`marker-${name}`, escapedChild(`marker-${name}`)]));
+    for (const marker of children.keys()) leftTurn(marker, `sess-${marker}`, `${marker}-1`);
+    let running = 0;
+    let most = 0;
+    h.start({
+      timing: { ...FAST, orphanRetryMs: 60_000, cleanupDeadlineMs: 1_500 },
+      processes: {
+        // A sweep looks at one record after the other: two looks at a time are two sweeps.
+        findMarked: async (_name, marker) => {
+          running += 1;
+          most = Math.max(most, running);
+          await new Promise((r) => setTimeout(r, 20));
+          running -= 1;
+          const child = children.get(marker);
+          return child !== undefined && isProcessAlive(child) ? [child] : [];
+        },
+        signal: () => undefined,
+      },
+    });
+    await h.main.waitFor('hello');
+    for (const child of children.values()) process.kill(child, 'SIGKILL');
+    await waitFor(() => running === 0 && ![...children.values()].some(isProcessAlive), 5_000, 'nothing left');
+    most = 0;
+    const opened = [...children.keys()].map((marker) =>
+      h.turn({ sessionKey: `sess-${marker}`, turnId: `${marker}-2` }),
+    );
+    for (const turn of opened) turn.catch(() => undefined); // should this test end before it is opened
+    await Promise.all(opened);
+    expect(h.main.count('channel')).toBe(3);
+    expect(most).toBe(1);
+  });
+
   it('a turn that waits when its control connection goes is not opened on the next one: its token went too', async () => {
     const marker = 'marker-token';
     const child = escapedChild(marker);
