@@ -345,6 +345,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     };
     await run('sess-other', 'other-1');
     const held = run('sess-held', 'held-2');
+    held.catch(() => undefined); // should this test end before it is opened
     await new Promise((r) => setTimeout(r, 1_000));
     expect(h.main.count('channel')).toBe(1); // the other session's
 
@@ -361,7 +362,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
     });
     await h.main.waitFor('hello');
-    void h.turn({ sessionKey: 'sess-token', turnId: 'token-2' });
+    h.turn({ sessionKey: 'sess-token', turnId: 'token-2' }).catch(() => undefined); // nobody opens it
     await new Promise((r) => setTimeout(r, 300)); // it waits
     h.main.dropControl(h.credentials.nodeId);
     await waitFor(() => h.main.count('hello') === 2, 10_000, 'the node back');
@@ -380,7 +381,9 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     h.start();
     await h.main.waitFor('hello');
     const opened = h.turn({ sessionKey: 'sess-any', turnId: 'any-1' });
-    await new Promise((r) => setTimeout(r, 1_000));
+    opened.catch(() => undefined); // should this test end before it is opened
+    await waitFor(() => h.logs.some((line) => line.startsWith(damaged)), 10_000, 'the log to name the file');
+    await new Promise((r) => setTimeout(r, 500));
     expect(h.main.count('channel')).toBe(0);
     const named = h.logs.filter((line) => line.startsWith(`${damaged} cannot be read (`));
     expect(named).toEqual([expect.stringContaining('Remove it once no Claude CLI of an earlier turn runs here')]);

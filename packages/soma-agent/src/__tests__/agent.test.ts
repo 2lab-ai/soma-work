@@ -397,7 +397,13 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
       ['has too many handshakes', () => main.away('503 Service Unavailable')],
       ['has too many handshakes, told after the upgrade', () => main.away('busy')],
       ['takes no nodes', () => main.away('404 Not Found')],
-      ['refuses its key', () => (main.away(undefined), main.refuseAuth(true))],
+      [
+        'refuses its key',
+        () => {
+          main.away(undefined);
+          main.refuseAuth(true);
+        },
+      ],
     ])('it backs off as ever when the main host is there and %s', async (_why, refuse) => {
       const agent = start(TIMING);
       await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
