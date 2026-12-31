@@ -557,6 +557,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           const binding = bindingOf(turnId);
           const mirrorTurn = mirrorTurns.get(turnId);
           mirrorTurns.delete(turnId);
+          const unwanted = new AbortController();
           // #1534 — at the spawn: the owner told (someone else's turn), and the node still the session owner's (V5.5).
           // RN-8 (review R1 of #1627, N3) — the spawn says what the mirror holds only once its claim is made in order
           // (the previous turn on the session settled): the frame waits in the deferred channel until then.
@@ -581,7 +582,13 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
               // #1535 (review round 2 of #1571) — the hub refused the node as offline before anything was sent (no
               // open-channel, no spawn frame): the card may fall back to main. Any other refusal is the turn's error.
               return options.hub
-                .openChannel(placement.nodeId, { sessionKey, turnId, sdkVersion, cliVersion })
+                .openChannel(placement.nodeId, {
+                  sessionKey,
+                  turnId,
+                  sdkVersion,
+                  cliVersion,
+                  unwanted: unwanted.signal,
+                })
                 .catch((error: unknown) => {
                   if ((error as { offline?: unknown } | null)?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
                   throw error;
@@ -611,6 +618,10 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
                 });
             });
           const channel = deferredChannel(opened);
+          // Stopped before the node came: its token is given back now, not when it runs out.
+          channel.onClose((info) => {
+            if (info.neverOpened) unwanted.abort();
+          });
           const split = splitTurnChannel(channel);
           const api = createApiEndpoint({ binding, upstream, models }, (frame) => split.sendTurnFrame(frame), {
             tokens: options.tokens,

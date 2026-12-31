@@ -120,6 +120,8 @@ export const CLOCK_MAX_AGE_MS = 120_000;
  * of an earlier turn of that session still ends there, up to 20 s later (agent 0.7.1, `earlierTurnWaitMs`).
  */
 export const CHANNEL_TOKEN_TTL_MS = 30_000;
+/** Why a channel nobody waits for any more is not opened. */
+const TURN_STOPPED_REASON = 'the turn was stopped before the node came';
 /** Data connections (running turns) one node may hold at once (.prd/42 §3). */
 export const MAX_DATA_CHANNELS_PER_NODE = 32;
 /** Channel tokens one node may hold unused at once (.prd/42 §3): every turn it may run can wait there for an earlier one. */
@@ -263,6 +265,8 @@ export interface ChannelRequest {
   readonly turnId: string;
   readonly sdkVersion: string;
   readonly cliVersion: string;
+  /** Aborted once nobody waits for the channel any more (the turn was stopped): an unused token of it is void then. */
+  readonly unwanted?: AbortSignal;
 }
 
 /** A claimed channel token: the data connection it admits, about to be attached. */
@@ -1245,6 +1249,7 @@ export class RemoteNodeHub {
         new HubRefusedError(`node ${nodeId} holds too many turns it has not confirmed ended — it takes no new one`),
       );
     }
+    if (request.unwanted?.aborted) return Promise.reject(new HubRefusedError(TURN_STOPPED_REASON));
     const channelId = `ch_${randomBytes(12).toString('hex')}`;
     const token = randomBytes(32).toString('base64url');
     // RN-10b — an agent that resumes gets the turn's secret (only once, here); this side keeps its hash.
@@ -1257,6 +1262,14 @@ export class RemoteNodeHub {
         if (pending) this.dropPending(state, pending, 'channel token expired unused', { lost: true });
       }, this.timing.channelTokenTtlMs);
       timer.unref?.();
+      request.unwanted?.addEventListener(
+        'abort',
+        () => {
+          const pending = state.pending.get(channelId);
+          if (pending) this.dropPending(state, pending, TURN_STOPPED_REASON);
+        },
+        { once: true },
+      );
       state.pending.set(channelId, {
         channelId,
         nodeId,

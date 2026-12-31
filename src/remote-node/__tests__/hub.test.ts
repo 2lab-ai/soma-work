@@ -459,6 +459,45 @@ describe('channel tokens (C2 · C3)', () => {
     expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
   });
 
+  // Bot review of #1768 at 114d0a2c: a turn may wait 20 s for its node, and be stopped meanwhile.
+  it('is void once nobody waits for its channel, and its turn no longer counts', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    for (let i = 0; i <= MAX_UNCONFIRMED_TURNS_PER_SESSION; i += 1) {
+      const stop = new AbortController();
+      const promise = main.services.hub.openChannel(node.id, {
+        ...TURN,
+        turnId: `stopped-${i}`,
+        unwanted: stop.signal,
+      });
+      promise.catch(() => undefined);
+      const frame = (await peer.next('open-channel')) as OpenChannelFrame;
+      stop.abort();
+      await expect(promise).rejects.toMatchObject({ message: expect.stringMatching(/stopped/), lost: false });
+      expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
+    }
+    const late = main.services.hub.openChannel(node.id, { ...TURN, unwanted: AbortSignal.abort() });
+    await expect(late).rejects.toThrow(/stopped/);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(peer.frames.filter((f) => f.type === 'open-channel')).toHaveLength(MAX_UNCONFIRMED_TURNS_PER_SESSION + 1);
+  });
+
+  it('… but a channel that is open stays open: its end is the turn’s', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const stop = new AbortController();
+    const promise = main.services.hub.openChannel(node.id, { ...TURN, unwanted: stop.signal });
+    const frame = (await peer.next('open-channel')) as OpenChannelFrame;
+    const socket = new WebSocket(wsUrl(`/agent/channel/${frame.channelId}`), {
+      headers: { authorization: `Bearer ${frame.token}` },
+    });
+    const channel = await promise;
+    stop.abort();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(channel.isClosed).toBe(false);
+    socket.close();
+  });
+
   it('dies with its control generation: after a reconnect the old token is refused (C3)', async () => {
     const node = addNode();
     const first = await accepted(node);

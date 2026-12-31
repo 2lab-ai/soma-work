@@ -420,8 +420,12 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
     const stop = new AbortController();
     const ref = { sessionKey: 'work:C1676:thread', sdkVersion: SDK_VERSION, cliVersion: CLI_VERSION };
+    const unwanted = new AbortController();
+    const request = { ...ref, turnId: 'second', unwanted: unwanted.signal };
+    const channel = deferredChannel(main.services.hub.openChannel(credentials.nodeId, request));
+    channel.onClose(() => unwanted.abort()); // as in `node-turns.ts`: the node finds its token void when it dials
     const second = new RemoteClaudeProcess({
-      channel: deferredChannel(main.services.hub.openChannel(credentials.nodeId, { ...ref, turnId: 'second' })),
+      channel,
       spawn: { cwd: credentials.workRoot, args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'second' },
       abort: stop.signal,
     });

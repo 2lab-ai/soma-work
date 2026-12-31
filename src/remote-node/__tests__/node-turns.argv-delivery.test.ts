@@ -21,6 +21,7 @@ import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import type { ConversationSession } from '../../types';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import { GitCredentials } from '../git-credentials';
+import type { ChannelRequest } from '../hub';
 import { createNodeTurns } from '../node-turns';
 import { TurnTokens } from '../turn-tokens';
 
@@ -41,7 +42,7 @@ const TRACKER = { command: 'node', args: ['/main/app/tracker.js'], env: { TRACKE
 const SLACK_TOKEN = 'xoxb-argv-delivery-test-0001';
 
 let dataDir: string;
-let opened: Array<{ node: RecordingChannel; open: () => void }>;
+let opened: Array<{ node: RecordingChannel; open: () => void; request: ChannelRequest }>;
 /** The node dials a turn's channel only when the test says so (`open`), as one where an earlier turn still ends. */
 let holdChannels: boolean;
 
@@ -61,11 +62,11 @@ function nodeTurns() {
     nodes: () => ({ owner: USER, workRoot: '/Users/owner/soma-work' }),
     notifyOwner: async () => undefined,
     hub: {
-      openChannel: (): Promise<FrameChannel> => {
+      openChannel: (_nodeId: string, request: ChannelRequest): Promise<FrameChannel> => {
         const { main, node } = channelPair();
         return new Promise((resolve) => {
           const open = () => resolve(main);
-          opened.push({ node, open });
+          opened.push({ node, open, request });
           if (!holdChannels) open();
         });
       },
@@ -184,6 +185,7 @@ describe('a stop while the node has not opened the turn’s channel', () => {
     const error = await ended;
     expect(performance.now() - stoppedAt).toBeLessThan(1_000);
     expect(error).toBeInstanceOf(AbortError);
+    expect(turn.request.unwanted?.aborted).toBe(true); // the hub takes its token back
     turn.open(); // the node dials after all
     await waitFor(() => turn.node.isClosed, 'the channel closed unused');
     expect(turn.node.received).toEqual([]);
