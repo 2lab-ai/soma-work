@@ -452,6 +452,15 @@ describe('UserTaskQueue.bypass (먼저 진행)', () => {
 });
 
 describe('UserTaskQueue.cancel and reads', () => {
+  it('projectWaitsFor: a project’s new task in line for a thread, also behind an ordinary message', () => {
+    const h = harness();
+    h.running.set('U1', [taskA]);
+    h.queue.gate(input());
+    expect(h.queue.projectWaitsFor('C1:2.0')).toBe(false);
+    h.queue.gate(input({ message: { user: 'U1', channel: 'C1', ts: '2.1', text: 'x', projectId: 'p-1' } }));
+    expect(['C1:2.0', 'C1:3.0'].map((key) => h.queue.projectWaitsFor(key))).toEqual([true, false]);
+  });
+
   it('cancel takes the entry out of line and says so', () => {
     const h = harness();
     h.running.set('U1', [taskA]);

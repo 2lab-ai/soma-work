@@ -69,6 +69,7 @@ function deps(overrides: Partial<NewTaskLaunchDeps> = {}) {
     getSessionKey: (channel, threadTs) => `${channel}:${threadTs}`,
     hasSession: (key) => sessions.has(key),
     onStartRefused: vi.fn(() => () => {}),
+    keepThread: () => () => {},
     handleMessage: vi.fn(async (event: any) => {
       calls.push('handleMessage');
       // The pipeline creates the session synchronously-ish, then runs the turn.

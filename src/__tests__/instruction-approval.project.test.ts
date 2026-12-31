@@ -3,7 +3,7 @@
  * person's words into an ordinary task (an approval, trust, admin mode).
  */
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAdminUsersCache } from '../admin-utils';
 import { InstructionApprovals } from '../instruction-approval';
 import type { Project } from '../projects/vault';
@@ -28,7 +28,7 @@ const session = (taskId: string, extra: object = {}) => ({
   ...extra,
 });
 
-function approvals(): InstructionApprovals {
+function approvals(over: { postThreadNotice?: () => Promise<void> } = {}): InstructionApprovals {
   return new InstructionApprovals({
     storeFile: path.join(test.dir, 'instruction-approvals.json'),
     getSession: () => session('t-project') as never,
@@ -41,6 +41,7 @@ function approvals(): InstructionApprovals {
     postThreadNotice: async () => {},
     release: async (request) => void released.push(request.requestId),
     broadcast: () => {},
+    ...over,
   });
 }
 
@@ -125,4 +126,29 @@ describe('InstructionApprovals.allows in a project’s task', () => {
     // Nor its owner: the turn is refused with the reason where it would start.
     expect(gate.allows({ sessionKey: KEY, session: session('t-project'), senderId: OWNER })).toBe(false);
   });
+});
+
+it('words let in do not wait for a Slack that does not take the notice of it', async () => {
+  let slow = false;
+  const gate = approvals({ postThreadNotice: async () => (slow ? new Promise(() => {}) : undefined) });
+  const { requestId } = await gate.hold({
+    sessionKey: KEY,
+    project: { id: project.id },
+    thread: { channel: 'C0WORK', threadTs: '100.000' },
+    senderId: OTHER,
+    instruction: { kind: 'message', ts: '100.001', text: 'Paint it', at: 1, event: { channel: 'C0WORK' } },
+  });
+  slow = true;
+  vi.useFakeTimers();
+  try {
+    const answered = gate.answer({ requestId, decision: 'approve', actor: OWNER, surface: 'dashboard' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(released).toEqual([]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(released).toEqual([requestId]);
+    if (answered.ok) await answered.done;
+    expect(gate.newTaskOnItsWay(KEY)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });

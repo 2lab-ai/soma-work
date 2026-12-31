@@ -479,6 +479,9 @@ interface NodeRetryWait {
   readonly since: number;
 }
 
+/** Slack sends a message again within minutes, not later. */
+const NOT_RUN_KEEP_MS = 30 * 60_000;
+
 /**
  * #1535 (review round 3 of #1571) — the line's hold on the node request a message is (its entry's id, `taken` in the
  * task-queue ledger) while the ingress has the message: cleared once the hold ends or is handed back to main.
@@ -2358,6 +2361,13 @@ export class SlackHandler {
         threadTs: event.thread_ts || event.ts,
         user: event.user,
       });
+      return;
+    }
+
+    const waits = this.waitsForItsTask(event);
+    if (waits === 'copy') return;
+    if (waits) {
+      this.tellNotRun(event);
       return;
     }
 
@@ -4372,6 +4382,64 @@ export class SlackHandler {
   }
 
   private readonly startRefusalWaiters = new Map<string, (notice: string) => void>();
+
+  /** A thread was just opened for a project's new task ({@link waitsForItsTask}). Returns what gives it back. */
+  keepThreadForNewTask(sessionKey: string): () => void {
+    this.openingThreads.add(sessionKey);
+    return () => void this.openingThreads.delete(sessionKey);
+  }
+
+  private readonly openingThreads = new Set<string>();
+
+  /**
+   * A thread made for a project's new task is that task's until it starts: while it is opened, while it waits in its
+   * owner's line, and while the project's owner is asked for it. Other words would start ordinary work there first, and
+   * the project's would then join it: outside the project, maybe outside the sandbox (#1758). Asked ahead of the owner's
+   * approval: a yes to words that then do not run would be for nothing.
+   *
+   * `copy`: Slack sent again what was not run.
+   */
+  private waitsForItsTask(event: MessageEvent): boolean | 'copy' {
+    // The task itself, and what an owner's yes sends back into the thread.
+    const route = event.routeContext as { instructionApprovalId?: string } | undefined;
+    if (event.projectId !== undefined || event.synthetic || route?.instructionApprovalId) return false;
+    const told = this.notRun.get(`${event.channel}:${event.ts}`);
+    if (told !== undefined && Date.now() - told < NOT_RUN_KEEP_MS) return 'copy';
+    const sessionKey = this.resolveFollowupSessionKey(event);
+    if (!sessionKey || this.claudeHandler.getSessionByKey?.(sessionKey)) return false;
+    // It is starting: what comes now goes behind it.
+    if (this.occupancy.slotHeld(sessionKey)) return false;
+    const waits =
+      this.openingThreads.has(sessionKey) ||
+      this.instructionApprovals?.newTaskOnItsWay?.(sessionKey) === true ||
+      this.userTaskQueue?.projectWaitsFor?.(sessionKey) === true;
+    // A mention without words may be the first half of one with a file.
+    const bare = !(event.text ?? '').trim() && !event.files?.length;
+    return waits && (bare || this.isQueueableFollowup(event));
+  }
+
+  /**
+   * The messages {@link waitsForItsTask} did not run, by `channel:ts`: their senders were told to send them again, so a
+   * second copy of one from Slack (a mention, then the same with its files) must not run once the task has started.
+   */
+  private readonly notRun = new Map<string, number>();
+
+  private tellNotRun(event: MessageEvent): void {
+    const now = Date.now();
+    for (const [id, at] of this.notRun) if (now - at > NOT_RUN_KEEP_MS) this.notRun.delete(id);
+    this.notRun.set(`${event.channel}:${event.ts}`, now);
+    this.logger.info('A message in the thread of a project’s task that has not started: not run', {
+      channel: event.channel,
+      threadTs: event.thread_ts,
+    });
+    this.show('project thread notice', () =>
+      this.slackApi.postSystemMessage(
+        event.channel,
+        '⏳ 이 스레드에서 시작할 작업이 아직 시작하지 않아서 이 메시지는 실행하지 않았습니다. 작업이 시작한 뒤에 다시 보내 주세요.',
+        { threadTs: event.thread_ts || event.ts },
+      ),
+    );
+  }
 
   /** The new card `sessionKey` may not start (see {@link onStartRefused}): its waiter, once. Never throws. */
   private noteStartRefused(sessionKey: string, notice: string): void {

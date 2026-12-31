@@ -121,6 +121,8 @@ export interface NewTaskLaunchDeps {
    * Returns the unregister.
    */
   onStartRefused(sessionKey: string, refused: (notice: string) => void): () => void;
+  /** Keep the thread just opened for a project's new task from other work until it started. Returns what ends it. */
+  keepThread(sessionKey: string): () => void;
   handleMessage(event: NewTaskEvent, say: NewTaskSay): Promise<unknown>;
   makeSay(channel: string, threadTs: string): NewTaskSay;
   sleep?(ms: number): Promise<void>;
@@ -216,6 +218,8 @@ export async function launchNewTask(
     logger.error('New task: root message failed', { channel, userId, error: reason(error) });
   }
   if (!rootTs) throw new NewTaskError(502, 'Slack 채널에 작업 스레드를 만들지 못했습니다');
+  const sessionKey = deps.getSessionKey(channel, rootTs);
+  const letGo = submission.projectId ? deps.keepThread(sessionKey) : () => {};
   if (onHeader) {
     // The task runs without its echo (the session gets the instruction, the dashboard shows it) —
     // and does not wait on it for long.
@@ -243,6 +247,7 @@ export async function launchNewTask(
       files = await deps.uploadFiles(channel, rootTs, submission.attachments);
     } catch (error) {
       logger.error('New task: attachment upload failed', { channel, rootTs, userId, error: reason(error) });
+      letGo();
       await deps
         .postThreadNotice(
           channel,
@@ -278,7 +283,6 @@ export async function launchNewTask(
     },
   };
   if (files.length > 0) event.files = files;
-  const sessionKey = deps.getSessionKey(channel, rootTs);
 
   // No session ever comes of a refused start: whoever asked is told so instead of waiting for it.
   let refused: string | undefined;
@@ -293,6 +297,7 @@ export async function launchNewTask(
     .then(() => deps.handleMessage(event, deps.makeSay(channel, rootTs)))
     .catch((error: unknown) => {
       failure = { error };
+      letGo();
       logger.error('New task: pipeline failed', { channel, rootTs, userId, error: reason(error) });
       // Before acceptance the HTTP caller hears it; after, only the thread can.
       if (accepted) {
@@ -302,6 +307,8 @@ export async function launchNewTask(
     });
   void run.then(() => {
     settled = true;
+    // Its card has the thread by now, or whoever holds the start knows of it. Not sooner: this answers after a while.
+    letGo();
   });
 
   // 4a. A command that only answers: wait for it to be handled (no session comes), then say where the answer is.

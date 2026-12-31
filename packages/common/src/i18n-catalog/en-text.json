@@ -530,6 +530,7 @@
   "⏳ 스레드 전체 삭제를 시작합니다…": "⏳ Starting to delete the entire thread…",
   "⏳ 승인 대기 중입니다. 관리자에게 요청이 전달되었습니다.": "⏳ Awaiting approval. Your request has been sent to an admin.",
   "⏳ 아직 승인 대기 중입니다. 관리자의 승인을 기다려주세요.": "⏳ Still awaiting approval. Please wait for an admin to approve.",
+  "⏳ 이 스레드에서 시작할 작업이 아직 시작하지 않아서 이 메시지는 실행하지 않았습니다. 작업이 시작한 뒤에 다시 보내 주세요.": "⏳ The task this thread was opened for has not started yet, so this message was not run. Send it again once the task has started.",
   "⏳ 이 스레드의 {0} 요청은 이미 대기 중입니다 (대기 순번 {1}). 앞선 {2}가 끝나면 자동으로 시작합니다.": "⏳ This thread's {0} request is already waiting (queue position {1}). It will start automatically when the preceding {2} finishes.",
   "⏳ 이 스레드의 {0} 요청이 이미 선택을 기다리고 있습니다 — 위 카드에서 취소 또는 대기를 골라주세요.": "⏳ This thread's {0} request is already awaiting your choice — choose cancel or wait on the card above.",
   "⏳ 이 작업의 소유자가 승인하면 답이 전달됩니다 — 소유자에게 승인을 요청했습니다.": "⏳ Your answer is delivered once this task's owner approves — the owner has been asked for approval.",

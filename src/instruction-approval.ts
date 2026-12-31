@@ -277,6 +277,9 @@ function heldKey(held: HeldInstruction): string | undefined {
   return held.kind === 'message' ? `m:${held.ts}` : undefined;
 }
 
+/** How long an approved message waits for Slack to show the answer to the request. */
+const SHOWN_WAIT_MS = 5_000;
+
 export class InstructionApprovals {
   private readonly requests: Map<string, InstructionApprovalRequest>;
   private readonly now: () => number;
@@ -705,7 +708,24 @@ export class InstructionApprovals {
     }
     this.deps.broadcast?.();
     logger.info('Instruction approval answered', { requestId, decision, surface, held: request.held.length });
-    return { ok: true, decision, request, done: this.afterAnswer(request, notes) };
+    if (request.status === 'approved') this.letIn.add(requestId);
+    const done = this.afterAnswer(request, notes).finally(() => this.letIn.delete(requestId));
+    return { ok: true, decision, request, done };
+  }
+
+  /** The requests let in whose words are on their way back into their thread (`afterAnswer`). */
+  private readonly letIn = new Set<string>();
+
+  /**
+   * Whether this thread is that of a project's new task whose owner is asked, or has said yes and its words are on
+   * their way back. Not when the project is gone by now: then nothing comes of it.
+   */
+  newTaskOnItsWay(sessionKey: string): boolean {
+    for (const r of this.requests.values()) {
+      if (r.sessionKey !== sessionKey || !r.projectId || r.taskId) continue;
+      if (this.letIn.has(r.requestId) || (this.isLive(r) && this.stillThere(r, undefined))) return true;
+    }
+    return false;
   }
 
   /** Is there still something to run the words in: the owner's session, or a project of theirs that takes work? */
@@ -750,7 +770,7 @@ export class InstructionApprovals {
     const view = this.viewOf(request);
     const thread = this.threadOf(request);
     const resolvedDm = withNotes(buildInstructionApprovalResolvedDm(view), notes);
-    await Promise.all([
+    const shown = Promise.all([
       ...this.dmRefsOf(request).map((ref) =>
         this.bestEffort('DM rewrite', () => this.deps.updateDm?.(ref, resolvedDm)),
       ),
@@ -760,6 +780,8 @@ export class InstructionApprovals {
           )
         : undefined,
     ]);
+    // The words do not wait for a Slack that takes its time.
+    await Promise.race([shown, new Promise((resolve) => setTimeout(resolve, SHOWN_WAIT_MS).unref?.())]);
     for (const held of request.held) {
       if (held.kind === 'message') {
         const target = { channel: String(held.event.channel ?? request.channel ?? ''), ts: held.ts };
