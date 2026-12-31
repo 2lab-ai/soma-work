@@ -579,7 +579,7 @@ const CASES: Case[] = [
       ],
     ],
   ],
-  ['다 니가 판단해서 진행해서 배포해', '메일 API 작업이 병합할지 물었습니다.', [[merge(82, '메일 API'), true]]],
+  ['다 니가 판단해서 진행해서 배포해', '메일 API 작업이 병합할지 물었습니다.', [[merge(83, '메일 API'), true]]],
   // What they said before the task asked, against the very call; and one the bot itself advises against.
   ['npm 설치는 알아서 해', '', [[permission('Bash: npm ci'), true], [permission('Bash: npm publish'), false]]],
   [
@@ -606,7 +606,7 @@ const CASES: Case[] = [
     '',
     [
       [{ ...act('게시할까요?\n→ yes', '메일 API'), kind: 'answer' }, true],
-      [merge(82, '메일 API'), false],
+      [merge(83, '메일 API'), false],
     ],
     '',
     { standing: true },
