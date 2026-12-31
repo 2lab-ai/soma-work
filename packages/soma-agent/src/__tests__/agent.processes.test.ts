@@ -15,7 +15,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { toWireData } from '@soma/remote-node/frames';
-import { isProcessAlive, ProcessListError, sessionMembers } from '@soma/remote-node/process-tree';
+import { isProcessAlive, ProcessListError, processTableAsync, sessionMembers } from '@soma/remote-node/process-tree';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   type AgentHarness,
@@ -235,6 +235,52 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(createCliProcessLedger(h.paths.run).list()).toEqual([{ ...before, noted: [[child, started]] }]);
   });
 
+  it('… also what a look still under way at the CLI’s end finds, when that end cannot be confirmed', async () => {
+    let look: () => void = () => undefined;
+    const looked = new Promise<void>((resolve) => (look = resolve));
+    let seen: readonly number[] = [];
+    let runs = false;
+    h.start({
+      processes: {
+        listSession: failingList,
+        table: async () => {
+          const rows = await processTableAsync();
+          if (runs && seen.length === 0) {
+            seen = rows.map((row) => row.pid);
+            await looked;
+          }
+          return rows;
+        },
+      },
+    });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-helper', turnId: 'helper-4' });
+    runs = true;
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'helper'),
+      args: ['helper'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
+    const { pid, child } = JSON.parse(turn.stdout()) as { pid: number; child: number };
+    strays.push(child);
+    const started = processStartTime(child);
+    await waitFor(() => seen.includes(child), 15_000, 'a look that saw the helper');
+    process.kill(pid, 'SIGKILL'); // not through the channel: that would look first
+    await waitFor(() => !isProcessAlive(pid), 5_000, 'the CLI to end');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(createCliProcessLedger(h.paths.run).list()[0]).not.toHaveProperty('noted');
+    look();
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    expect(turn.exit()).toMatchObject({ cleared: false });
+    expect(createCliProcessLedger(h.paths.run).list()).toEqual([
+      expect.objectContaining({ pid, noted: [[child, started]] }),
+    ]);
+  });
+
   // An agent that is killed while the executor still waits for the end leaves this record to the next one.
   it('… and before the first signal of that end: a sweep that has only the record then finds the helper too', async () => {
     h.start({ timing: { ...FAST, killGraceMs: 20_000 } });
@@ -256,8 +302,8 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     }
   });
 
-  /** A CLI that has just ended and left a helper in a session of its own, without the marker, that ignores SIGTERM. */
-  async function stubbornHelper(turnId: string): Promise<{ pid: number; child: number }> {
+  /** A CLI with a helper in a session of its own, without the marker, that ignores SIGTERM; `ended`: the CLI just went. */
+  async function stubbornHelper(turnId: string, ended = true): Promise<{ pid: number; child: number }> {
     const { channel, turn } = await h.turn({ sessionKey: 'sess-helper', turnId });
     channel.send({
       type: 'spawn',
@@ -270,17 +316,23 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
     const pids = JSON.parse(turn.stdout()) as { pid: number; child: number };
     strays.push(pids.child);
+    if (!ended) return pids;
     // The CLI goes, its helper stays and does not hear SIGTERM: the executor waits out its grace.
     channel.send({ type: 'kill', signal: 'SIGTERM' });
     await waitFor(() => !isProcessAlive(pids.pid), 15_000, 'the CLI to end');
     return pids;
   }
 
-  it('revoked: a helper only the executor had seen is ended with the CLI, before the agent leaves', async () => {
+  it.each([
+    ['its end still under way', true],
+    ['still running', false],
+  ])('revoked: a helper only the executor had seen is ended with the CLI, before the agent leaves: %s', async (_when, ended) => {
     const agent = h.start({ timing: { ...FAST, killGraceMs: 20_000 } });
     await h.main.waitFor('hello');
-    const { child } = await stubbornHelper('helper-2');
-    expect(isProcessAlive(child)).toBe(true);
+    const { pid, child } = await stubbornHelper('helper-2', ended);
+    // Let the executor's own look (its output starts one) see the helper: on the record it is only once the CLI ends.
+    if (!ended) await new Promise((r) => setTimeout(r, 1_500));
+    expect([isProcessAlive(pid), isProcessAlive(child)]).toEqual([!ended, true]);
     h.main.revoke(h.credentials.nodeId);
     expect(await agent.done).toBe(EXIT_REVOKED);
     expect(isProcessAlive(child)).toBe(false);

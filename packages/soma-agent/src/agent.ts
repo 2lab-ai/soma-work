@@ -1148,6 +1148,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
         if (inner.isClosed) made.release();
         return made.args;
       },
+      listProcesses: hooks.table,
       listSession: hooks.listSession,
       findMarked: hooks.findMarked,
       killGraceMs: timing.killGraceMs,
