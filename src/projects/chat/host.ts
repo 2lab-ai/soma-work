@@ -58,13 +58,13 @@ export interface ChatHostDeps {
   goesOn(sessionKey: string): boolean;
   /** The call a pending permission of this session is about, when it is there and asked of this person. */
   callOf(sessionKey: string, approvalId: string, userId: string): ReturnType<ChatHost['callOf']>;
-  permit(
+  answerCall(
     sessionKey: string,
     approvalId: string,
     userId: string,
     decision: 'approve' | 'deny',
     said?: string,
-  ): ReturnType<ChatHost['permit']>;
+  ): ReturnType<ChatHost['answerCall']>;
   /** What was sent from this conversation, the newest first. */
   sentFrom(conversationId: string): readonly SessionArtifact[];
   /** The task that runs in this thread, once it has a card. */
@@ -128,56 +128,50 @@ function questionText(
     .join('\n\n');
 }
 
-export function waitOf({ session, card }: { session: LiveSession; card: Card }): TaskWait | undefined {
+/** What a task waits for a person with, the one that is answered first at the front. */
+export function waitsOf({ session, card }: { session: LiveSession; card: Card }): TaskWait[] {
   const by = session.currentInitiatorId ? { by: session.currentInitiatorId } : {};
-  const permission: DashboardPermissionRequest | undefined = card.pendingPermissions?.[0];
-  if (permission) {
-    const text = [permission.toolName, permission.irreversible].filter(Boolean).join(' · ');
-    // Only the one it was raised for may answer it.
-    const asked = permission.requesterId ? { by: permission.requesterId } : by;
-    return { kind: 'permission', id: permission.approvalId, text, at: permission.createdAt, ...asked };
-  }
+  const waits: TaskWait[] = (card.pendingPermissions ?? []).map(
+    ({ approvalId, toolName, irreversible, createdAt, requesterId }: DashboardPermissionRequest) => ({
+      kind: 'permission',
+      id: approvalId,
+      text: [toolName, irreversible].filter(Boolean).join(' · '),
+      at: createdAt,
+      // Only the one it was raised for may answer it.
+      ...(requesterId ? { by: requesterId } : by),
+    }),
+  );
   // Neither is a question in words: a person decides them on the task's card.
   const goal = card.pendingGoalDecision;
-  if (goal)
-    return {
-      kind: 'permission',
-      id: goal.decisionId,
-      text: 'whether its goal goes on after so many turns',
-      told: true,
-      on: 'goal',
-    };
-  if (session.taskPlan?.state === 'awaiting' && session.activityState !== 'working') {
-    return {
-      kind: 'permission',
-      id: `plan:${session.taskPlan.revision}`,
-      text: 'whether its plan may start',
-      on: 'plan',
-    };
+  if (goal) {
+    const text = 'whether its goal goes on after so many turns';
+    waits.push({ kind: 'permission', id: goal.decisionId, text, told: true, card: 'goal' });
+  }
+  const { taskPlan: plan } = session;
+  if (plan?.state === 'awaiting' && session.activityState !== 'working') {
+    const text = 'whether its plan may start';
+    waits.push({ kind: 'permission', id: `plan:${plan.revision}`, text, at: plan.updatedAt, card: 'plan' });
   }
   const { pendingChoice, pendingQuestion, questionTurnId } = session.actionPanel ?? {};
   const question = pendingQuestion ?? pendingChoice?.question;
-  if (session.activityState !== 'waiting' || !question) return undefined;
+  if (session.activityState !== 'waiting' || !question) return waits;
   // Of a form that Slack shows in parts only those that are still open.
-  const text = questionText(question, (all) => openQuestionsOf(session as ConversationSession, all));
+  const all = questionText(question);
+  const text = questionText(question, (each) => openQuestionsOf(session as ConversationSession, each));
   // By the turn that asked: the same words asked again are another question.
-  const id =
-    pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(questionText(question)).digest('hex');
-  const all = question.type === 'user_choices' ? question.questions : [question];
-  const reversible = all.some((each) => each.reversible === false)
+  const id = pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(all).digest('hex');
+  const at = pendingChoice ? { at: pendingChoice.createdAt } : {};
+  const asked = question.type === 'user_choices' ? question.questions : [question];
+  const reversible = asked.some((each) => each.reversible === false)
     ? { reversible: false }
-    : all.every((each) => each.reversible === true)
+    : asked.every((each) => each.reversible === true)
       ? { reversible: true }
       : {};
-  return {
-    kind: 'question',
-    id,
-    text,
-    ...(pendingChoice ? { at: pendingChoice.createdAt } : {}),
-    ...reversible,
-    ...by,
-  };
+  waits.push({ kind: 'question', id, text, ...(all === text ? {} : { all }), ...at, ...reversible, ...by });
+  return waits;
 }
+
+export const waitOf = (live: Parameters<typeof waitsOf>[0]): TaskWait | undefined => waitsOf(live)[0];
 
 /** The channel, model and effort of a new task: the project's own where the person can use them, else their own. */
 function placeOf(project: Project, context: NewTaskContext) {
@@ -227,13 +221,13 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       const live = deps.live(taskId);
       return live && deps.callOf(live.key, approvalId, userId);
     },
-    permit: async (taskId, approvalId, userId, decision, said) => {
+    answerCall: async (taskId, approvalId, userId, decision, said) => {
       const live = deps.live(taskId);
       if (!live) return { ok: false, gone: true, message: 'The task is closed.' };
-      return deps.permit(live.key, approvalId, userId, decision, said);
+      return deps.answerCall(live.key, approvalId, userId, decision, said);
     },
     now: (task) => taskNowOf(task, deps.live(task.taskId)),
-    ask: async (userId, project, task, { method, path, body }) => {
+    request: async (userId, project, task, { method, path, body }) => {
       const key = deps.live(task.taskId)?.key ?? '';
       const url = path.startsWith('/api')
         ? path.replace(':project', encodeURIComponent(project.id))
@@ -259,6 +253,10 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
           if (stored) return [{ ...about, artifact: { id, conversationId } }];
           return url ? [{ ...about, url }] : [];
         });
+    },
+    waitsOf: (taskId) => {
+      const live = deps.live(taskId);
+      return live ? waitsOf(live) : [];
     },
     lastAnswer: async (taskId) => {
       const conversationId = conversationOf(taskId);

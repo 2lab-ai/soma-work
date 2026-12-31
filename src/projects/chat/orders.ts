@@ -30,8 +30,10 @@ export interface OrderInput {
   runId: string;
   rootPostId: string;
   words: string;
-  /** `words` are the part of the person's message that is for this task: another part is another order. */
-  part?: true;
+  /** Only a person's own words go: `some` of their message, and another part is another order, or `all` of it. */
+  part?: 'some' | 'all';
+  /** What whoever gives those words has read all the same. */
+  read?: string[];
   userId: string;
   /** The language of the page a suggestion was pressed on, or of the order it follows from. */
   lang?: DisplayLang;
@@ -120,8 +122,6 @@ export class OrderDesk {
     const tasks = byNumber(this.host.board(project));
     return about.every((name) => {
       const order = tasks.has(name) ? undefined : this.chat.read().orders.find((each) => hiddenName(each) === name);
-      // Never made: nothing of the message is there.
-      if (order?.state === 'refused') return true;
       const { userId: ownerId, channelId } = order ?? {};
       const other = tasks.get(name) ?? (ownerId && channelId ? { taskId: name, ownerId, channelId } : undefined);
       // One nothing is known of any more goes nowhere.
@@ -138,7 +138,7 @@ export class OrderDesk {
   private async once(project: Project, input: OrderInput, known = input.context): Promise<OrderGiven> {
     const { task, context, answers, about: read, part, leave, ...given } = input;
     const target = task ? task.taskId : `new:${sameWords(input.title)}`;
-    const ofPart = part && !answers ? [input.words.replace(/\s+/g, ' ')] : [];
+    const ofPart = part === 'some' && !answers ? [input.words.replace(/\s+/g, ' ')] : [];
     const key = createHash('sha256')
       .update(JSON.stringify([input.rootPostId, target, answers ?? sameWords(known ?? ''), ...ofPart]))
       .digest('hex');

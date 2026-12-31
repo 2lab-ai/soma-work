@@ -24,6 +24,8 @@ export interface TaskWait {
   /** The one that is open now: another one has another id. */
   id: string;
   text: string;
+  /** Of a form that is answered in part, also what is over: what it asked about is asked of all of it. */
+  all?: string;
   /** When it was asked, where that is known. */
   at?: number;
   /** Who is asked: whose words the turn works on, where that is known. */
@@ -33,7 +35,7 @@ export interface TaskWait {
   /** A question whose answer the task itself says can, or cannot, be taken back. */
   reversible?: boolean;
   /** No call of a tool: whether the task's goal goes on, or its plan may start. */
-  on?: 'goal' | 'plan';
+  card?: 'goal' | 'plan';
 }
 
 /** What came of the project's answer to a permission. */
@@ -67,7 +69,7 @@ export interface ChatHost {
   /** What the permission a task waits for would run, for the one it is asked of. */
   callOf(taskId: string, approvalId: string, userId: string): Promise<(PermissionCall & { tool: string }) | undefined>;
   /** Answer it for that person: as the project, which its record says. `said`: their words it rests on. */
-  permit(
+  answerCall(
     taskId: string,
     approvalId: string,
     userId: string,
@@ -77,13 +79,15 @@ export interface ChatHost {
   /** How the task stands now, for what can be done with it. One that is over has no `sessionKey`. */
   now(task: ProjectTaskView): TaskNow;
   /** Ask one of the bot's own routes what this person's page would ask it, with their rights and no more. */
-  ask(userId: string, project: Project, task: ProjectTaskView, ask: Ask): Promise<Asked>;
+  request(userId: string, project: Project, task: ProjectTaskView, ask: Ask): Promise<Asked>;
   /** This person's tasks that are in no project. */
   outside(userId: string): OutsideTask[];
   takeIn(project: Project, taskId: string, by: string): Promise<Asked>;
   takeOut(project: Project, taskId: string, by: string): Asked;
   /** The files and pages a task has sent, the newest first. */
   madeBy(taskId: string): ChatResult[];
+  /** All it waits with; the first is the one that is answered first. */
+  waitsOf(taskId: string): TaskWait[];
   /** The task's last whole answer. Throws when it cannot be read. */
   lastAnswer(taskId: string): Promise<{ text: string; clipped: boolean } | undefined>;
   /** What was last said to it, by whom, the newest last. Throws when it cannot be read. */

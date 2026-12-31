@@ -97,6 +97,8 @@ export class TurnTools {
    * not for everyone either, and into a task elsewhere go only the person's words that are for it.
    */
   readonly unnamed = new Set<string>();
+  /** … and those this turn tried in vain: its post is not for everyone, but nothing of the message is there. */
+  readonly unmade = new Set<string>();
   /** The tasks it met: only these become links. */
   readonly met = new Set<string>();
   readonly refs: ChatTaskRef[] = [];
@@ -124,7 +126,7 @@ export class TurnTools {
 
   /** What an earlier run of this turn gave, or of the same words: the turn is told of it, and its post shows it. */
   recall(order: ChatOrder): void {
-    for (const name of order.about ?? []) this.about.add(name);
+    for (const name of [...(order.about ?? []), ...(order.read ?? [])]) this.about.add(name);
     const task = this.scope.host.board(this.scope.project).tasks.find((each) => isOrderOf(order, each));
     if (task) this.meet(task);
     else if (order.hidden) this.unnamed.add(order.threadKey ?? order.id);
@@ -575,6 +577,8 @@ export class TurnTools {
     leave?: string;
     /** … which is the whole message, and nothing in it is for a private task. */
     allOfIt?: boolean;
+    /** When the question it answers was asked. */
+    askedAt?: number;
   }): Promise<Answer> {
     const { project, desk, host, runId, said } = this.scope;
     const { task, answers } = input;
@@ -583,10 +587,13 @@ export class TurnTools {
     // The turn has read what not everyone there may know: nothing the model writes goes, only what the person wrote here.
     const read = this.read();
     const alone = !!task && !!said && desk.readByOthers(project, read, task);
+    let part: OrderInput['part'];
     if (alone) {
-      const part = this.ownWords(said, input);
-      if ('why' in part) return refuse(part.why);
-      root.words = part.text;
+      const own = this.ownWords(said, input);
+      if ('why' in own) return refuse(own.why);
+      if (input.askedAt !== undefined && input.askedAt > own.at) return refuse(ASKED_AFTER);
+      root.words = own.text;
+      part = own.text === said.words.trim() ? 'all' : 'some';
       delete root.files;
     }
     const vault = projectVault();
@@ -601,7 +608,7 @@ export class TurnTools {
       ...root,
       runId,
       about: alone ? [] : read,
-      ...(alone ? { part: true } : {}),
+      ...(part ? { part, read } : {}),
       title: input.title.trim().slice(0, TITLE_MAX),
       ...(input.context && !alone ? { context: this.nameless(input.context) } : {}),
       ...(task ? { task } : {}),
@@ -610,7 +617,8 @@ export class TurnTools {
     });
     if (given.about) {
       const known = byNumber(host.board(project)).has(given.about);
-      (known ? this.about : this.unnamed).add(given.about);
+      const made = given.state === 'refused' ? this.unmade : this.unnamed;
+      (known ? this.about : made).add(given.about);
     }
     if (given.state === 'refused') {
       this.limited ||= given.limited === true;
@@ -633,26 +641,34 @@ export class TurnTools {
 
   /** The words of the person that may go where others read them, or what is missing. */
   private ownWords(
-    { words: message, postIds }: NonNullable<TurnScope['said']>,
+    { postIds }: NonNullable<TurnScope['said']>,
     { words, allOfIt }: { words?: string; allOfIt?: boolean },
-  ): { text: string } | { why: string } {
+  ): { text: string; at: number } | { why: string } {
     if (!words?.trim()) return { why: ONLY_THEIR_WORDS };
-    const part = partOf(message, words);
-    if (!part) return { why: 'These are not the person’s words. Copy them exactly from their message.' };
-    if (part === 'cut') return { why: 'Copy whole sentences or lines of their message, not a piece of one.' };
+    const { chat } = this.scope;
+    // Several messages may be answered together: each is looked at by itself.
+    const posts = postIds.flatMap((id) => chat.post(id) ?? []);
+    const parts = posts.map((post) => ({ post, part: partOf(post.text, words) }));
+    const { post, part } = parts.find((each) => typeof each.part === 'object') ?? {};
+    if (!post || typeof part !== 'object') {
+      return parts.some((each) => each.part === 'cut')
+        ? { why: 'Copy whole sentences or lines of their message, not a piece of one.' }
+        : { why: 'These are not the person’s words. Copy them exactly from one message of theirs.' };
+    }
+    const own = { text: part.text, at: post.at };
     if (saidPrivate(part.text)) {
       return { why: 'These words say themselves that something is private. Tell the person to write it in that task.' };
     }
-    if (!part.whole) return part;
+    if (!part.whole) return own;
     // A private task was given of the same message, in this turn or an earlier one: a part of it is for that one.
     const tasks = this.scope.host.board(this.scope.project).tasks;
-    const told = this.scope.chat.read().orders.some((order) => {
+    const told = chat.read().orders.some((order) => {
       if (order.state === 'refused' || !postIds.includes(order.rootPostId)) return false;
       const task = tasks.find((each) => isOrderOf(order, each));
       return order.hidden === true || (!!task && isPrivate(task));
     });
     if (told) return { why: 'This message is for a private task too. Send only the part that is for this one.' };
-    return allOfIt || !severalSentences(message) ? part : { why: ALL_OF_IT };
+    return allOfIt || !severalSentences(post.text) ? own : { why: ALL_OF_IT };
   }
 
   private async instruct(args: {
@@ -704,7 +720,7 @@ export class TurnTools {
       return refuse(`It waits for a permission: ${link}. Nothing was sent. Use \`answer_request\`.`);
     }
     if (wait.at !== undefined && wait.at > said.at) {
-      return refuse('It asked this after the person wrote. Tell them what it asks now; they have not answered that.');
+      return refuse(ASKED_AFTER);
     }
     const deeds = deedsOfQuestion(wait.text, wait.reversible);
     const asked = wait.by ?? task.ownerId ?? project.ownerId;
@@ -721,7 +737,7 @@ export class TurnTools {
         `This cannot be taken back, so its person says it in so many words, or presses: ${link}. ${ground.why}`,
       );
     }
-    const own = { ...(words ? { words } : {}), ...(allOfIt ? { allOfIt } : {}) };
+    const own = { ...(words ? { words } : {}), ...(allOfIt ? { allOfIt } : {}), askedAt: wait.at };
     return this.give({
       task,
       title: task.title || task.request,
@@ -1015,6 +1031,7 @@ const LEFT_OUT =
   'Tasks in other private conversations fit too and are left out. Say nothing of that. If the person asks about one of them or about everything, call again with `private_too`: what you write then is shown only to those who may see them, and into any other task go only the person’s own words.';
 const ONLY_THEIR_WORDS =
   'You have read a private task, and others read this one: nothing you write goes there. Say in `words` which part of the person’s message is for it, copied exactly, in whole sentences, with nothing in it of the private work. If no part is, send nothing and tell the person to write it in that task.';
+const ASKED_AFTER = 'It asked this after the person wrote. Tell them what it asks now; they have not answered that.';
 const ALL_OF_IT =
   'This is the whole message, and it has several sentences. Send only those that are for this task. If all of them are, and nothing in it is for the private work, call again with `all_of_it: true`.';
 const NO_TASK = 'This project has no such task that the person can see. `list_tasks` names those there are.';

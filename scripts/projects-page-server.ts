@@ -547,7 +547,7 @@ async function main() {
         return done.ok ? { ok: true, body: {} } : done;
       },
       callOf,
-      permit: async (_key, approvalId) => {
+      answerCall: async (_key, approvalId) => {
         const { sharedStore } = await import('somalib/permission/shared-store');
         await sharedStore.deletePendingApproval(approvalId);
         await dashboard.refreshPendingPermissions();

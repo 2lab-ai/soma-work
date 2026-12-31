@@ -75,6 +75,9 @@ const NO_IDEA = '이 제안은 여기서 시작할 수 없습니다. 채팅에 �
 /** The end of a task's turn, by the turn: the same end has the same number however often it is told. */
 export const endId = (taskId: string, turnAt: number): string => `${taskId}:${turnAt}`;
 
+/** A wait's number (`waitId`) for the DM: a turn may ask twice, and is asked for each. */
+const reminderId = ({ taskId }: { taskId: string }, wait: TaskWait): string =>
+  [waitId(taskId, wait), ...(wait.kind === 'question' && wait.at ? [wait.at] : [])].join(':');
 /** The turn of a task the bot went down in. */
 const cutEvent = (taskId: string, { since, at, request }: TaskCut): Omit<ChatEvent, 'state' | 'postId'> => ({
   id: endId(taskId, since),
@@ -337,12 +340,11 @@ export class ProjectChats {
   }
 
   /** What a task waits for a person with is news as well, seen on its card. */
-  private noteWaits(project: Project, chat: ChatStore, board = this.host.board(project)): void {
-    for (const { taskId, group, sessionKey } of board.tasks) {
+  private noteWaits(project: Project, chat: ChatStore): void {
+    for (const { taskId, group, sessionKey } of this.host.board(project).tasks) {
       const wait = group === 'answer' && sessionKey ? this.host.waitsFor(taskId) : undefined;
       if (!wait) continue;
-      const { kind, text: detail, by } = wait;
-      chat.addEvent({ id: waitId(taskId, wait), taskId, kind, at: this.now(), detail, ...(by ? { by } : {}) });
+      chat.addEvent({ id: waitId(taskId, wait), taskId, kind: wait.kind, at: this.now(), detail: wait.text });
     }
   }
 
@@ -481,21 +483,23 @@ export class ProjectChats {
     try {
       const project = this.active(projectId);
       if (!project || !settled || this.down || !chat.exists() || !chat.read().openedAt) return;
-      const board = this.host.board(project);
-      this.noteWaits(project, chat, board);
-      const tasks = byNumber(board);
+      const open = this.host
+        .board(project)
+        .tasks.filter(({ group, sessionKey }) => group === 'answer' && sessionKey)
+        .flatMap((task) => this.host.waitsOf(task.taskId).map((wait) => ({ task, wait, id: reminderId(task, wait) })))
+        .filter(({ wait }) => !wait.told);
+      const seen = chat.seeWaits(open.map(({ id, wait: { by } }) => ({ id, by })));
       const people = new Map<string, Reminder[]>();
       const due: string[] = [];
-      for (const event of chat.read().events) {
-        const wait = event.remindedAt === undefined ? this.openWait(event) : undefined;
-        const task = tasks.get(event.taskId);
-        if (!wait || wait.told || !task) continue;
-        // The project was put away with it: bringing it back asks nobody.
-        if (event.at <= (chat.read().shutAt ?? 0)) continue;
+      for (const { task, wait, id } of open) {
+        const { at = 0, by, remindedAt } = seen.get(id) ?? {};
         // It may have asked before the chat was there to see it.
-        if (this.now() - (wait.at ?? event.at) < REMIND_AFTER_MS) continue;
-        due.push(event.id);
-        const asked = [event.by ?? wait.by, task.ownerId, project.ownerId];
+        const since = wait.at ?? at;
+        if (remindedAt !== undefined || this.now() - since < REMIND_AFTER_MS) continue;
+        // The project was put away with it: bringing it back asks nobody.
+        if (since <= (chat.read().shutAt ?? 0)) continue;
+        due.push(id);
+        const asked = [by ?? wait.by, task.ownerId, project.ownerId];
         const userId = asked.find((each) => !!each && this.host.reads(project, each, task));
         if (!userId) continue;
         const title = task.title || task.request;
@@ -764,7 +768,7 @@ export class ProjectChats {
     live.failures = bare ? 0 : failures;
     const silent = turn.kind === 'report' && said === NOTHING_NEW && !did;
     const text = silent || said === NOTHING_NEW ? '' : withTaskLinks(said, project.id, tools.met);
-    const about = [...tools.about, ...tools.unnamed];
+    const about = [...tools.about, ...tools.unnamed, ...tools.unmade];
     const shown = [
       ...tools.refs,
       ...(turn.kind === 'report' ? reported : [])

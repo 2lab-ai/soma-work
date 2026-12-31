@@ -77,8 +77,8 @@ export async function requestOf(scope: RequestScope, task: ProjectTaskView): Pro
   if (!wait) return undefined;
   const asked = wait.by ?? task.ownerId ?? project.ownerId;
   const press = { wait, asked, whose: 'press' as const, deeds: ['other' as const] };
-  if (wait.on) {
-    return speaksFor(scope, task, asked) ? { wait, asked, whose: 'words', deeds: [YES_TO[wait.on].deed] } : press;
+  if (wait.card) {
+    return speaksFor(scope, task, asked) ? { wait, asked, whose: 'words', deeds: [YES_TO[wait.card].deed] } : press;
   }
   if (wait.kind === 'question') {
     if (!speaksFor(scope, task, asked)) return press;
@@ -207,8 +207,8 @@ export async function answerRequest(
   if (wait.kind === 'permission' && !decision) return no('Answer a permission with `approve` or `deny`.');
   if (!answer) return no('Say what the answer is.');
   // To say no to a call undoes nothing; a goal or a plan is given up with it.
-  const free = whose === 'project' || (wait.kind === 'permission' && decision === 'deny' && !wait.on);
-  const wanted = wait.on && decision === 'deny' ? (['cancel'] as const) : deeds;
+  const free = whose === 'project' || (wait.kind === 'permission' && decision === 'deny' && !wait.card);
+  const wanted = wait.card && decision === 'deny' ? (['cancel'] as const) : deeds;
   const copied = given.theirWords?.trim();
   if (!free && !copied) return no(`Copy in \`their_words\` where they said it. ${LEFT}`);
   const found = copied
@@ -243,12 +243,12 @@ export async function answerRequest(
     chat.decide(event, { ...decided, state });
     return state === 'done' ? { ok: true, eventId } : { ok: false, why, eventId };
   };
-  if (decision && wait.on) {
-    const done = await doAct(host, project, asked, YES_TO[wait.on][decision === 'approve' ? 'yes' : 'no'], task);
+  if (decision && wait.card) {
+    const done = await doAct(host, project, asked, YES_TO[wait.card][decision === 'approve' ? 'yes' : 'no'], task);
     return done.ok ? settle('done') : settle('lost', done.message);
   }
   if (decision && wait.kind === 'permission') {
-    const done = await host.permit(task.taskId, wait.id, asked, decision, found?.words);
+    const done = await host.answerCall(task.taskId, wait.id, asked, decision, found?.words);
     return done.ok ? settle('done') : settle('lost', done.message);
   }
   const sent = await desk.give(project, {

@@ -30,12 +30,12 @@ export async function doAct(
   if (!now.sessionKey && !now.line && name !== 'reopen') return no(OVER);
   let known: Record<string, unknown> | undefined;
   if (act.first) {
-    const read = await host.ask(userId, project, task, act.first(now));
+    const read = await host.request(userId, project, task, act.first(now));
     if (!read.ok) return read;
     known = read.body;
   }
   const ask = act.ask(now, args, known);
-  return typeof ask === 'string' ? no(ask) : host.ask(userId, project, task, ask);
+  return typeof ask === 'string' ? no(ask) : host.request(userId, project, task, ask);
 }
 
 const TEXT_MAX = 12_000;
@@ -55,7 +55,7 @@ export async function readPart(
   task: ProjectTaskView,
   before?: string,
 ): Promise<Asked> {
-  const get = (path: string) => host.ask(userId, project, task, { method: 'GET', path });
+  const get = (path: string) => host.request(userId, project, task, { method: 'GET', path });
   const conversation = task.conversationId && `/api/dashboard/session/${encodeURIComponent(task.conversationId)}`;
   const found = (read: Asked, body: (body: Record<string, unknown>) => Record<string, unknown>): Asked =>
     read.ok ? { ok: true, body: body(read.body) } : read;

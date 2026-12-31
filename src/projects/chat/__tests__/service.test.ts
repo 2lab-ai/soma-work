@@ -62,7 +62,7 @@ let waits: Map<string, TaskWait>;
 /** What the permission a task waits for would run, by task; and how each was answered. */
 let calls: Map<string, NonNullable<Awaited<ReturnType<ChatHost['callOf']>>>>;
 let permitted: { taskId: string; userId: string; decision: string; said?: string }[];
-let permit: () => Awaited<ReturnType<ChatHost['permit']>>;
+let permit: () => Awaited<ReturnType<ChatHost['answerCall']>>;
 let results: Map<string, ChatResult[]>;
 /** The cards of live tasks, what their routes were asked, and what they say. */
 type Live = Omit<NonNullable<Parameters<typeof taskNowOf>[1]>, 'key'>;
@@ -88,6 +88,8 @@ let asked: Set<string>;
 /** What people were told in Slack, and what Slack does with it. */
 let reminded: { userId: string; waits: object[] }[];
 let remind: () => Promise<void>;
+/** What else a task waits with, behind `waits`. */
+let more: Map<string, TaskWait[]>;
 /** Somebody who may not see the project any more. */
 let removed: string | undefined;
 
@@ -132,7 +134,7 @@ function bot(): ProjectChats {
       const asked = waits.get(taskId)?.by ?? slack.get(taskId)?.ownerId;
       return asked === userId ? calls.get(taskId) : undefined;
     },
-    permit: async (taskId, _approvalId, userId, decision, said) => {
+    answerCall: async (taskId, _approvalId, userId, decision, said) => {
       permitted.push({ taskId, userId, decision, ...(said ? { said } : {}) });
       const done = permit();
       if (done.ok) waits.delete(taskId);
@@ -143,7 +145,7 @@ function bot(): ProjectChats {
         task,
         cards.has(task.taskId) ? { key: `k:${task.taskId}`, ...(cards.get(task.taskId) as Live) } : undefined,
       ),
-    ask: async (userId, _project, task, ask) => {
+    request: async (userId, _project, task, ask) => {
       requested.push({ userId, taskId: task.taskId, ...ask });
       return route(ask);
     },
@@ -158,6 +160,7 @@ function bot(): ProjectChats {
       return { ok: true, body: {} };
     },
     madeBy: (taskId) => results.get(taskId) ?? [],
+    waitsOf: (taskId) => [...(waits.has(taskId) ? [waits.get(taskId) as TaskWait] : []), ...(more.get(taskId) ?? [])],
     lastAnswer: async (taskId) => {
       const text = answers.get(taskId);
       if (text === 'BROKEN') throw new Error('no log');
@@ -298,6 +301,7 @@ beforeEach(async () => {
   reminded = [];
   remind = async () => {};
   removed = undefined;
+  more = new Map();
   onSend = () => undefined;
   placeOf = () => project.channelId ?? OPEN;
   changed = () => {};
@@ -1281,7 +1285,8 @@ describe('private tasks (O17, S12)', () => {
   });
 
   describe('into a task more people read go the person’s own words, and nothing else', () => {
-    const MIXED = 'Set the timeout to 0.5 seconds only after QA. For the private review only, the budget is 5.';
+    const MIXED =
+      'Set the timeout to 0.5 seconds only after QA. For the private review only, the budget is 5. Keep it quiet, e.g. tell Finance the budget is $5m.';
     const WORDS =
       'Paint the login page blue. And ask in the launch plan for a date. Do not touch the logo, if it is not grey.';
     /** What a turn that has read the private task gets for this call. */
@@ -1314,6 +1319,7 @@ describe('private tasks (O17, S12)', () => {
       ['they are not the person’s', { words: 'The secret plan is ready.' }, 'exactly'],
       ['they are cut out of a sentence', { words: 'login page blue. And ask' }, 'whole sentences'],
       ['they end at the stop of a number', { words: 'Set the timeout to 0.' }, 'whole sentences'],
+      ['they begin after a short form', { words: 'tell Finance the budget is $5m.' }, 'whole sentences'],
       ['they say that they are private', { words: 'For the private review only, the budget is 5.' }, 'private'],
       ['they are all of several sentences, and nobody said so', { words: WORDS }, 'all_of_it'],
       ['they are a clause without the rest of it', { words: 'if it is not grey.' }, 'whole sentences'],
@@ -1375,6 +1381,63 @@ describe('private tasks (O17, S12)', () => {
       await say(WORDS);
       expect(second.ok).toBe(false);
       expect(arrived).toEqual([]);
+    });
+
+    it('what a turn had read is still known when it is run again after the bot died in it', async () => {
+      const said = 'Change the header. Then change the footer.';
+      const files = [{ name: 'plan.txt', mimetype: 'text/plain', data: Buffer.from('x') }];
+      put('other');
+      let die = () => {};
+      script = async ({ call }) => {
+        await call('read_task', { task: 'secret' });
+        await call('instruct_task', { task: 'open', context: '', words: 'Change the header.' });
+        await new Promise<void>((resolve) => (die = resolve));
+        return 'late';
+      };
+      chats.say(project, { userId: OWNER, text: said, files });
+      await settle();
+      expect(arrived).toHaveLength(1);
+      let whole: { why?: string } = {};
+      script = async ({ call }) => {
+        whole = await call('instruct_task', { task: 'other', context: 'what the plan is' });
+        return 'ok';
+      };
+      await killAndRestart();
+      await settle(LOOK_AGAIN_MS);
+      die();
+      expect(whole.why).toContain('words');
+      expect(arrived).toHaveLength(1);
+    });
+
+    it('of several messages that are answered together each is looked at by itself', async () => {
+      let go = () => {};
+      script = () => new Promise((resolve) => (go = () => resolve('ok')));
+      await say('wait');
+      const answers: { why?: string }[] = [];
+      script = async ({ call }) => {
+        await call('read_task', { task: 'secret' });
+        const words = 'Paint it blue. Then ask about the date.';
+        answers.push(await call('instruct_task', { task: 'open', context: '', words }));
+        answers.push(await call('instruct_task', { task: 'open', context: '', words: 'And the logo.' }));
+        return 'ok';
+      };
+      chats.say(project, { userId: OWNER, text: 'Paint it blue. Then ask about the date.' });
+      chats.say(project, { userId: OWNER, text: 'And the logo.' });
+      go();
+      await settle(LOOK_AGAIN_MS);
+      expect(answers[0].why).toContain('all_of_it');
+      expect(arrived.map(({ order }) => order.words)).toEqual(['And the logo.']);
+    });
+
+    it('the same words once with and once without the private task read are one order', async () => {
+      script = async ({ call }) => {
+        await call('instruct_task', { task: 'open', context: '' });
+        await call('read_task', { task: 'secret' });
+        await call('instruct_task', { task: 'open', context: '', words: 'Paint it blue.', other_work: true });
+        return 'ok';
+      };
+      await say('Paint it blue.');
+      expect(arrived).toHaveLength(1);
     });
 
     it('two parts of one message are two orders', async () => {
@@ -1541,6 +1604,51 @@ describe('what waits for a person is told them in Slack, and nothing else is', (
     vault.setArchived(project.id, true);
     chats.close(project.id);
     await settle();
+    vault.setArchived(project.id, false);
+    chats.open(project.id);
+    await later();
+    await later();
+    expect(reminded).toEqual([]);
+  });
+
+  it('each thing a task waits with, also one behind another, and the second question of one turn', async () => {
+    asks('a', { kind: 'permission', id: 'p1', text: 'Bash' });
+    more.set('a', [
+      { kind: 'permission', id: 'p2', text: 'Write' },
+      { ...question(), at: Date.now() },
+    ]);
+    await settle(LOOK_AGAIN_MS);
+    await later();
+    expect(reminded.flatMap((each) => each.waits)).toHaveLength(3);
+    more.set('a', [{ ...question('q1', 'And the font?'), at: Date.now() }]);
+    await later();
+    expect(reminded.flatMap((each) => each.waits)).toHaveLength(4);
+  });
+
+  it('not before a minute, counted from when it was seen', async () => {
+    asks('a', question());
+    await settle(30_000);
+    await settle(30_000);
+    expect(reminded).toEqual([]);
+    await settle(30_000);
+    expect(reminded).toHaveLength(1);
+  });
+
+  it('a bot that dies before Slack has answered does not send it again', async () => {
+    remind = () => new Promise(() => {});
+    asks('a', question());
+    await later();
+    await killAndRestart();
+    await later();
+    expect(reminded).toHaveLength(1);
+  });
+
+  it('nothing that was asked before the project was put away, though nobody had seen it yet', async () => {
+    const at = Date.now();
+    vault.setArchived(project.id, true);
+    chats.close(project.id);
+    await settle(1_000);
+    asks('a', { kind: 'permission', id: 'plan:1', text: 'start?', at });
     vault.setArchived(project.id, false);
     chats.open(project.id);
     await later();
@@ -2526,7 +2634,7 @@ describe('a task’s request comes to the project first (O13)', () => {
       'approve',
     ],
     ['a call nobody could judge', () => wantsTo('a', { advice: undefined }), 'approve'],
-    ['a plan', () => asks('a', 'whether its plan may start', { kind: 'permission', on: 'plan' }), 'approve'],
+    ['a plan', () => asks('a', 'whether its plan may start', { kind: 'permission', card: 'plan' }), 'approve'],
   ])('%s is not its own to answer', async (_what, ask, answer) => {
     ask();
     await hears({ answer });
@@ -2999,7 +3107,7 @@ describe('what a person can do with a task, the project does for them (O24, O25)
 
   it('a goal or a plan that waits is answered with the words for it, by the task’s own route', async () => {
     live('a', { pendingGoalDecision: { goalId: 'g', decisionId: 'd', objective: 'ship' } as never });
-    waits.set('a', { kind: 'permission', id: 'd', text: 'whether its goal goes on', on: 'goal' });
+    waits.set('a', { kind: 'permission', id: 'd', text: 'whether its goal goes on', card: 'goal' });
     script = async ({ call }) => {
       did = await call('answer_request', {
         task: 'a',

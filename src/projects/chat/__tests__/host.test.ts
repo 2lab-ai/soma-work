@@ -92,7 +92,7 @@ beforeEach(() => {
     },
     queuedSend: () => false,
     callOf: async () => undefined,
-    permit: async () => ({ ok: true }),
+    answerCall: async () => ({ ok: true }),
     sentFrom: () => [],
     request: async () => ({ status: 200, body: {} }),
     outside: () => [],

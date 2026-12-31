@@ -200,29 +200,59 @@ export function splitNext(text: string): { text: string; next?: string } {
 /** Said alone: there is nothing to tell the person. */
 export const NOTHING_NEW = 'NOTHING_NEW';
 
+/** The letters as they are written, each with its marks: "é" is one, however it is spelled. */
+const lettersOf = (text: string): string[] => {
+  type Segments = new () => { segment(text: string): Iterable<{ segment: string }> };
+  const { Segmenter } = Intl as unknown as { Segmenter: Segments };
+  return Array.from(new Segmenter().segment(text), ({ segment }) => segment);
+};
+
 /**
  * The part of what a person wrote that has these words, as they wrote it; undefined when it is not theirs. `cut`: it is,
  * but not in whole sentences or lines, which could turn what it says around ("do not merge" without its end).
  */
 export function partOf(said: string, words: string): { text: string; whole: boolean } | 'cut' | undefined {
-  const wanted = words.normalize('NFC').trim().split(/\s+/).filter(Boolean);
-  if (!wanted.length) return undefined;
-  const all = said.normalize('NFC').trim();
-  const pattern = wanted.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+');
+  // Compared in one spelling of its letters, given back in theirs.
+  const letters = lettersOf(said);
+  const all = letters.map((each) => each.normalize('NFC')).join('');
+  const original = (from: number, to: number): string => {
+    let at = 0;
+    return letters
+      .filter((each) => {
+        const start = at;
+        at += each.normalize('NFC').length;
+        return start >= from && start < to;
+      })
+      .join('');
+  };
+  const wanted = words.normalize('NFC').trim();
+  if (!wanted) return undefined;
+  const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   let cut = false;
-  for (const found of all.matchAll(new RegExp(pattern, 'g'))) {
-    const [text] = found;
-    const before = all.slice(0, found.index);
-    const after = all.slice(found.index + text.length);
-    const starts = !before.trim() || /(\n|。|[.!?…]\s)\s*$/.test(before);
-    // The stop of a number or a file's name is no end: "0.5 seconds".
-    const ends =
-      !after.trim() || /^\s*\n/.test(after) || /。$/.test(text) || (/[.!?…]$/.test(text) && /^\s/.test(after));
-    if (starts && ends) return { text, whole: text === all };
-    cut = true;
+  // As it was copied, before one that differs in its spaces.
+  for (const pattern of [literal(wanted), wanted.split(/\s+/).map(literal).join('\\s+')]) {
+    for (const { 0: text, index } of all.matchAll(new RegExp(pattern, 'g'))) {
+      const before = all.slice(0, index);
+      const after = all.slice(index + text.length);
+      const starts = !before.trim() || (/(\n|。|[.!?…]\s)\s*$/.test(before) && !SHORT_FORM.test(before));
+      // The stop of a number or a file's name is no end: "0.5 seconds".
+      const ends =
+        !after.trim() ||
+        /^\s*\n/.test(after) ||
+        /。$/.test(text) ||
+        (/[.!?…]$/.test(text) && /^\s/.test(after) && !SHORT_FORM.test(text));
+      if (starts && ends) {
+        return { text: original(index, index + text.length), whole: text === all.trim() };
+      }
+      cut = true;
+    }
   }
   return cut ? 'cut' : undefined;
 }
+
+/** The stop of a short form ends no sentence. Rather one sentence too long than half of one. */
+const SHORT_FORM =
+  /(^|[\s("'])([A-Za-z]|e\.g|i\.e|etc|vs|cf|al|nr|mr|mrs|ms|dr|st|approx|ca|resp|incl|excl|pp?|fig)\.\s*$/i;
 
 /** Whether there is more than one sentence or line in it: then a part of it can be meant for somebody else. */
 export const severalSentences = (text: string): boolean => /(\n|。|[.!?…]\s)\s*\S/.test(text.trim());

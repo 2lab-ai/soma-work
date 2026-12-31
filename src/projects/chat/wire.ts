@@ -25,6 +25,7 @@ import { offeredNewTaskModels } from '../../conversation/new-task-provider';
 import { permissionPromptDetail } from '../../conversation/permission-prompts';
 import { boardsOnce } from '../../conversation/project-views';
 import { getConversation } from '../../conversation/recorder';
+import { canViewTask } from '../../conversation/task-visibility';
 import { getProjectUrl, requestAs } from '../../conversation/web-server';
 import { readWorkLog } from '../../conversation/work-log';
 import { DATA_DIR } from '../../env-paths';
@@ -49,7 +50,6 @@ import { takeIn, takeOut, tasksOutside } from '../outside';
 import { reopenProjectTask } from '../reopen';
 import { projectMembershipOf } from '../turn';
 import { type Project, projectVault } from '../vault';
-import { seesTask } from './access';
 import { chatAskKey, getProjectChats, projectChatChanged, setProjectChats } from './active';
 import { type ChatHostDeps, createChatHost } from './host';
 import type { Asked, ChatHost } from './port';
@@ -144,7 +144,7 @@ const PERMIT_REFUSED = {
 } as const;
 
 const permitBy =
-  (answer: ChatWiring['answerPermission']): ChatHostDeps['permit'] =>
+  (answer: ChatWiring['answerPermission']): ChatHostDeps['answerCall'] =>
   async (sessionKey, approvalId, userId, decision, said) => {
     const thread = threadOfCard(sessionKey);
     if (!thread) return { ok: false, gone: true, message: PERMIT_REFUSED.not_found };
@@ -174,7 +174,7 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
   const host = createChatHost({
     ...parts,
     callOf,
-    permit: permitBy(answerPermission),
+    answerCall: permitBy(answerPermission),
     sentFrom: (conversationId) => getArtifactStore().list(conversationId),
     board: (project) => boardsOnce()(project),
     live: (taskId) => {
@@ -208,7 +208,8 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
     heard: projectChatChanged,
     reads: (project, userId, task) => {
       const viewer = { userId, isAdmin: isAdminUser(userId) };
-      return !!seenProject(viewer, project.id) && seesTask(viewer, project, task);
+      // As the page the DM leads to asks it (`readableTask`).
+      return !!seenProject(viewer, project.id) && canViewTask(viewer, task);
     },
     hears,
     pageOf: getProjectUrl,
