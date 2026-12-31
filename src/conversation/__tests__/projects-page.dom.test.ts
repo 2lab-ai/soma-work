@@ -2620,15 +2620,109 @@ describe('what stands beside the chat', () => {
     left = 120;
     row.dispatchEvent(new dom.Event('scroll'));
     expect(row.getAttribute('data-more')).toBeNull();
-    const small = vi.spyOn(dom.window as unknown as { matchMedia: () => object }, 'matchMedia');
-    small.mockReturnValue({ matches: false, addEventListener: () => {} });
+  });
+
+  /** The page's own media queries and size observers, for a phone that is folded and unfolded with the page open. */
+  const folding = async (
+    run: (fold: { to: (roomy: boolean) => void; resized: (id: string) => void }) => Promise<void>,
+  ) => {
+    const win = dom.window as unknown as { matchMedia: (query: string) => object; ResizeObserver?: unknown };
+    let room = true;
+    const heard = new Map<string, () => void>();
+    const asked = vi.spyOn(win, 'matchMedia');
+    asked.mockImplementation((query) => ({
+      get matches() {
+        return room;
+      },
+      addEventListener: (_what: string, tell: () => void) => heard.set(query, tell),
+    }));
+    const watched: [{ id: string }, () => void][] = [];
+    win.ResizeObserver = class {
+      constructor(private readonly tell: () => void) {}
+      observe(element: { id: string }) {
+        watched.push([element, this.tell]);
+      }
+    };
     try {
-      await open();
-      expect(($('#ch-composer').data as unknown as { minRows: number }).minRows).toBe(1);
+      await run({
+        to: (roomy) => {
+          room = roomy;
+          for (const tell of heard.values()) tell();
+        },
+        resized: (id) => {
+          for (const [element, tell] of watched) if (element.id === id) tell();
+        },
+      });
       await flush();
     } finally {
-      small.mockRestore();
+      asked.mockRestore();
+      delete win.ResizeObserver;
     }
+  };
+
+  it('a phone that is folded with the page open: the empty field has one line, and two again', async () => {
+    await folding(async (fold) => {
+      await open();
+      const rows = () => ($('#ch-composer').data as unknown as { minRows: number }).minRows;
+      expect(rows()).toBe(2);
+      fold.to(false);
+      expect(rows()).toBe(1);
+      fold.to(true);
+      expect(rows()).toBe(2);
+    });
+  });
+
+  it('when the place of the tabs grows, the fade goes also for whoever has moved the row themselves', async () => {
+    await folding(async (fold) => {
+      await open();
+      const row = $('#pp-tabs');
+      let wide = 380;
+      Object.defineProperty(row, 'scrollWidth', { configurable: true, get: () => 500 });
+      Object.defineProperty(row, 'clientWidth', { configurable: true, get: () => wide });
+      row.dispatchEvent(new dom.Event('touchmove'));
+      fold.resized('pp-tabs');
+      expect(row.getAttribute('data-more')).toBe('');
+      wide = 500;
+      fold.resized('pp-tabs');
+      expect(row.getAttribute('data-more')).toBeNull();
+    });
+  });
+
+  it('when the conversation gets less room, its end stays in sight; not for whoever reads further up', async () => {
+    await folding(async (fold) => {
+      await open();
+      const list = $('#ch-scroll');
+      let top = 0;
+      Object.defineProperty(list, 'scrollHeight', { configurable: true, get: () => 1000 });
+      Object.defineProperty(list, 'clientHeight', { configurable: true, get: () => 300 });
+      Object.defineProperty(list, 'scrollTop', { configurable: true, get: () => top, set: (to: number) => (top = to) });
+      fold.resized('ch-scroll');
+      expect(top).toBe(1000);
+      top = 200;
+      list.dispatchEvent(new dom.Event('scroll'));
+      fold.resized('ch-scroll');
+      expect(top).toBe(200);
+    });
+  });
+
+  it('on a small screen the goal is with the tasks for whoever has no context to read it in', async () => {
+    const goal = 'Fewer steps.\nNothing else changes.';
+    const guest = guestView();
+    (guest.project as Json).goal = goal;
+    await open(guest);
+    expect([shown('#pp-goal-in'), $('#pp-goal-in p').textContent]).toEqual([true, goal]);
+    await open(viewOf([], { goal }));
+    expect(shown('#pp-goal-in')).toBe(false);
+  });
+
+  it('why a task failed is pressed by itself, and does not open the task', async () => {
+    await open(
+      viewOf([
+        task('1', 'answer', { note: 'failed', error: 'no space left' }),
+        task('2', 'resting', { result: 'Done' }),
+      ]),
+    );
+    expect(all('.pt-say').map((say) => say.classList.contains('is-why'))).toEqual([true, false]);
   });
 
   it('the instructions and the memory are no tab for someone who may not read them', async () => {

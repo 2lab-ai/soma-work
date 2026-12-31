@@ -1,7 +1,8 @@
 /**
  * How much of a small or folding screen the words of a project get: the project's page and the dashboard's project
  * cards, on the example server, in Chromium. It fails where the conversation has less than its share, something is
- * wider than the screen, or words and buttons are too small for a finger.
+ * wider than the screen, or words and buttons are too small for a finger; and where folding or unfolding with the page
+ * open loses the draft, the end of the conversation or the open task.
  *
  *   CONVERSATION_VIEWER_PORT=33991 … npx tsx scripts/projects-page-server.ts     (see there; it prints READY {…})
  *   node scripts/verification/probe-projects-screens.mjs '<the JSON after READY>' [folder for screenshots]
@@ -51,7 +52,10 @@ const measure = (page) =>
       if ([...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim())) small.add(`${size}px ${named(e)}`);
       // A row's title covers the row.
       const covers = getComputedStyle(e, '::after').position === 'absolute';
-      if (e.matches('button, a, [role="tab"], summary') && !covers) thin.add(`${Math.round(box.height)}px ${named(e)}`);
+      if (!e.matches('button, a, [role="tab"], summary') || covers) continue;
+      // Words may be short; a button that is only a picture is as wide as a finger, too.
+      const side = e.textContent.trim() && e.scrollWidth > 24 ? box.height : Math.min(box.height, box.width);
+      thin.add(`${Math.round(side)}px ${named(e)}`);
     }
     return {
       wider: document.documentElement.scrollWidth - innerWidth,
@@ -86,19 +90,75 @@ for (const [name, [width, height, chat, task]] of Object.entries(SCREENS)) {
   };
   await page.goto(new URL('/dashboard', at.project).href);
   await page.waitForSelector('#project-strip-cards li');
-  const cards = await page.locator('#project-strip').boundingBox();
-  if (width < 840 && (cards?.y ?? height) > height / 2) wrong.push(`${name}: the project cards are off the screen`);
+  await page.waitForSelector('.cap-tile:not(.is-empty):not([hidden])');
+  const card = await page.locator('#project-strip-cards li').first().boundingBox();
+  const tiles = await page.locator('#cap-row').boundingBox();
+  if (width < 840 && (card.y > tiles.y || card.y + card.height > height)) {
+    wrong.push(`${name}: the first project card is below the capacity, or off the screen`);
+  }
   await page.goto(at.project);
   await page.waitForSelector('#ch-posts > li');
   const talk = await look('chat');
   const tab = page.locator('#pp-tab-tasks');
   if (await tab.isVisible()) await tab.tap();
   await look('tasks');
-  await page.locator('a.pt-title').first().tap();
+  // Not the title: the row around it opens the task as well.
+  const row = page.locator('.pt:has(a.pt-title)').first();
+  const title = await row.locator('a.pt-title').innerText();
+  const place = await row.boundingBox();
+  await page.touchscreen.tap(place.x + place.width - 6, place.y + 6);
+  await page.waitForSelector('#ts-posts > li');
+  if ((await page.locator('#ts-name').innerText()) !== title) wrong.push(`${name}: the row opened another task`);
   const open = await look('task');
   console.log(`${name} ${width}×${height}: chat ${Math.round(talk.chat * 100)}%, task ${Math.round(open.task * 100)}%`);
   if (talk.chat < chat) wrong.push(`${name}: the chat has ${talk.chat.toFixed(2)} of the height, not ${chat}`);
   if (open.task < task) wrong.push(`${name}: an open task has ${open.task.toFixed(2)} of the height, not ${task}`);
+  await page.locator('#ts-back').tap();
+  if (!(await page.locator('#pp-groups').isVisible())) wrong.push(`${name}: the way back does not lead to the tasks`);
+  await browser.close();
+}
+
+/** One page, folded and unfolded and turned with a draft and with a task open. */
+{
+  const browser = await chromium.launch({ args: (process.env.CHROMIUM_ARGS ?? '').split(' ').filter(Boolean) });
+  const context = await browser.newContext({
+    ...{ viewport: { width: 382, height: 580 }, isMobile: true, hasTouch: true, locale: 'ko-KR' },
+    storageState: signedIn,
+  });
+  const page = await context.newPage();
+  await page.goto(at.project);
+  await page.waitForSelector('#ch-posts > li');
+  const draft = '접기 전에 쓰던 말';
+  await page.locator('#ch-composer textarea').fill(draft);
+  const turned = [SCREENS['duo-unfolded-sideways'], [951, 760], SCREENS['duo-unfolded'], SCREENS['duo-folded']];
+  const each = async (what, scroll) => {
+    for (const [width, height] of turned) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(600);
+      const seen = await page.evaluate((id) => {
+        const list = document.getElementById(id);
+        return {
+          draft: document.getElementById('ch-composer').value,
+          below: Math.round(list.scrollHeight - list.scrollTop - list.clientHeight),
+          shown: list.getClientRects().length > 0,
+        };
+      }, scroll);
+      if (!seen.shown || seen.below > 4 || seen.draft !== draft) {
+        wrong.push(`${what}, turned to ${width}×${height}: ${JSON.stringify(seen)}`);
+      }
+    }
+  };
+  await each('the chat', 'ch-scroll');
+  await page.locator('#pp-tab-tasks').tap();
+  await page.locator('a.pt-title').first().tap();
+  await page.waitForSelector('#ts-posts > li');
+  await each('an open task', 'ts-scroll');
+  // Narrow and low at once: the tabs keep a row of their own.
+  await page.locator('#ts-back').tap();
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.waitForTimeout(300);
+  const tabs = await page.locator('#pp-tabs').boundingBox();
+  if (tabs.width < 300) wrong.push(`320×480: the tabs have ${Math.round(tabs.width)}px`);
   await browser.close();
 }
 console.log(wrong.length ? `\n${wrong.join('\n')}` : '\nall of it can be read and pressed');

@@ -30,6 +30,9 @@ interface Socket {
   close: ReturnType<typeof vi.fn>;
 }
 
+/** Whether the page is narrow; undefined: it cannot be asked. */
+let media: { matches: boolean; addEventListener(what: string, tell: () => void): void } | undefined;
+
 /** The strip in a page, with the server's answer and the sockets a test holds. */
 function strip(answer: { status: number; view?: object }) {
   const sockets: Socket[] = [];
@@ -54,6 +57,7 @@ function strip(answer: { status: number; view?: object }) {
     escAttr: (text: unknown) => esc(text).replace(/"/g, '&quot;'),
     setInterval: () => 0,
     clearInterval: () => {},
+    ...(media ? { matchMedia: () => media } : {}),
     fetch: async (url: string) => {
       reads.push(url);
       return { ok: answer.status === 200, status: answer.status, json: async () => answer.view };
@@ -73,6 +77,7 @@ const shown = async (projects: object[]) => {
 };
 
 beforeEach(() => {
+  media = undefined;
   doc.body.innerHTML =
     '<section id="project-strip" hidden><a id="project-strip-more"></a><ul id="project-strip-cards"></ul></section>';
 });
@@ -130,6 +135,21 @@ describe('the 프로젝트 strip', () => {
     await shown([project('a', { mine: true, ownerName: 'Zhuge' }), project('b', { ownerName: 'Lee "Jay" Kim' })]);
     expect(texts('.ps-who')).toEqual(['소유자 Zhuge (나)', '소유자 Lee "Jay" Kim']);
     expect(all('.ps-who').map((el) => el.getAttribute('title'))).toEqual(['Zhuge (나)', 'Lee "Jay" Kim']);
+  });
+
+  it('where the capacity tiles are stacked it stands before them, and behind them again when there is room', async () => {
+    const strip = doc.getElementById('project-strip');
+    const cap = doc.createElement('section');
+    cap.id = 'cap-row';
+    strip.before(cap);
+    const order = () => [...doc.body.children].map((each: { id: string }) => each.id);
+    let tell = () => {};
+    media = { matches: true, addEventListener: (_what, heard) => (tell = heard) };
+    await shown([project('a')]);
+    expect(order()).toEqual(['project-strip', 'cap-row']);
+    media.matches = false;
+    tell();
+    expect(order()).toEqual(['cap-row', 'project-strip']);
   });
 
   it('a change keeps the focus on its card', async () => {
