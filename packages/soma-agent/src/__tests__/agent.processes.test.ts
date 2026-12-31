@@ -354,6 +354,34 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(held.exit()).toMatchObject({ code: 0 });
   });
 
+  // Bot review of #1768 at cf97f8c2 (P1): whose CLI it is cannot be told.
+  it('a record that cannot be read holds every turn back and says so, until it is gone', async () => {
+    const damaged = path.join(h.paths.run, `turn-${newRunId()}.json`);
+    fs.mkdirSync(h.paths.run, { recursive: true });
+    fs.writeFileSync(damaged, '{"state":"spaw');
+    h.start({ timing: { ...FAST, earlierTurnWaitMs: 1_000 } });
+    await h.main.waitFor('hello');
+    const open = async (turnId: string) => {
+      const { channel, turn } = await h.turn({ sessionKey: `sess-${turnId}`, turnId });
+      const errors: string[] = [];
+      channel.onFrame((frame) => frame.type === 'error' && errors.push(frame.message));
+      const cwd = path.join(h.credentials.workRoot, turnId);
+      channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI, turnId });
+      channel.send({ type: 'stdin-end' });
+      return { turn, errors };
+    };
+    const refused = await open('any-1');
+    await waitFor(() => refused.turn.closed(), 15_000, 'the turn to be refused');
+    expect(refused.errors.join()).toContain('a turn record on this node cannot be read');
+    expect(h.logs.filter((line) => /started \(pid/.test(line))).toEqual([]);
+    const named = h.logs.filter((line) => line.startsWith(`${damaged} cannot be read (`));
+    expect(named).toEqual([expect.stringContaining('Remove it once no Claude CLI of an earlier turn runs here')]);
+    fs.rmSync(damaged);
+    const next = await open('any-2');
+    await waitFor(() => next.turn.exit(), 15_000, 'the next turn to run');
+    expect(next.turn.exit()).toMatchObject({ code: 0 });
+  });
+
   it('a sweep that fails as a whole (the records cannot be read) is tried again', async () => {
     const marker = 'marker-unread';
     const child = escapedChild(marker);

@@ -348,6 +348,8 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
       await waitFor(() => other.stdout().includes('line-3\n'), 15_000, 'another session’s turn, which does not wait');
       expect(alive(old)).toBe(true);
       expect(cliPid('resumed')).toBeUndefined();
+      // The new main host's answer has begun its end; it takes its time.
+      expect(agentLog.some((line) => line.includes('refused to re-attach it (unknown-turn)'))).toBe(true);
       process.kill(old, 'SIGKILL');
       resumed.input('line-2');
       await waitFor(() => resumed.stdout().includes('line-2\n'), 15_000, 'the resumed turn to answer');
@@ -444,16 +446,17 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
   });
 
   it('… also when the earlier one ends before the node looks again', async () => {
-    await startNode(60_000, { earlierTurnLookMs: 4_000 });
+    await startNode(60_000, { earlierTurnLookMs: 8_000 });
     const first = await startEchoTurn('first', 'thread');
     first.input('line-1');
     await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
     const second = await startEchoTurn('second', 'thread');
     await new Promise((r) => setTimeout(r, 500)); // it has looked once, and sleeps
-    second.channel.send({ type: 'kill', signal: 'SIGTERM' });
     first.channel.send({ type: 'stdin-end' });
+    await waitFor(() => first.exits.length === 1, 7_000, 'the first turn to end');
+    expect(first.exits).toMatchObject([{ cleared: true }]);
+    second.channel.send({ type: 'kill', signal: 'SIGTERM' });
     await waitFor(() => second.closes.length === 1, 15_000, 'the second turn refused');
-    expect(first.exits).toHaveLength(1);
     expect(second.errors.join()).toContain('the main side ended the turn before its CLI started');
     expect(second.exits).toMatchObject([{ cleared: true }]);
     expect(second.mirrored).toEqual(['seal']); // nobody writes any more: its copy stays complete

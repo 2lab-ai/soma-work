@@ -106,6 +106,7 @@ import {
   processStartTime,
   SWEEP_KILL_GRACE_MS,
   sweepOrphanClis,
+  type UnreadableRecord,
 } from './cli-processes';
 import { deleteCredentials, type NodeCredentials } from './credentials';
 import { EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK, EXIT_REVOKED, EXIT_UPDATE_RESTART } from './exit-codes';
@@ -649,32 +650,26 @@ export function startAgent(options: AgentOptions): RunningAgent {
   };
 
   /**
-   * Whether a CLI of this session is on record that no turn here runs any more: its turn is over (of an earlier agent
-   * maybe), and it is not confirmed gone. True when the records cannot be read.
+   * What is left here of an earlier turn of the same session, as far as this agent can tell. `turn`: one it opened that
+   * has not ended. Its CLI runs, or may still start; one without a CLI does not outlive the main host's connection
+   * ({@link onControlLost}). Else what the records say of CLIs no turn here runs any more, of an earlier agent maybe.
    */
-  const leftUnconfirmed = (ref: TurnRef) => {
-    const here = new Set([...turns.values()].map((turn) => turn.runId));
-    try {
-      return ledger
-        .list()
-        .some(
-          (record) => record.state === 'spawned' && record.sessionKey === ref.sessionKey && !here.has(record.runId),
-        );
-    } catch {
-      return true;
-    }
-  };
-  /**
-   * Whether a turn this agent opened earlier for the same session has not ended, as far as it can tell: its CLI runs, or
-   * may still start. One without a CLI does not outlive the main host's connection ({@link onControlLost}).
-   */
-  const earlierTurnRuns = (turn: TurnState) => {
-    if (leftUnconfirmed(turn.ref)) return true;
+  const leftOfEarlierTurn = (turn: TurnState) => {
     for (const other of turns.values()) {
-      if (other === turn) return false;
-      if (other.ref.sessionKey === turn.ref.sessionKey) return true;
+      if (other === turn) break;
+      if (other.ref.sessionKey === turn.ref.sessionKey) return 'turn';
     }
-    return false;
+    return ledger.leftFor(turn.ref.sessionKey);
+  };
+
+  /** The records nobody can read that the log has named: each once, not at every look. */
+  const toldUnreadable = new Set<string>();
+  const tellUnreadable = ({ unreadable, reason }: UnreadableRecord) => {
+    if (toldUnreadable.has(unreadable)) return;
+    toldUnreadable.add(unreadable);
+    log(
+      `${unreadable} cannot be read (${reason}): no turn starts on this node while it is there. Remove it once no Claude CLI of an earlier turn runs here`,
+    );
   };
 
   /** Remove a turn's record (a failure leaves it to a later sweep). */
@@ -928,8 +923,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const waitsSince = performance.now();
     let swept = false;
     const stopped = () => waiting.some((held) => held.type === 'kill');
-    while (usable() && earlierTurnRuns(turn)) {
-      if (!swept && leftUnconfirmed(turn.ref)) {
+    for (let left = leftOfEarlierTurn(turn); usable() && left; left = leftOfEarlierTurn(turn)) {
+      if (typeof left === 'object') tellUnreadable(left);
+      if (!swept && left !== 'turn') {
         swept = true;
         clearTimeout(retryTimer);
         retrySweep();
@@ -937,7 +933,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // Refused here and not by the executor, which would call the conversation copy complete while that CLI writes.
       if (stopped()) refuseInput('the turn was stopped before its CLI started');
       else if (performance.now() - waitsSince >= timing.earlierTurnWaitMs) {
-        refuseInput('an earlier turn of this session has not ended on this node');
+        refuseInput(
+          typeof left === 'object'
+            ? 'a turn record on this node cannot be read, so it cannot tell whether an earlier turn has ended (its log names the file)'
+            : 'an earlier turn of this session has not ended on this node',
+        );
       } else await new Promise((resolve) => setTimeout(resolve, timing.earlierTurnLookMs));
     }
     if (!usable() || refused) {
