@@ -641,7 +641,8 @@ export class ChatStore {
       (order) =>
         order.state !== 'refused' &&
         order.runId !== runId &&
-        (order.runId.startsWith(`${turnId}#`) || (!order.own && postIds.includes(order.rootPostId))),
+        (order.runId.startsWith(`${turnId}#`) ||
+          (!order.own && (order.posts ?? [order.rootPostId]).some((id) => postIds.includes(id)))),
     );
   }
 

@@ -292,9 +292,10 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       await deps.tell(userId, () => {
         // Slack takes its time: they may have answered, or may not see it any more.
         const tasks = byNumber(deps.board(project));
-        const open = waits.filter(({ taskId }) => {
+        const open = waits.filter(({ taskId, wait }) => {
           const task = tasks.get(taskId);
-          return !!task && !!deps.live(taskId) && deps.reads(project, userId, task);
+          const live = deps.live(taskId);
+          return !!task && !!live && waitsOf(live).some(({ id }) => id === wait) && deps.reads(project, userId, task);
         });
         return open.length && deps.hears(userId) ? reminderMessage(project.name, open, linkOf, page) : undefined;
       });

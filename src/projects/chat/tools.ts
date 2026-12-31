@@ -87,7 +87,7 @@ export class TurnTools {
    * not for everyone either, and into a task elsewhere go only the person's words that are for it.
    */
   readonly unnamed = new Set<string>();
-  /** … and those this turn tried in vain: its post is not for everyone, but nothing of the message is there. */
+  /** … and those this turn tried in vain: the words may be there all the same. */
   readonly unmade = new Set<string>();
   /** The tasks it met: only these become links. */
   readonly met = new Set<string>();
@@ -298,7 +298,7 @@ export class TurnTools {
     const root = this.root(input.afterTask);
     if (typeof root === 'string') return refuse(root);
     // The turn has read what not everyone there may know: nothing the model writes goes, only what the person wrote here.
-    const read = [...this.about, ...this.unnamed];
+    const read = [...this.about, ...this.unnamed, ...this.unmade];
     const alone = !!task && !!said && desk.readByOthers(project, read, task);
     let part: OrderInput['part'];
     if (alone) {
@@ -371,8 +371,10 @@ export class TurnTools {
         : { why: 'These are not the person’s words. Copy them exactly from one message of theirs.' };
     }
     const own = { text: part.text, postId: post.id, whole: part.whole };
-    if (saidPrivate(part.text)) {
-      return { why: 'These words say themselves that something is private. Tell the person to write it in that task.' };
+    if (saidPrivate(part.sentence)) {
+      return {
+        why: 'These words, or the sentence they are from, say that something is private. Tell the person to write it in that task.',
+      };
     }
     if (!part.whole) return own;
     // A private task was given of the same message, in this turn or an earlier one: a part of it is for that one.

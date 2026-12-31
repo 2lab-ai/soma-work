@@ -450,7 +450,10 @@ export class ProjectChats {
         if (!userId) continue;
         const title = task.title || task.request;
         const said = wait.kind === 'question' ? { text: wait.text } : {};
-        people.set(userId, [...(people.get(userId) ?? []), { taskId: task.taskId, title, kind: wait.kind, ...said }]);
+        people.set(userId, [
+          ...(people.get(userId) ?? []),
+          { taskId: task.taskId, wait: wait.id, title, kind: wait.kind, ...said },
+        ]);
       }
       if (!due.length) return;
       chat.reminded(due);

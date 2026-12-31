@@ -1265,12 +1265,16 @@ describe('private tasks (O17, S12)', () => {
       ['they say so in another spelling of the letters', { words: '예산은 비공개로 5입니다.' }, 'private'],
       ['they are two sentences, one of them in quotes', { words: 'Call it "Ready." Add the footer.' }, 'all_of_it'],
       ['they say that they are private', { words: 'For the private review only, the budget is 5.' }, 'private'],
+      ['they leave out that their sentence says so', { words: 'the deal will cost $9m.' }, 'private'],
+      ['they begin after the name of a firm', { words: 'Buying it costs $9m.' }, 'whole sentences'],
       ['they are all of several sentences, and nobody said so', { words: WORDS }, 'all_of_it'],
       ['they are a clause without the rest of it', { words: 'if it is not grey.' }, 'whole sentences'],
     ])('not when %s', async (_name, words, why) => {
       const other = {
         비공개: '예산은 비공개로 5입니다. 색은 파랑.'.normalize('NFD'),
         Ready: 'Call it "Ready." Add the footer.',
+        deal: 'For the private review only, tell the people at Acme A.G. the deal will cost $9m. Paint it blue.',
+        Buying: 'For the private review only: tell Acme Inc. Buying it costs $9m.',
       };
       const own = Object.entries(other).find(([word]) => JSON.stringify(words).includes(word))?.[1];
       const mixed = 'timeout' in words || /timeout|budget/.test(JSON.stringify(words));
@@ -1393,8 +1397,8 @@ describe('private tasks (O17, S12)', () => {
       go();
       await settle(LOOK_AGAIN_MS);
       expect(arrived.map(({ order }) => order.taskId)).toEqual(['secret']);
+      // This try reads nothing private: that the message went there is known of the first one.
       script = async ({ call }) => {
-        await call('read_task', { task: 'secret' });
         own.push(await call('instruct_task', { task: 'open', context: '', words: 'It costs five.', all_of_it: true }));
         return 'ok';
       };
@@ -1554,11 +1558,11 @@ describe('what waits for a person is told them in Slack, and nothing else is', (
       {
         userId: OWNER,
         waits: [
-          { taskId: 'a', title: 'Task a', kind: 'question', text: 'Which colour?' },
-          { taskId: 'b', title: 'Task b', kind: 'permission' },
+          { taskId: 'a', wait: 'q1', title: 'Task a', kind: 'question', text: 'Which colour?' },
+          { taskId: 'b', wait: 'p1', title: 'Task b', kind: 'permission' },
         ],
       },
-      { userId: GUEST, waits: [{ taskId: 'c', title: 'Task c', kind: 'question', text: 'Which day?' }] },
+      { userId: GUEST, waits: [{ taskId: 'c', wait: 'q2', title: 'Task c', kind: 'question', text: 'Which day?' }] },
     ]);
     await later();
     await killAndRestart();
@@ -1891,16 +1895,19 @@ describe('a private task and who reads what comes of it (O17)', () => {
     await say('hush');
     expect(refused.why).toContain('파일');
     expect(last().about).toHaveLength(1);
-    // Nothing was read of it: the rest of the same message goes where it should.
+    // Its words may be there all the same: of the same message goes on what is for the other one, and no more.
     put('open');
+    let whole: { why?: string } = {};
     script = async ({ call }) => {
       await call('start_task', { title: 'Hush too', context: '' });
       onSend = () => undefined;
-      await call('instruct_task', { task: 'open', context: '' });
+      whole = await call('instruct_task', { task: 'open', context: '' });
+      await call('instruct_task', { task: 'open', context: '', words: 'Go on with open.' });
       return 'ok';
     };
-    await say('hush, and go on with open');
-    expect(arrived.map(({ order }) => order.taskId)).toEqual(['open']);
+    await say('Hush. Go on with open.');
+    expect(whole.why).toContain('private task');
+    expect(arrived.map(({ order }) => [order.taskId, order.words])).toEqual([['open', 'Go on with open.']]);
     expect(last().about).toEqual([expect.stringMatching(/^o-/)]);
     // The same for one that never arrived, and for a turn that is run again.
     script = hush;
