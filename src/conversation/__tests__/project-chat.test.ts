@@ -81,6 +81,7 @@ describe('a project’s chat', () => {
       board: (at) => boardsOnce()(at),
       goesOn: () => false,
       waitsFor: () => undefined,
+      waitsOf: () => [],
       lastAnswer: async () => undefined,
       lastSaid: async () => [],
       linkOf: () => '/task',

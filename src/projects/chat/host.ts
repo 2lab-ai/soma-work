@@ -103,37 +103,44 @@ function questionText(
     .join('\n\n');
 }
 
-export function waitOf({ session, card }: { session: LiveSession; card: Card }): TaskWait | undefined {
+/** What a task waits for a person with, the one that is answered first at the front. */
+export function waitsOf({ session, card }: { session: LiveSession; card: Card }): TaskWait[] {
   const by = session.currentInitiatorId ? { by: session.currentInitiatorId } : {};
-  const permission: DashboardPermissionRequest | undefined = card.pendingPermissions?.[0];
-  if (permission) {
-    const text = [permission.toolName, permission.irreversible].filter(Boolean).join(' · ');
-    // Only the one it was raised for may answer it.
-    const asked = permission.requesterId ? { by: permission.requesterId } : by;
-    return { kind: 'permission', id: permission.approvalId, text, at: permission.createdAt, ...asked };
-  }
+  const waits: TaskWait[] = (card.pendingPermissions ?? []).map(
+    ({ approvalId, toolName, irreversible, createdAt, requesterId }: DashboardPermissionRequest) => ({
+      kind: 'permission',
+      id: approvalId,
+      text: [toolName, irreversible].filter(Boolean).join(' · '),
+      at: createdAt,
+      // Only the one it was raised for may answer it.
+      ...(requesterId ? { by: requesterId } : by),
+    }),
+  );
   // Neither is a question in words: a person decides them on the task's card.
   const goal = card.pendingGoalDecision;
-  if (goal)
-    return {
-      kind: 'permission',
-      id: goal.decisionId,
-      text: 'whether its goal goes on after so many turns',
-      told: true,
-    };
-  if (session.taskPlan?.state === 'awaiting' && session.activityState !== 'working') {
-    return { kind: 'permission', id: `plan:${session.taskPlan.revision}`, text: 'whether its plan may start' };
+  if (goal) {
+    const text = 'whether its goal goes on after so many turns';
+    waits.push({ kind: 'permission', id: goal.decisionId, text, told: true });
+  }
+  const { taskPlan: plan } = session;
+  if (plan?.state === 'awaiting' && session.activityState !== 'working') {
+    const text = 'whether its plan may start';
+    waits.push({ kind: 'permission', id: `plan:${plan.revision}`, text, at: plan.updatedAt });
   }
   const { pendingChoice, pendingQuestion, questionTurnId } = session.actionPanel ?? {};
   const question = pendingQuestion ?? pendingChoice?.question;
-  if (session.activityState !== 'waiting' || !question) return undefined;
+  if (session.activityState !== 'waiting' || !question) return waits;
   // Of a form that Slack shows in parts only those that are still open.
-  const text = questionText(question, (all) => openQuestionsOf(session as ConversationSession, all));
+  const all = questionText(question);
+  const text = questionText(question, (each) => openQuestionsOf(session as ConversationSession, each));
   // By the turn that asked: the same words asked again are another question.
-  const id =
-    pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(questionText(question)).digest('hex');
-  return { kind: 'question', id, text, ...(pendingChoice ? { at: pendingChoice.createdAt } : {}), ...by };
+  const id = pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(all).digest('hex');
+  const at = pendingChoice ? { at: pendingChoice.createdAt } : {};
+  waits.push({ kind: 'question', id, text, ...(all === text ? {} : { all }), ...at, ...by });
+  return waits;
 }
+
+export const waitOf = (live: Parameters<typeof waitsOf>[0]): TaskWait | undefined => waitsOf(live)[0];
 
 /** The channel, model and effort of a new task: the project's own where the person can use them, else their own. */
 function placeOf(project: Project, context: NewTaskContext) {
@@ -178,6 +185,10 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     waitsFor: (taskId) => {
       const live = deps.live(taskId);
       return live && waitOf(live);
+    },
+    waitsOf: (taskId) => {
+      const live = deps.live(taskId);
+      return live ? waitsOf(live) : [];
     },
     lastAnswer: async (taskId) => {
       const conversationId = conversationOf(taskId);

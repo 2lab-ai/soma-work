@@ -62,6 +62,7 @@ async function oneRun(run: number): Promise<void> {
     board: () => ({ tasks: [...world.tasks.values()], counts: {} as never, costUsd: 0, usage: {} as never }),
     goesOn: (taskId) => world.running.has(taskId),
     waitsFor: (taskId) => world.waits.get(taskId),
+    waitsOf: () => [],
     lastAnswer: async (taskId) => {
       const text = world.answers.get(taskId);
       return text === undefined ? undefined : { text, clipped: false };

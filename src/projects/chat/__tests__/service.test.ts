@@ -73,6 +73,8 @@ let asked: Set<string>;
 /** What people were told in Slack, and what Slack does with it. */
 let reminded: { userId: string; waits: object[] }[];
 let remind: () => Promise<void>;
+/** What else a task waits with, behind `waits`. */
+let more: Map<string, TaskWait[]>;
 /** Somebody who may not see the project any more. */
 let removed: string | undefined;
 
@@ -113,6 +115,7 @@ function bot(): ProjectChats {
     board: () => ({ tasks: [...slack.values()], counts: {} as never, costUsd: 0, usage: {} as never }),
     goesOn: (taskId) => goingOn.has(taskId),
     waitsFor: (taskId) => waits.get(taskId),
+    waitsOf: (taskId) => [...(waits.has(taskId) ? [waits.get(taskId) as TaskWait] : []), ...(more.get(taskId) ?? [])],
     lastAnswer: async (taskId) => {
       const text = answers.get(taskId);
       if (text === 'BROKEN') throw new Error('no log');
@@ -245,6 +248,7 @@ beforeEach(async () => {
   reminded = [];
   remind = async () => {};
   removed = undefined;
+  more = new Map();
   onSend = () => undefined;
   placeOf = () => project.channelId ?? OPEN;
   changed = () => {};
@@ -1223,7 +1227,8 @@ describe('private tasks (O17, S12)', () => {
   });
 
   describe('into a task more people read go the person’s own words, and nothing else', () => {
-    const MIXED = 'Set the timeout to 0.5 seconds only after QA. For the private review only, the budget is 5.';
+    const MIXED =
+      'Set the timeout to 0.5 seconds only after QA. For the private review only, the budget is 5. Keep it quiet, e.g. tell Finance the budget is $5m.';
     const WORDS =
       'Paint the login page blue. And ask in the launch plan for a date. Do not touch the logo, if it is not grey.';
     /** What a turn that has read the private task gets for this call. */
@@ -1256,6 +1261,7 @@ describe('private tasks (O17, S12)', () => {
       ['they are not the person’s', { words: 'The secret plan is ready.' }, 'exactly'],
       ['they are cut out of a sentence', { words: 'login page blue. And ask' }, 'whole sentences'],
       ['they end at the stop of a number', { words: 'Set the timeout to 0.' }, 'whole sentences'],
+      ['they begin after a short form', { words: 'tell Finance the budget is $5m.' }, 'whole sentences'],
       ['they say that they are private', { words: 'For the private review only, the budget is 5.' }, 'private'],
       ['they are all of several sentences, and nobody said so', { words: WORDS }, 'all_of_it'],
       ['they are a clause without the rest of it', { words: 'if it is not grey.' }, 'whole sentences'],
@@ -1317,6 +1323,63 @@ describe('private tasks (O17, S12)', () => {
       await say(WORDS);
       expect(second.ok).toBe(false);
       expect(arrived).toEqual([]);
+    });
+
+    it('what a turn had read is still known when it is run again after the bot died in it', async () => {
+      const said = 'Change the header. Then change the footer.';
+      const files = [{ name: 'plan.txt', mimetype: 'text/plain', data: Buffer.from('x') }];
+      put('other');
+      let die = () => {};
+      script = async ({ call }) => {
+        await call('read_task', { task: 'secret' });
+        await call('instruct_task', { task: 'open', context: '', words: 'Change the header.' });
+        await new Promise<void>((resolve) => (die = resolve));
+        return 'late';
+      };
+      chats.say(project, { userId: OWNER, text: said, files });
+      await settle();
+      expect(arrived).toHaveLength(1);
+      let whole: { why?: string } = {};
+      script = async ({ call }) => {
+        whole = await call('instruct_task', { task: 'other', context: 'what the plan is' });
+        return 'ok';
+      };
+      await killAndRestart();
+      await settle(LOOK_AGAIN_MS);
+      die();
+      expect(whole.why).toContain('words');
+      expect(arrived).toHaveLength(1);
+    });
+
+    it('of several messages that are answered together each is looked at by itself', async () => {
+      let go = () => {};
+      script = () => new Promise((resolve) => (go = () => resolve('ok')));
+      await say('wait');
+      const answers: { why?: string }[] = [];
+      script = async ({ call }) => {
+        await call('read_task', { task: 'secret' });
+        const words = 'Paint it blue. Then ask about the date.';
+        answers.push(await call('instruct_task', { task: 'open', context: '', words }));
+        answers.push(await call('instruct_task', { task: 'open', context: '', words: 'And the logo.' }));
+        return 'ok';
+      };
+      chats.say(project, { userId: OWNER, text: 'Paint it blue. Then ask about the date.' });
+      chats.say(project, { userId: OWNER, text: 'And the logo.' });
+      go();
+      await settle(LOOK_AGAIN_MS);
+      expect(answers[0].why).toContain('all_of_it');
+      expect(arrived.map(({ order }) => order.words)).toEqual(['And the logo.']);
+    });
+
+    it('the same words once with and once without the private task read are one order', async () => {
+      script = async ({ call }) => {
+        await call('instruct_task', { task: 'open', context: '' });
+        await call('read_task', { task: 'secret' });
+        await call('instruct_task', { task: 'open', context: '', words: 'Paint it blue.', other_work: true });
+        return 'ok';
+      };
+      await say('Paint it blue.');
+      expect(arrived).toHaveLength(1);
     });
 
     it('two parts of one message are two orders', async () => {
@@ -1483,6 +1546,51 @@ describe('what waits for a person is told them in Slack, and nothing else is', (
     vault.setArchived(project.id, true);
     chats.close(project.id);
     await settle();
+    vault.setArchived(project.id, false);
+    chats.open(project.id);
+    await later();
+    await later();
+    expect(reminded).toEqual([]);
+  });
+
+  it('each thing a task waits with, also one behind another, and the second question of one turn', async () => {
+    asks('a', { kind: 'permission', id: 'p1', text: 'Bash' });
+    more.set('a', [
+      { kind: 'permission', id: 'p2', text: 'Write' },
+      { ...question(), at: Date.now() },
+    ]);
+    await settle(LOOK_AGAIN_MS);
+    await later();
+    expect(reminded.flatMap((each) => each.waits)).toHaveLength(3);
+    more.set('a', [{ ...question('q1', 'And the font?'), at: Date.now() }]);
+    await later();
+    expect(reminded.flatMap((each) => each.waits)).toHaveLength(4);
+  });
+
+  it('not before a minute, counted from when it was seen', async () => {
+    asks('a', question());
+    await settle(30_000);
+    await settle(30_000);
+    expect(reminded).toEqual([]);
+    await settle(30_000);
+    expect(reminded).toHaveLength(1);
+  });
+
+  it('a bot that dies before Slack has answered does not send it again', async () => {
+    remind = () => new Promise(() => {});
+    asks('a', question());
+    await later();
+    await killAndRestart();
+    await later();
+    expect(reminded).toHaveLength(1);
+  });
+
+  it('nothing that was asked before the project was put away, though nobody had seen it yet', async () => {
+    const at = Date.now();
+    vault.setArchived(project.id, true);
+    chats.close(project.id);
+    await settle(1_000);
+    asks('a', { kind: 'permission', id: 'plan:1', text: 'start?', at });
     vault.setArchived(project.id, false);
     chats.open(project.id);
     await later();

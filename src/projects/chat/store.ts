@@ -103,9 +103,16 @@ export interface ChatEvent {
   state: 'pending' | 'told' | 'dropped';
   /** The post that told it; none when there was nothing to say. */
   postId?: string;
-  /** A wait: whose words the turn that asks works on. The running bot knows it, and forgets it when it stops. */
+}
+
+/** Something a task waits for a person with, for the DM that tells them (`ProjectChats.remind`). Not news: see events. */
+export interface ChatWait {
+  id: string;
+  /** When it was first seen. */
+  at: number;
+  /** Whose words the turn that asks works on. The running bot knows it, and forgets it when it stops. */
   by?: string;
-  /** When its person was told in Slack that it waits. */
+  /** When its person was told. */
   remindedAt?: number;
 }
 
@@ -150,6 +157,8 @@ export interface ChatOrder {
   answers?: string;
   /** The private tasks whose content the one who wrote it had read: only who reads those may read it. */
   about?: string[];
+  /** … and those a turn had read that gave only a person's own words: the turn may read on after a restart. */
+  read?: string[];
   /** The new task would be, or is, in a conversation not everyone reads. */
   hidden?: true;
   /** That conversation. */
@@ -196,11 +205,14 @@ export interface ChatState {
   posts: ChatPost[];
   events: ChatEvent[];
   orders: ChatOrder[];
+  waits?: ChatWait[];
   turn?: ChatTurn;
   usage: ChatUsage;
   /** The part of it that went into turns about private tasks: only who sees them all is told of that. */
   hidden?: ChatUsage;
 }
+
+const WAITS_KEEP = 200;
 
 const isPending = (event: ChatEvent): boolean => event.state === 'pending';
 const isBegun = (order: ChatOrder): boolean => order.state === 'begun';
@@ -521,10 +533,25 @@ export class ChatStore {
     return this.read().events.filter(isPending);
   }
 
+  /** What waits now, each with when it was first seen. One that is over is forgotten only when many newer ones are too. */
+  seeWaits(open: readonly Pick<ChatWait, 'id' | 'by'>[]): ReadonlyMap<string, ChatWait> {
+    const { waits: known = [] } = this.read();
+    const fresh = open.filter(({ id }) => !known.some((each) => each.id === id));
+    if (fresh.length) {
+      const now = new Set(open.map(({ id }) => id));
+      const over = known.filter(({ id }) => !now.has(id)).slice(-WAITS_KEEP);
+      this.change((next) => {
+        next.waits = [...over, ...known.filter(({ id }) => now.has(id))].map((each) => ({ ...each }));
+        for (const { id, by } of fresh) next.waits.push({ id, at: this.now(), ...(by ? { by } : {}) });
+      });
+    }
+    return new Map((this.read().waits ?? []).map((each) => [each.id, each]));
+  }
+
   /** Its person is told in Slack now. Written before it is sent: twice would be worse than not. */
   reminded(ids: readonly string[]): void {
     this.change((next) => {
-      for (const event of next.events) if (ids.includes(event.id)) event.remindedAt = this.now();
+      for (const wait of next.waits ?? []) if (ids.includes(wait.id)) wait.remindedAt = this.now();
     });
   }
 
