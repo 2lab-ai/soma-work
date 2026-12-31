@@ -48,6 +48,7 @@ const ROUTES: Array<[Method, string, object?]> = [
   ['GET', '/earlier'],
   ['POST', '/archive', { archived: true }],
   ['POST', '/tasks', { sessionKey: KEY }],
+  ['GET', '/tasks/task_1'],
   ['POST', '/tasks/task_1/reopen', {}],
   ['GET', '/memory'],
   ['POST', '/memory', { kind: 'fact', title: 'The API is versioned', body: '' }],
@@ -73,6 +74,7 @@ const ROUTES: Array<[Method, string, object?]> = [
 const ANYONE = [
   'GET ',
   'POST /tasks',
+  'GET /tasks/task_1',
   'POST /tasks/task_1/reopen',
   'POST /crons',
   'PATCH /crons/j-1',
@@ -234,9 +236,14 @@ describe('the project routes', () => {
       test.project(OTHER, { name: 'Billing' });
       const listed = async (who: string) => {
         const { projects, canCreate } = (await call('GET', '/api/projects', undefined, who)).body;
-        return { canCreate, projects: projects.map((row: any) => [row.name, row.mine === true]).sort() };
+        return { canCreate, projects: projects.map((row: any) => [row.name, row.ownerName, row.mine === true]).sort() };
       };
-      const both = (mine: string) => ['Billing', 'Release notes'].map((name) => [name, name === mine]);
+      // A person with no name here goes by their id.
+      const both = (mine: string) =>
+        [
+          ['Billing', OTHER],
+          ['Release notes', OWNER],
+        ].map(([name, owner]) => [name, owner, name === mine]);
       expect(await listed(OWNER)).toEqual({ canCreate: true, projects: both('Release notes') });
       expect(await listed(OTHER)).toEqual({ canCreate: true, projects: both('Billing') });
       settings.setUserProjects(ADMIN, false);

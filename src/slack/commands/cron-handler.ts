@@ -6,6 +6,7 @@ import {
   isRunAllowed,
   isValidCronExpression,
   isValidCronName,
+  MAX_OUTPUT_CHANNELS,
 } from 'somalib/cron/cron-storage';
 import { isAdminUser } from '../../admin-utils';
 import { getActiveCronScheduler } from '../../cron-scheduler';
@@ -35,6 +36,7 @@ import type { CommandContext, CommandHandler, CommandResult } from './types';
  * - `cron list`                                        → same as bare
  * - `cron model <name> <default|opus|fable|fast|모델|별칭> [<@owner>]`
  * - `cron target <name> <channel|dm|thread> [threadTs] [<@owner>]`
+ * - `cron output <name> <#channel> [<#channel> …] | none` → where its turn may post beside its thread (#1584)
  * - `cron run <name> [<@owner>]`                       → fire now (see below)
  * - `cron allow|revoke <name> <@user> [<@owner>]`      → run allowlist
  * - `cron delete <name> [<@owner>]`
@@ -72,6 +74,7 @@ export class CronCommandHandler implements CommandHandler {
     'rename',
     'prompt',
     'channel',
+    'output',
     'schedule',
     'expr',
     'run',
@@ -124,6 +127,8 @@ export class CronCommandHandler implements CommandHandler {
       await this.changePrompt(ctx, tokens.slice(2));
     } else if (sub === 'channel') {
       await this.changeChannel(ctx, tokens.slice(2));
+    } else if (sub === 'output') {
+      await this.changeOutputChannels(ctx, tokens.slice(2));
     } else if (sub === 'schedule' || sub === 'expr') {
       await this.changeSchedule(ctx, tokens.slice(2));
     } else if (sub === 'run') {
@@ -211,7 +216,7 @@ export class CronCommandHandler implements CommandHandler {
       desc = `custom(${modelId})`;
     }
 
-    const updated = this.storage().updateJob(resolved.owner, name, patch, ctx.user);
+    const updated = this.storage().updateJob(resolved.owner, name, patch, editorOf(ctx));
     if (!updated) {
       await ctx.say({ text: `❌ 크론잡 \`${name}\` 을 찾을 수 없습니다.`, thread_ts: ctx.threadTs });
       return;
@@ -270,7 +275,7 @@ export class CronCommandHandler implements CommandHandler {
       desc = `thread(ts:${ts}) — 해당 스레드에 답글`;
     }
 
-    const updated = this.storage().updateJob(resolved.owner, name, patch, ctx.user);
+    const updated = this.storage().updateJob(resolved.owner, name, patch, editorOf(ctx));
     if (!updated) {
       await ctx.say({ text: `❌ 크론잡 \`${name}\` 을 찾을 수 없습니다.`, thread_ts: ctx.threadTs });
       return;
@@ -296,7 +301,7 @@ export class CronCommandHandler implements CommandHandler {
       return;
     }
     const patch: CronJobPatch = { mode: value === 'default' ? null : 'fastlane' };
-    const updated = this.storage().updateJob(resolved.owner, name, patch, ctx.user);
+    const updated = this.storage().updateJob(resolved.owner, name, patch, editorOf(ctx));
     await ctx.say({
       text: updated
         ? `✅ *${name}* 실행 모드 → ${value === 'fastlane' ? '⚡fastlane (항상 새 스레드 즉시)' : 'default (대기열)'}${ownerSuffix(ctx, resolved.owner)}`
@@ -321,7 +326,7 @@ export class CronCommandHandler implements CommandHandler {
       return;
     }
     try {
-      const updated = this.storage().updateJob(resolved.owner, name, { name: newName }, ctx.user);
+      const updated = this.storage().updateJob(resolved.owner, name, { name: newName }, editorOf(ctx));
       await ctx.say({
         text: updated
           ? `✅ *${name}* → *${newName}* 이름 변경${ownerSuffix(ctx, resolved.owner)}`
@@ -349,7 +354,7 @@ export class CronCommandHandler implements CommandHandler {
       await ctx.say({ text: resolved.error, thread_ts: ctx.threadTs });
       return;
     }
-    const updated = this.storage().updateJob(resolved.owner, name, { prompt }, ctx.user);
+    const updated = this.storage().updateJob(resolved.owner, name, { prompt }, editorOf(ctx));
     await ctx.say({
       text: updated
         ? `✅ *${name}* 프롬프트 변경 → ${prompt.substring(0, 120)}${ownerSuffix(ctx, resolved.owner)}`
@@ -361,9 +366,7 @@ export class CronCommandHandler implements CommandHandler {
   private async changeChannel(ctx: CommandContext, args: string[]): Promise<void> {
     const { name, rest, owner } = splitOwnerArg(args);
     const raw = rest[0] ?? '';
-    // Accept <#C123|name>, <#C123>, or bare C…/G…/D… ids (G = private channel).
-    const mention = raw.match(/^<#([CDG][A-Z0-9_]+)(\|[^>]*)?>$/);
-    const channel = mention ? mention[1] : raw;
+    const channel = channelIdOf(raw);
     if (!name || !channel || !/^[CDG]/.test(channel)) {
       await ctx.say({ text: '사용법: `cron channel <name> <#채널>` (또는 채널 ID)', thread_ts: ctx.threadTs });
       return;
@@ -382,10 +385,66 @@ export class CronCommandHandler implements CommandHandler {
       patch.threadTs = null;
       anchorNote = ' (이전 채널의 thread anchor 해제 → 채널 새 메시지)';
     }
-    const updated = this.storage().updateJob(resolved.owner, name, patch, ctx.user);
+    const updated = this.storage().updateJob(resolved.owner, name, patch, editorOf(ctx));
     await ctx.say({
       text: updated
         ? `✅ *${name}* 출력 채널 → <#${channel}>${anchorNote}${ownerSuffix(ctx, resolved.owner)}`
+        : `❌ 크론잡 \`${name}\` 을 찾을 수 없습니다.`,
+      thread_ts: ctx.threadTs,
+    });
+  }
+
+  /**
+   * `cron output <name> <#channel> … | none` (#1584) — the whole list, each time. A person's word only: the model's cron
+   * tools cannot say it, so an instruction it read somewhere cannot send a job's output to another channel.
+   */
+  private async changeOutputChannels(ctx: CommandContext, args: string[]): Promise<void> {
+    // It widens where a job may read and post: the words of a person the host knows, not of whoever holds the
+    // dashboard's shared viewer token (such a send runs as the card's owner).
+    if (ctx.unsigned) {
+      await ctx.say({
+        text: '❌ `cron output` 은 로그인한 사람의 말로만 바꿉니다. Slack에서 입력하거나 대시보드에 Slack으로 로그인해 주세요.',
+        thread_ts: ctx.threadTs,
+      });
+      return;
+    }
+    const { name, rest, owner } = splitOwnerArg(args);
+    const clear = rest.length === 1 && ['none', '없음'].includes(rest[0].toLowerCase());
+    const channels = clear ? [] : [...new Set(rest.map(channelIdOf))];
+    if (!name || (!clear && (channels.length === 0 || !channels.every((c) => /^[CG][A-Z0-9_]+$/.test(c))))) {
+      await ctx.say({
+        text: '사용법: `cron output <name> <#채널> [<#채널> …]` (또는 채널 ID) · 비우기: `cron output <name> none`',
+        thread_ts: ctx.threadTs,
+      });
+      return;
+    }
+    if (channels.length > MAX_OUTPUT_CHANNELS) {
+      await ctx.say({ text: `❌ 게시 채널은 ${MAX_OUTPUT_CHANNELS}개까지입니다.`, thread_ts: ctx.threadTs });
+      return;
+    }
+    // One's own job, also when another has one of that name.
+    const resolved = this.resolveJob(ctx, name, owner ?? ctx.user);
+    if ('error' in resolved) {
+      await ctx.say({ text: resolved.error, thread_ts: ctx.threadTs });
+      return;
+    }
+    // Its turns read and post as far as the job's owner sees: nobody else says where, an admin neither.
+    if (resolved.owner !== ctx.user) {
+      await ctx.say({ text: '❌ 게시 채널은 잡의 오너만 정할 수 있습니다.', thread_ts: ctx.threadTs });
+      return;
+    }
+    const updated = this.storage().updateJob(
+      resolved.owner,
+      name,
+      { outputChannels: clear ? null : channels },
+      ctx.user,
+    );
+    const now = clear
+      ? '없음 (자기 스레드에만 씁니다)'
+      : `${channels.map((c) => `<#${c}>`).join(', ')} — 이 잡의 턴이 이 채널을 읽고 봇으로 게시할 수 있습니다`;
+    await ctx.say({
+      text: updated
+        ? `✅ *${name}* 게시 채널 → ${now}${ownerSuffix(ctx, resolved.owner)}`
         : `❌ 크론잡 \`${name}\` 을 찾을 수 없습니다.`,
       thread_ts: ctx.threadTs,
     });
@@ -406,7 +465,7 @@ export class CronCommandHandler implements CommandHandler {
       await ctx.say({ text: resolved.error, thread_ts: ctx.threadTs });
       return;
     }
-    const updated = this.storage().updateJob(resolved.owner, name, { expression }, ctx.user);
+    const updated = this.storage().updateJob(resolved.owner, name, { expression }, editorOf(ctx));
     await ctx.say({
       text: updated
         ? `✅ *${name}* 스케줄 → \`${expression}\` (UTC)${ownerSuffix(ctx, resolved.owner)}`
@@ -610,8 +669,16 @@ export class CronCommandHandler implements CommandHandler {
 
 // --- helpers ---
 
+/** Whose words a change to a job has: nobody's for a send nobody signed, though it runs as the card's owner. */
+const editorOf = (ctx: CommandContext): string | undefined => (ctx.unsigned ? undefined : ctx.user);
+
 function ownerSuffix(ctx: CommandContext, owner: string): string {
   return owner !== ctx.user ? ` (owner: <@${owner}>)` : '';
+}
+
+/** `<#C123|name>` / `<#C123>` as the id; anything else as it is (a bare C…/G…/D… id — G = private channel). */
+function channelIdOf(token: string): string {
+  return token.match(/^<#([CDG][A-Z0-9_]+)(\|[^>]*)?>$/)?.[1] ?? token;
 }
 
 /** Parse `<@U123>` / `<@U123|name>` / bare `U123...` as a user id. */
@@ -638,6 +705,7 @@ function usageText(): string {
     '• `cron target <name> <channel|dm|thread>` — 출력 대상',
     '• `cron mode <name> <default|fastlane>` — 실행 모드',
     '• `cron channel <name> <#채널>` · `cron schedule <name> <5-field cron>` · `cron prompt <name> <텍스트>` · `cron rename <name> <새이름>`',
+    '• `cron output <name> <#채널> [<#채널> …]` — 자기 스레드 말고 리포트를 올릴 채널 (읽기 · 게시, 비우기: `none`)',
     '• `cron run <name>` — 지금 즉시 실행 (실제 크론 경로)',
     '• `cron allow <name> <@user>` / `cron revoke <name> <@user>` — 다른 유저의 즉시 실행 허용/회수',
     '• `cron delete <name>` — 삭제',

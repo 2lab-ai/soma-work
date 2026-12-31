@@ -572,6 +572,7 @@ current file set on every run.
 | `src/conversation/project-chat.ts` | `src/` | T1 |
 | `src/conversation/project-crons.ts` | `src/` | T1 |
 | `src/conversation/project-memory-routes.ts` | `src/` | T1 |
+| `src/conversation/project-task.ts` | `src/` | T1 |
 | `src/conversation/project-views.ts` | `src/` | T1 |
 | `src/conversation/projects-chat-client.ts` | `src/` | T1 |
 | `src/conversation/projects-client.ts` | `src/` | T1 |

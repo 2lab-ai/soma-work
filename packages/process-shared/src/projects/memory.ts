@@ -365,6 +365,9 @@ export class ProjectMemory {
     const checked = checkedContent({ kind, title, body, pinned: input.pinned });
     if ('reason' in checked) return checked;
     if (by.type === 'task' && (onlySuggests(by) || isOwnersItem(item))) {
+      if (checked.title === item.title && checked.kind === item.kind && checked.body === item.body) {
+        return { ok: false, reason: 'invalid', message: `${id} says exactly this already: nothing to propose` };
+      }
       return this.keepProposal(data, by.taskId, {
         target: { itemId: id },
         action: 'replace',
@@ -575,17 +578,23 @@ export class ProjectMemory {
   private keepProposal(data: MemoryData, taskId: string, proposal: Omit<Proposal, 'id' | 'at' | 'taskId'>): Refusal {
     const same = (p: Proposal) =>
       p.action === proposal.action &&
-      p.text === proposal.text &&
+      // With `sameBody` the text is only what the item said then: the owner may have edited it since.
       p.sameBody === proposal.sameBody &&
+      (proposal.sameBody || p.text === proposal.text) &&
       p.title === proposal.title &&
       p.kind === proposal.kind &&
       JSON.stringify(p.target) === JSON.stringify(proposal.target);
     let kept = data.proposals.find(same);
     if (!kept) {
+      // One that waits for the owner's answer is not dropped for a newer one: a guest's task could push out any of them.
+      if (data.proposals.length >= PROPOSALS_MAX) {
+        const message = `${PROPOSALS_MAX} proposals wait for the owner’s answer already: this one was not kept. Tell the person so`;
+        return { ok: false, reason: 'over-limit', message };
+      }
       const reason = proposal.reason ? oneLine(redactMemoryText(proposal.reason)).slice(0, 500) : undefined;
       kept = { ...proposal, reason, id: `r-${randomBytes(4).toString('hex')}`, at: this.now(), taskId };
       if (!reason) delete kept.reason;
-      data.proposals = [...data.proposals, kept].slice(-PROPOSALS_MAX);
+      data.proposals = [...data.proposals, kept];
       data.rev += 1;
       this.save(data);
     }

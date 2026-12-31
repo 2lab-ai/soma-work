@@ -101,6 +101,12 @@ export function createQueuedSessionGoal(
   };
 }
 
+/** #1584 — whose words the goal has now ({@link SessionGoalState.signedBy}); undefined: nobody the host knows. */
+export function noteGoalSigner(goal: Pick<SessionGoalState, 'signedBy'>, signer: string | undefined): void {
+  if (signer) goal.signedBy = signer;
+  else delete goal.signedBy;
+}
+
 /**
  * Install `goal` on `session` and invalidate every cached artifact that
  * would otherwise leak pre-goal state into the next turn:

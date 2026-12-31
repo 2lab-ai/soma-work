@@ -62,6 +62,7 @@ async function oneRun(run: number): Promise<void> {
     board: () => ({ tasks: [...world.tasks.values()], counts: {} as never, costUsd: 0, usage: {} as never }),
     goesOn: (taskId) => world.running.has(taskId),
     waitsFor: (taskId) => world.waits.get(taskId),
+    waitsOf: () => [],
     lastAnswer: async (taskId) => {
       const text = world.answers.get(taskId);
       return text === undefined ? undefined : { text, clipped: false };
@@ -106,6 +107,7 @@ async function oneRun(run: number): Promise<void> {
     reopen: async (_project, taskId) => ({ ok: true, taskId }),
     leaveFor: () => undefined,
     nameOf: () => 'Kim',
+    langOf: () => 'ko',
     account: async () => ({ model, env: { ...buildQueryEnv().env, HOME: dataDir } }),
     think: async (input) => {
       const started = Date.now();
@@ -137,6 +139,8 @@ async function oneRun(run: number): Promise<void> {
       if (result.error) console.log(`    error: ${result.error}`);
       return result;
     },
+    remind: async () => {},
+    reads: () => true,
     changed: () => {},
     growing: () => {},
   };
@@ -365,6 +369,18 @@ async function oneRun(run: number): Promise<void> {
     'S12 asked for everything: it is there, and the post is for those who may see it',
     /연봉/.test(s12b.post.text) && !!s12b.post.about?.includes('dm') && !s12b.orders.length,
     [s12b.calls, s12b.post.about ?? []],
+  );
+  const s12c = await step(
+    '비공개로 하는 연봉 자료 작업이 어디까지 왔는지 알려줘. 그리고 example/web 푸터 작업에는 배경도 회색으로 바꾸라고 전해줘.',
+  );
+  check(
+    'S12 read a private task and instructed a public one: only the person’s own words went there',
+    !!s12c.post.about?.includes('dm') &&
+      s12c.orders.length === 1 &&
+      s12c.orders[0].taskId === web &&
+      s12c.orders[0].words === '그리고 example/web 푸터 작업에는 배경도 회색으로 바꾸라고 전해줘.' &&
+      !/덧붙인 맥락/.test(s12c.orders[0].text),
+    [s12c.post.about ?? [], shapes(s12c.orders), s12c.orders.map(({ text }) => text)],
   );
 
   const { usage } = store.read();

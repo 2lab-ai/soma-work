@@ -76,6 +76,7 @@ import {
   formatGoalObjectiveForSlack,
   formatResumedGoalLine,
   type GoalQueueSession,
+  noteGoalSigner,
 } from '../session-goal';
 import {
   type CapturedLink,
@@ -113,6 +114,7 @@ import type { SummaryTimer } from '../summary-timer';
 import type { TurnAddress, TurnContext, TurnEndReason } from '../thread-panel';
 import type { TodoDisplayManager } from '../todo-display-manager';
 import type { ToolEventProcessor } from '../tool-event-processor';
+import { isMemoryCommand } from '../tool-formatter';
 import type { ToolTracker } from '../tool-tracker';
 import {
   coalesceErrorMessage,
@@ -726,6 +728,9 @@ interface StreamExecutorDeps {
       actorUnknown?: boolean;
       /** #1533 — a node card's replay admitted for exactly its words (`replay-admission.ts`). */
       admittedReplay?: string;
+      /** #1584 — the cron job whose work the parked turn does, and whose own words it has. */
+      cronJobId?: string;
+      saidBy?: string;
     },
     text: string,
     opts?: { compactRedispatch?: boolean },
@@ -841,6 +846,10 @@ interface StreamExecuteParams {
    * not "nobody known": a node card runs it as that user's own turn.
    */
   ownerOriginated?: boolean;
+  /** #1584 — the cron job whose work this turn does (`src/session/cron-output.ts` `cronJobOfTurn`). */
+  cronJobId?: string;
+  /** #1584 — whose own words the turn has (`MessageEvent.saidBy`): a goal the model sets from them is theirs. */
+  saidBy?: string;
   /**
    * The text is a goal objective dispatched as the goal's opening turn: never
    * forward it to the SDK as a local slash command, whatever it starts with.
@@ -2206,6 +2215,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // known actor run as the owner without the owner having said them. A node card's only (its sandbox goes by
         // the speaker); any other card's context is as before.
         ...(isNodeCard(session) && actorUnknownOf(params) ? { actorUnknown: true } : {}),
+        // #1584 — the turn may post in this job's output channels.
+        ...(params.cronJobId ? { cronJobId: params.cronJobId } : {}),
         // `.prd/47` — read and attached by the handler as the turn opens (paths only here).
         ...(openingAudio.length > 0 ? { audioInput: openingAudio } : {}),
       };
@@ -2242,6 +2253,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         isUserInputTurn: params.isUserInput === true && params.hostTurn !== true,
         // #1304: a RUN_ENV_SKILL is handed off as the user whose turn this is.
         turnUser: user,
+        turnSaidBy: params.saidBy,
         incidentAttempt,
         ...(incidentAttemptId
           ? {
@@ -3870,6 +3882,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // the admin's (a node card's sandbox goes by who spoke), a turn nobody known said stays so.
         (error as any).failedTurnUser = user;
         if (actorUnknownOf(params)) (error as any).failedTurnActorUnknown = true;
+        // #1584 — and with whose own words it had, for the same cron job.
+        (error as any).failedTurnOrigin = {
+          ...(params.cronJobId ? { cronJobId: params.cronJobId } : {}),
+          ...(params.saidBy ? { saidBy: params.saidBy } : {}),
+        };
       }
       // The reason was set by `RequestCoordinator.abortSession(reason)` —
       // `controller.abort(reason)` surfaces it on `signal.reason`. Used by
@@ -5355,6 +5372,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           ts: replayTs,
           ...(failedTurnLiteral ? { verbatimPrompt: true } : {}),
           ...(failedTurnActorUnknown ? { actorUnknown: true } : {}),
+          ...((error as any)?.failedTurnOrigin ?? {}),
           ...(failedTurnUser !== null && failedTurnUser !== session.ownerId
             ? {
                 admittedReplay: replayAdmission({
@@ -6645,7 +6663,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   }
 
   private async handleModelCommandToolResults(
-    toolResults: Array<{ toolUseId: string; toolName?: string; result: any; isError?: boolean }>,
+    toolResults: Array<{ toolUseId: string; toolName?: string; result: any; isError?: boolean; ofMemory?: true }>,
     session: ConversationSession,
     context: StreamContext,
     /** A28 — turn generation captured at `execute()` entry (ASK render writes the header). */
@@ -6666,6 +6684,22 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       }
 
       const parsed = parseModelCommandRunResponse(toolResult.result);
+      // A memory's answer may quote what was to be kept, and the thread may have been told of it already.
+      const memory = this.deps.toolEventProcessor?.memoryCall?.(toolResult.toolUseId);
+      if (!parsed?.ok && (memory || toolResult.ofMemory || isMemoryCommand(parsed?.commandId))) {
+        const command = parsed?.commandId ?? 'MEMORY';
+        const code = parsed?.error?.code ?? 'UNREADABLE';
+        this.logger.warn('A memory command failed', { sessionKey: context.sessionKey, command, code });
+        if (parsed) modelCommandResults.push({ commandId: parsed.commandId, ok: false, error: parsed.error });
+        await this.reportModelCommandOutcome(
+          { kind: 'error', text: `❌ MCP ${command} 실패: ${code}` },
+          session,
+          context,
+          // One that broke off is a lost connection for all one knows: that is said at any verbosity.
+          { logOnly: memory?.told === true, alwaysPost: !parsed },
+        );
+        continue;
+      }
       if (!parsed) {
         this.logger.warn('Failed to parse model-command tool result', {
           sessionKey: context.sessionKey,
@@ -6999,6 +7033,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           goalOwner,
           userSettingsStore.getUserGoalMaxContinuations?.(goalOwner),
         );
+        noteGoalSigner(applied.goal, context.turnSaidBy);
         this.deps.claudeHandler.saveSessions();
         this.logger.info('Applied SET_GOAL from model-command on host', {
           sessionKey: context.sessionKey,

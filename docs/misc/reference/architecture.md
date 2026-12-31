@@ -199,6 +199,28 @@ A file or a link is still the server's own Slack call, but it stands in the same
 call that shows it (`files.completeUploadExternal`, `chat.postMessage` — not the upload of the bytes before it) and
 hears at once that it landed.
 
+A cron job's report in another channel is not part of a thread's conversation, so it does not go this way (#1584):
+`cronJobOfTurn` (`src/session/cron-output.ts`) says, as a turn is dispatched, which job's work it does — the job's own
+fire; the signed-in owner's own words in the card (`MessageEvent.saidBy`, set at the doors); what goes on from these (a
+turn of the card's goal, when the owner's words made it: `SessionGoal.signedBy`; a `cardWake` of the host, when the
+job's own turn left the card waiting; a cut turn, when it did that work itself) — and nothing else: not a mail, a pr-watch message, a viewer token's send or another
+person. The id rides `routeContext.cronJobId` (a compaction's replay keeps it) → `SlackContext.cronJobId` →
+`SlackMcpHost.jobOutput`, a function: slack-mcp offers `get_channel_messages` · `post_channel_message` ·
+`update_channel_message` and the upload target, and asks it at **every call**. The host reads the jobs file then
+(`jobOutputOf`: that job, that owner, their own words, not stopped by its project), so `cron output <name> none` ends it for a running
+turn too. The card keeps the job in `session.cronWork`, with whether the last turn did its work; another's turn does not
+end it. Words are steered into a running turn only when both may do the job's work or neither may; the rest wait for
+their own turn, in the order they came.
+
+`helpers/output-channel.ts` checks each call: a declared channel; one the owner can open now (a private channel, or any
+channel for a guest of the workspace: only as a member — asked again right before a file appears); replies and files
+only under the bot's own message, a change only to one this job posted (its posts carry `cron_job` in their metadata); blocks that only show something (a button
+under the bot's name would be handled as the bot's own). It posts and shares once and never retries by itself: an answer
+that did not come, or Slack's own failure, is reported as *may have been posted*; a rate limit is a plain no. Names and
+permalinks are waited for 3 s at most. A file sent there is no artifact of the card (`elsewhere` in the reply): the
+card's readers need not be in that channel; for the same reason the work log keeps no answer of `get_channel_messages`. What a project's owner lets in (`project-crons.ts` `revOf`) holds the
+channels, and the project's page names them.
+
 A message, a file or a link the model put in the thread while its turn runs makes that turn's open stream *overtaken*
 (`TurnSurface.noteInterleaved`): later words and the completion card go below it as posts, and a stream message that
 never showed anything is deleted when it closes.
@@ -310,7 +332,7 @@ what the conversation keeps.
 - **다시 열기** `reopen.ts` `reopenProjectTask(프로젝트, 작업, 누가)`: 화면의 버튼과 호스트가 함께 부른다. 보드의 살리기와 같은 길(`setTaskReviver`, 배선 `src/index.ts`)이라 대화와 작업 번호가 그대로다. 스레드가 그 뒤 다른 카드를 받았으면 마지막 카드를 연다. 보내는 것은 부른 쪽이 한다.
 - **열린 턴** `cut-turns.ts`: `SlackHandler.runFollowupDispatch`가 실행마다 기록에 `turn`을 적고 끝나면 지운다(새 카드는 `joinNewCard`의 첫 기록에 함께). `SessionRegistry.loadSessions`가 맨 먼저 `settleCutTurns`로 남은 `turn`을 `cut`으로 옮기고, 그 작업을 "일하던 중에 끊긴 세션"으로 다룬다 — 재개나 재개 대기는 원래 규칙 그대로다. 아무도 잇지 않는 것은 `SlackHandler.tellCutTurns`가 스레드에 한 번 알린다(`boot-recovery.ts`). `cut`은 다음 턴이 모델에 닿거나 작업을 닫을 때 지운다. 프로젝트 작업의 세션은 첫 턴부터 `sessions.json`에 저장한다.
 - **화면** `src/conversation/projects-routes.ts`(`/dashboard/projects…` · `/api/projects…` · `/ws/projects`): 모든 라우트가 `access.ts` `seenProject`를 지나고, 답은 `project-views.ts`가 보는 사람마다 만든다(지침과 메모리는 `inside`, 비공개 채널 · DM 작업은 `canViewTask`). 바꾸는 것은 소유자만, 사람을 더하고 빼고 요청에 답하는 것은 소유자와 관리자 모드의 관리자. 페이지(`projects-page.ts` + 클라이언트 `projects-client.ts` · `projects-{chat,tasks,memory,people,crons,usage,sheet,link}-client.ts`)의 HTML에는 사용자 데이터가 없고 `/api/projects`로 읽는다. 작업의 상태는
-  보드의 것이다(`board.ts` ← `dashboard.ts` `liveCardOf`). 말은 채팅으로 가고(아래), 작업 하나에 직접 쓰는 것은 옆 창에 iframe으로 여는 대시보드 카드 패널(`projects-sheet-client.ts`)의 `command` 라우트다 — 말을 받아들였을 때 답한다(`src/accepted-or-settled.ts`).
+  보드의 것이다(`board.ts` ← `dashboard.ts` `liveCardOf`). 말은 채팅으로 가고(아래), 작업 하나에 직접 쓰는 것은 옆 창(`projects-sheet-client.ts`)에서 대시보드의 `command` 라우트로 간다. 옆 창은 작업의 대화를 직접 그린다: `project-task.ts` `taskTalk`이 글 · 무엇을 기다리는지 · 줄 선 말을 답 하나로 주고, 화면이 `/ws/projects`로 읽는 작업을 알리면(`{type:"task"}`) 새것이 생길 때(`onConversationChange` · 카드의 변화) 신호를 받아 마지막 글부터 다시 읽는다. 대시보드 카드 패널은 **자세히**를 눌렀을 때만 iframe으로 연다 — 말을 받아들였을 때 답한다(`src/accepted-or-settled.ts`).
 - **남의 프로젝트에 지시하기**: `SlackHandler.holdForOwnerApproval`이 세션의 소유자가 아니라 프로젝트의 소유자에게 묻는다(`InstructionApprovals`의 요청에 `project`가 붙는다; 카드가 없는 새 작업도 `newProjectTaskHold`로 묻는다). 답 `approve`는 그 작업의 기록에, `approve_project`는 프로젝트의 `guests`에 적은 뒤에 지시를 실행한다. 관리자 모드로 보낸 대시보드 지시는 호스트 전용 표시(`ADMIN_MODE_ROUTE`)로 묻지 않고 들어간다. 소유자 아닌 사람의 턴은 `PROJECT_MEMORY` 문맥에 `suggests`가 붙어 모든 변경이 제안이 된다. 도는 턴에는 그 턴의 사람 말만 steer한다(`projectTurnWaitsFor`).
 - **크론잡**: `CronJob.projectId`(호스트만 붙임)와 `letIn`. 화면은 `src/conversation/project-crons.ts` `/api/projects/:id/crons…`, 프로젝트 턴의 cron MCP는 문맥 `projectId`로 만든다. `CronScheduler`가 발동마다 `src/projects/crons.ts` `projectStopOf`를 먼저 묻고, 통과하면 `projectId`(허락받은 잡이면 `cronLetInBy`도)를 실은 합성 메시지로 카드를 연다. 프로젝트를 삭제하면 `removeOfProject`.
 - **사용량**: 턴이 끝날 때 기록에 토큰(`sessionTokens`)과 만든 것(`taskWorkOf`)을 적고, `ProjectBoard.usage`가 보는 사람에게 보이는 작업만 더한다(`src/projects/usage.ts`).

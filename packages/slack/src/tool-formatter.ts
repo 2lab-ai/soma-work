@@ -1,6 +1,7 @@
 /**
  * Tool formatting utilities for Slack bot
  */
+import { t, tr } from '@soma/common/i18n';
 import { redactMemoryText } from '@soma/common/logger';
 import { escapeSlackMrkdwn } from './mrkdwn-escape';
 import type { RenderMode } from './output-flags';
@@ -39,6 +40,10 @@ export interface ToolResult {
   toolUseId: string;
   result: any;
   isError?: boolean;
+  /** The call was a memory's ({@link memoryCallOf}), which its answer does not always say. */
+  ofMemory?: true;
+  /** That call by name and by what it does: all that is shown of it. */
+  memoryCall?: string;
 }
 
 export interface TaskToolSummary {
@@ -67,28 +72,21 @@ export interface ToolUseLogSummary {
 const MODEL_COMMAND = 'mcp__model-command__run';
 
 /**
- * What the thread shows of a save to personal memory: `X will remember that`. Undefined for any other call. The memory
- * leaves secrets out of what it keeps, but this is the call itself: they go before the cut, which leaves half a token no
- * pattern knows. The words are a model's: after the cut they are escaped, so that none of them calls a channel.
+ * What the thread is told of a save to personal memory once it was made. Without a word of it: others may read the
+ * thread, and what is kept of a person is theirs.
  */
-function memoryLine(toolName: string, input: any): string | undefined {
-  if (toolName !== MODEL_COMMAND || input?.commandId !== 'SAVE_MEMORY') return undefined;
-  const raw = redactMemoryText(String(input?.params?.content ?? input?.content ?? ''));
-  const words = escapeSlackMrkdwn(raw.trim().split(/\s+/).slice(0, 3).join(' '));
-  return words
-    ? `🧠 *'${_botDisplayName}'은(는) 이것(\`${words}\`)을 기억할 것입니다.*`
-    : `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
-}
+const memoryLine = (): string => tr`🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
 
 /**
- * What the thread is told of a save to a project's memory once it was made ({@link projectSaveOutcome}): its title, as
- * careful with it as {@link memoryLine} is.
+ * What the thread is told of a save to a project's memory once it was made ({@link projectSaveOutcome}): its title. The
+ * memory leaves secrets out of what it keeps, but this is the call itself: they go before the cut, which leaves half a
+ * token no pattern knows. The words are a model's: after the cut they are escaped, so that none of them calls a channel.
  */
 export function projectSaveLine(input: any): string {
   const given = input?.params?.title;
   const title = redactMemoryText(typeof given === 'string' ? given : '').replace(/[`\s]+/g, ' ');
-  // Quoted: the display translation leaves a line alone when it ends in a Korean value.
-  return `🧠 *프로젝트 메모리에 저장:* "${escapeSlackMrkdwn(ToolFormatter.truncateString(title, 80))}"`;
+  // Its label in the reader's language; the title stays as the owner will find it.
+  return tr`🧠 *프로젝트 메모리에 저장:* "${escapeSlackMrkdwn(ToolFormatter.truncateString(title, 80))}"`;
 }
 
 /** It was not made. Without its title: others may read the thread, and the owner has not taken the words. */
@@ -105,47 +103,109 @@ export function projectSaveOutcome(line: string, answer: Pick<ToolResult, 'resul
   return proposed ? PROJECT_SAVE_PROPOSED : PROJECT_SAVE_REFUSED;
 }
 
+/** A save to personal memory that was not made: a project's task has none to write to, and a memory can be full. */
+export const MEMORY_SAVE_REFUSED = '⚠️ *기억하지 못했습니다*';
+export const MEMORY_REMOVE_REFUSED = '⚠️ *기억에서 지우지 못했습니다*';
+
+/**
+ * What the thread is told of a call that saves to a memory, by its answer and not before it: until then nothing is
+ * saved. In the reader's language: a stream takes it as the turn's own words, which nothing translates. Undefined for
+ * any other call, and for an answer there is nothing to tell of.
+ */
+export function saveOutcomeOf(
+  toolName: string,
+  input: any,
+): ((answer: Pick<ToolResult, 'result' | 'isError'>) => string | undefined) | undefined {
+  if (isProjectSave(toolName, input)) return (answer) => t(projectSaveOutcome('', answer)) || projectSaveLine(input);
+  if (!isPersonalSave(toolName, input)) return undefined;
+  // One that forgets something remembers nothing.
+  if (input.params?.action === 'remove') {
+    return (answer) => (isDoneByMemory(answer) ? undefined : t(MEMORY_REMOVE_REFUSED));
+  }
+  return (answer) => (isDoneByMemory(answer) ? memoryLine() : t(MEMORY_SAVE_REFUSED));
+}
+
 /** Whether a project's memory did not take a call: neither done nor kept as a proposal. The command answers without an error. */
 export function isRefusedByMemory(answer: Pick<ToolResult, 'result' | 'isError'>): boolean {
   return projectSaveOutcome('', answer) === PROJECT_SAVE_REFUSED;
 }
 
+/** Whether a call writes to personal memory. */
+const isPersonalSave = (toolName: string, input: any): boolean =>
+  toolName === MODEL_COMMAND && input?.commandId === 'SAVE_MEMORY';
+
 /** Whether a call saves to a project's memory: one whose answer the thread is told of ({@link projectSaveOutcome}). */
-export function isProjectSave(toolName: string, input: any): boolean {
+function isProjectSave(toolName: string, input: any): boolean {
   return toolName === MODEL_COMMAND && input?.commandId === 'PROJECT_MEMORY' && input.params?.op === 'add';
 }
 
-/** Whether an answer of a project's memory says that it did what it was asked. The command answers `ok` to a refusal too. */
+/** `GET_MEMORY` only reads, and has no `ok` of its own in what it brings. */
+const MEMORY_DONE = /"payload":\s*\{\s*"ok":\s*true|"commandId":\s*"GET_MEMORY",\s*"ok":\s*true/;
+
+/** Whether an answer of a memory says that it did what it was asked. The command answers `ok` to a refusal too. */
 function isDoneByMemory({ result, isError }: Pick<ToolResult, 'result' | 'isError'>): boolean {
-  return isError !== true && textsOf(result).some((text) => /"payload":\s*\{\s*"ok":\s*true/.test(text));
+  return isError !== true && textsOf(result).some((text) => MEMORY_DONE.test(text));
 }
 
-/** The operations of a project's memory: what else is written in their place is a model's words. */
-export const PROJECT_MEMORY_OP = /^(?:list|get|add|update|remove|propose)$/;
+/** The operations of a memory: what else is written in their place is a model's words. */
+const MEMORY_OP =
+  /^(?:list|get|add|update|replace|remove|propose|search|index|page_(?:upsert|get|remove)|episodic_(?:append|get))$/;
+
+/** The model commands that write to or read a memory, whose words are one person's, and the field that says what they do. */
+const MEMORY_COMMANDS = new Map<unknown, 'op' | 'action' | undefined>([
+  ['PROJECT_MEMORY', 'op'],
+  ['SAVE_MEMORY', 'action'],
+  ['GET_MEMORY', undefined],
+  ['MEMORY', 'op'],
+]);
+export const isMemoryCommand = (commandId: unknown): boolean => MEMORY_COMMANDS.has(commandId);
 
 /**
- * A call of a project's memory without its words. That memory is its owner's alone and others may read the thread, so
+ * A call of a memory by its command and what it does (`PROJECT_MEMORY add`), without a word of what is kept. Undefined
+ * for any other call.
+ */
+export function memoryCallOf(toolName: string, input: any): string | undefined {
+  if (toolName !== MODEL_COMMAND) return undefined;
+  // One that is not written right is refused, but its words are the same.
+  if (!isMemoryCommand(input?.commandId)) {
+    const { commandId } = input ?? {};
+    return typeof commandId !== 'string' || /memory/i.test(commandId) ? 'MEMORY' : undefined;
+  }
+  const field = MEMORY_COMMANDS.get(input.commandId);
+  const does = field && input.params?.[field];
+  return typeof does === 'string' && MEMORY_OP.test(does) ? `${input.commandId} ${does}` : input.commandId;
+}
+
+/**
+ * A call of a memory without its words. That memory is its owner's alone and others may read the thread, so
  * the thread gets the title of what was saved ({@link projectSaveLine}) and no more, like the work log. It is shown before
  * the command looks at it: words where an id belongs are left out here.
  */
-function withoutProjectMemory(toolName: string, input: any): any {
-  if (toolName !== MODEL_COMMAND || input?.commandId !== 'PROJECT_MEMORY') return input;
+export function withoutMemoryWords(toolName: string, input: any): any {
+  const call = memoryCallOf(toolName, input);
+  if (!call) return input;
+  if (input?.commandId !== 'PROJECT_MEMORY') return { commandId: call.split(' ')[0] };
   const { op, id, target } = input.params ?? {};
   const known = (value: unknown, shape: RegExp) => (typeof value === 'string' && shape.test(value) ? value : undefined);
   return {
     commandId: input.commandId,
     params: {
-      op: known(op, PROJECT_MEMORY_OP),
+      op: known(op, MEMORY_OP),
       id: known(id, /^[mr]-[0-9a-f]{1,8}$/),
       target: known(target, /^(?:goal|instructions)$/),
     },
   };
 }
 
-/** Whether a tool's answer is a project memory's: `{"type":"model_command_result","commandId":"PROJECT_MEMORY",…`. */
-function isProjectMemoryAnswer(toolName: string | undefined, result: unknown): boolean {
+/** Whether a tool's answer is a memory's: the call was, or it says so, `{"type":"model_command_result","commandId":"PROJECT_MEMORY",…`. */
+export function isMemoryAnswer({
+  toolName,
+  result,
+  ofMemory,
+}: Omit<ToolResult, 'toolUseId' | 'ofMemory'> & { ofMemory?: boolean }): boolean {
+  if (ofMemory) return true;
   if (toolName !== MODEL_COMMAND) return false;
-  return textsOf(result).some((text) => /^\s*\{[^{]*"commandId":\s*"PROJECT_MEMORY"/.test(text));
+  return textsOf(result).some((text) => /^\s*\{[^{]*"commandId":\s*"(?:(?:PROJECT|SAVE|GET)_)?MEMORY"/.test(text));
 }
 
 /** The texts of a tool's answer: one string, or a list of parts. */
@@ -153,6 +213,12 @@ function textsOf(result: unknown): string[] {
   const texts = Array.isArray(result) ? result.map((part) => part?.text) : [result];
   return texts.filter((text): text is string => typeof text === 'string');
 }
+
+/**
+ * #1584 — a cron job's read of one of its output channels. The channel may be private and who reads the thread or the work
+ * log not in it, so both say that it was read, not what was there.
+ */
+export const CHANNEL_READ = 'mcp__slack-mcp__get_channel_messages';
 
 /** Slack's cap on a `section` block's text (docs/misc/reference/slack-block-kit.md). */
 const SECTION_TEXT_MAX = 3000;
@@ -290,8 +356,6 @@ export class ToolFormatter {
    * Format MCP tool usage
    */
   static formatMcpTool(toolName: string, input: any): string {
-    const saved = memoryLine(toolName, input);
-    if (saved) return saved;
     // Parse MCP tool name: mcp__serverName__toolName
     const parts = toolName.split('__');
     const serverName = parts[1] || 'unknown';
@@ -300,7 +364,7 @@ export class ToolFormatter {
     let result = `🔌 *MCP: ${serverName} → ${actualToolName}*\n`;
 
     if (input && typeof input === 'object') {
-      const inputStr = ToolFormatter.formatMcpInput(withoutProjectMemory(toolName, input));
+      const inputStr = ToolFormatter.formatMcpInput(withoutMemoryWords(toolName, input));
       if (inputStr) {
         result += inputStr;
       }
@@ -428,14 +492,7 @@ export class ToolFormatter {
    * Format tool_use content from assistant message (default = detail mode)
    */
   static formatToolUse(content: any[], mode: RenderMode = 'detail'): string {
-    // A save to memory always shows, even in hidden mode
-    if (mode === 'hidden') {
-      for (const part of content) {
-        const saved = part.type === 'tool_use' ? memoryLine(part.name, part.input) : undefined;
-        if (saved) return saved;
-      }
-      return '';
-    }
+    if (mode === 'hidden') return '';
     if (mode === 'compact') return ToolFormatter.formatToolUseCompact(content);
     if (mode === 'verbose') return ToolFormatter.formatToolUseVerbose(content);
 
@@ -540,11 +597,9 @@ export class ToolFormatter {
       }
       default:
         if (toolName.startsWith('mcp__')) {
-          const saved = memoryLine(toolName, input);
-          if (saved) return saved;
           const parts = toolName.split('__');
           const base = `${emoji} MCP: ${parts[1]} → ${parts.slice(2).join('__')}`;
-          const params = ToolFormatter.formatCompactParams(withoutProjectMemory(toolName, input));
+          const params = ToolFormatter.formatCompactParams(withoutMemoryWords(toolName, input));
           return params ? `${base} ${params}` : base;
         }
         {
@@ -823,7 +878,7 @@ export class ToolFormatter {
     mcpCallTracker?: McpCallStatsReader,
   ): string | null {
     const { toolName, result } = toolResult;
-    const ofProjectMemory = isProjectMemoryAnswer(toolName, result);
+    const ofMemory = isMemoryAnswer(toolResult);
 
     let serverName = 'unknown';
     let actualToolName = 'unknown';
@@ -834,7 +889,7 @@ export class ToolFormatter {
       actualToolName = parts.slice(2).join('__') || toolName;
     }
 
-    const statusIcon = toolResult.isError || (ofProjectMemory && !isDoneByMemory(toolResult)) ? '🔴' : '🟢';
+    const statusIcon = toolResult.isError || (ofMemory && isRefusedByMemory(toolResult)) ? '🔴' : '🟢';
     let formatted = `${statusIcon} *MCP Result: ${serverName} → ${actualToolName}*`;
 
     if (duration !== null && duration !== undefined) {
@@ -849,7 +904,7 @@ export class ToolFormatter {
     }
     formatted += '\n';
 
-    if (result && !ofProjectMemory) {
+    if (result && !ofMemory && toolName !== CHANNEL_READ) {
       if (typeof result === 'string') {
         const truncated = result.length > 1000 ? result.substring(0, 1000) + '...' : result;
 
@@ -885,7 +940,7 @@ export class ToolFormatter {
         }
       }
     } else {
-      formatted += `_[No result content]_`;
+      formatted += toolResult.memoryCall ? `\`${toolResult.memoryCall}\`` : `_[No result content]_`;
     }
 
     return formatted;

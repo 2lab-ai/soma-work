@@ -73,8 +73,14 @@ describe('SkillForceHandler — permission gate', () => {
 
   it('a dashboard send keeps its ref on the permission request — the approved replay records it (#785)', async () => {
     h.isAllowed.mockReturnValue(false);
-    await handler.execute({ ...makeCtx('$Zhuge:deploy', 'U1'), dashboardClientRef: 'optimistic-1-ab' });
-    expect(h.createReq).toHaveBeenCalledWith(expect.objectContaining({ dashboardClientRef: 'optimistic-1-ab' }));
+    await handler.execute({
+      ...makeCtx('$Zhuge:deploy', 'U1'),
+      dashboardClientRef: 'optimistic-1-ab',
+      meantFor: { task: 't1' },
+    });
+    expect(h.createReq).toHaveBeenCalledWith(
+      expect.objectContaining({ dashboardClientRef: 'optimistic-1-ab', meantFor: { task: 't1' } }),
+    );
   });
 
   it('ALLOW: with a grant, the skill injects normally (no permission request)', async () => {

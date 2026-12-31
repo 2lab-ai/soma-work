@@ -2754,6 +2754,47 @@ describe('SlackHandler — #1082 goal-prefixed first message', () => {
     }
   });
 
+  it('#1584: a goal says whose words it has, as far as the host knows', async () => {
+    const goalOf = async (event: Record<string, unknown>) => {
+      const { handler, fullSession } = buildGoalHarness({ handled: false, setGoalObjective: 'ship the feature' });
+      const sent = { user: 'U123', channel: 'C123', ts: '111.222', text: 'goal ship the feature', ...event };
+      await handler.handleMessage(sent as any, vi.fn().mockResolvedValue({ ts: 'msg139' }));
+      return fullSession.goal;
+    };
+    expect(await goalOf({ saidBy: 'U123' })).toHaveProperty('signedBy', 'U123');
+    expect(await goalOf({})).not.toHaveProperty('signedBy');
+  });
+
+  it('#1584: a cron job’s fire reaches the executor as that job’s work, and so does what goes on from it — nothing else', async () => {
+    const { handler, handlerAny, fullSession, execute } = buildGoalHarness({ handled: false });
+    let n = 0;
+    const jobOf = async (event: Record<string, unknown>) => {
+      execute.mockClear();
+      const sent = { user: 'U123', channel: 'C123', thread_ts: '111.222', ts: `111.40${n++}`, text: '글', ...event };
+      await handler.handleMessage(sent as any, vi.fn().mockResolvedValue({ ts: 'msg140' }));
+      expect(execute).toHaveBeenCalledTimes(1);
+      return execute.mock.calls[0][0].cronJobId;
+    };
+    const fire = { synthetic: true, skipDispatch: true, cron: { jobId: 'j1', jobName: 'report' } };
+    expect(await jobOf({ ...fire, routeContext: { cronFire: true } })).toBe('j1');
+    // Before anything that may park the turn for a compaction: its replay is made of what this call saw.
+    expect(handlerAny.inputProcessor.routeCommand.mock.calls[0][0].routeContext).toMatchObject({ cronJobId: 'j1' });
+    expect(fullSession.cronWork).toEqual({ job: 'j1', now: true });
+    expect(await jobOf({ synthetic: true, routeContext: { autoResume: true } })).toBe('j1');
+    expect(await jobOf({ saidBy: 'U123' })).toBe('j1');
+    // A mail's turn does not, nor a send nobody signed (it runs as the owner), nor either of them once a restart cut it.
+    for (const other of [{ synthetic: true, routeContext: { hostTurn: true } }, {}]) {
+      expect(await jobOf(other)).toBeUndefined();
+      expect(await jobOf({ synthetic: true, routeContext: { autoResume: true } })).toBeUndefined();
+    }
+    // The goal after them is still the job's, when the owner's words made it.
+    fullSession.goal = { goalId: 'g', objective: 'o', status: 'active', signedBy: 'U123' };
+    const next = { synthetic: true, routeContext: { goalContinuation: true } };
+    expect(await jobOf(next)).toBe('j1');
+    fullSession.goal.signedBy = undefined;
+    expect(await jobOf(next)).toBeUndefined();
+  });
+
   it("a dashboard send's ref (event.dashboardClientRef) reaches the executor; a plain message has none (#785)", async () => {
     const { handler, execute } = buildGoalHarness({ handled: false });
     await handler.handleMessage(

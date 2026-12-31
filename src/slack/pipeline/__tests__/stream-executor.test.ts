@@ -2564,9 +2564,9 @@ describe('model-command integration', () => {
             toolName: 'mcp__model-command__run',
             result: JSON.stringify({
               type: 'model_command_result',
-              commandId: 'SAVE_MEMORY',
+              commandId: 'SAVE_CONTEXT_RESULT',
               ok: false,
-              error: { code: 'CONTEXT_ERROR', message: 'memory write failed' },
+              error: { code: 'CONTEXT_ERROR', message: 'context write failed' },
             }),
             isError: false,
           },
@@ -2581,9 +2581,9 @@ describe('model-command integration', () => {
       );
 
       const text = say.mock.calls[0]?.[0]?.text ?? '';
-      expect(text).toContain('SAVE_MEMORY');
+      expect(text).toContain('SAVE_CONTEXT_RESULT');
       expect(text).toContain('CONTEXT_ERROR');
-      expect(text).toContain('memory write failed');
+      expect(text).toContain('context write failed');
       // ASK_USER_QUESTION-specific hint must NOT appear for non-ASK
       // failures — keep the warning targeted.
       expect(text).not.toContain('사용자 선택 UI');
@@ -7390,6 +7390,14 @@ describe('prompt-too-long delivered as content triggers auto fallback compact (f
       const marked = await overflow('U_OWNER', { isUserInput: false, ownerOriginated: true, ...extra });
       expect(marked.slackContext, JSON.stringify(extra)).toMatchObject({ actorUnknown: true });
     }
+  });
+
+  it('#1584: a turn that does a cron job’s work says so to the options, and its replay does it too', async () => {
+    const words = { cronJobId: 'j1', saidBy: 'U_OWNER' };
+    const { session, slackContext } = await overflow('U_OWNER', words, false);
+    expect(slackContext).toMatchObject({ user: 'U_OWNER', cronJobId: 'j1' });
+    expect(session.fallbackCompactPendingEventContext).toMatchObject({ user: 'U_OWNER', ...words });
+    expect((await overflow('U_OWNER', {}, false)).slackContext).not.toHaveProperty('cronJobId');
   });
 
   it('golden: any other card replays exactly as before this PR — as the owner, no mark, nothing new in the context', async () => {

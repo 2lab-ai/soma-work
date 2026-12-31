@@ -235,6 +235,7 @@ export class SkillPermissionActionHandler {
           text: req.originalText,
           // #785: the dashboard send it was — its turn replaces the panel's pending copy.
           ...(req.dashboardClientRef ? { dashboardClientRef: req.dashboardClientRef } : {}),
+          ...(req.meantFor ? { meantFor: req.meantFor } : {}),
         },
         say,
       );

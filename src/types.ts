@@ -219,6 +219,16 @@ export { DEFAULT_GOAL_MAX_CONTINUATIONS } from '@soma/slack/goal/model';
  * to the package's compiled `dist/`, which is not guaranteed to exist when
  * this file is typechecked.
  */
+/** #1584 — the cron job whose work goes on in a card. */
+export interface SessionCronWork {
+  /** The job's id. */
+  job: string;
+  /** The last turn did that work. */
+  now: boolean;
+  /** It did not, but the card still waits on the host for what the job's own turn asked. */
+  left?: true;
+}
+
 /** The cron job a session was created by (SSOT 2026-10-23). `id` is absent only when the fire carried none. */
 export interface SessionCronJob {
   id?: string;
@@ -281,6 +291,11 @@ export interface NodePlacement {
   readonly checkout?: { readonly root: string; readonly path: string };
 }
 
+/** One message of a page that a command answered: its number, and who sent it. */
+export interface AnsweredSend {
+  ref: string;
+  by: string;
+}
 export interface ConversationSession {
   /**
    * SSOT 2026-11-02 T7 — the TL;DR of the Executive Summary the thread head shows, for the
@@ -537,6 +552,11 @@ export interface ConversationSession {
    * session in the CRON lane under this job. Persisted and archived.
    */
   cronJob?: SessionCronJob;
+  /**
+   * #1584 — the cron job whose work goes on here: the last fire's (`src/session/cron-output.ts` `noteCronWork`).
+   * Persisted: a turn a restart cut goes on with it.
+   */
+  cronWork?: SessionCronWork;
   /**
    * The title is a placeholder (the cron job name) that the first clear title
    * — the turn summary or a linked issue/PR — may replace (T2). Any explicit
@@ -835,6 +855,11 @@ export interface ConversationSession {
   pendingRewind?: PendingRewind;
   /** Context rollback (#744) — what applied rollbacks dropped, for the dashboard's marks. */
   contextRewinds?: ContextRewindRecord[];
+  /**
+   * The numbers of a page's messages that a command took whole: there is no turn to find them by, and sent again they
+   * would run twice. The newest last, at most `ANSWERED_SENDS_KEEP`.
+   */
+  answeredSends?: AnsweredSend[];
   /** Rollback mode (2026-11-03) — Redo: the waiting rollbacks each request replaced, until the next turn. */
   rewindRedo?: Array<PendingRewind | null>;
   // Compaction Tracking (#617):
@@ -997,6 +1022,9 @@ export interface ConversationSession {
     actorUnknown?: boolean;
     /** #1533 — a node card's replay admitted for exactly its words (`@soma/slack/replay-admission`). */
     admittedReplay?: string;
+    /** #1584 — the cron job whose work the overflowed turn did, and whose own words it had. */
+    cronJobId?: string;
+    saidBy?: string;
   } | null;
   // Wall-clock ms of the last transcript empty-text-block repair attempt
   // (proactive at fallback-compact arming, or reactive on a content-shaped
@@ -1021,6 +1049,9 @@ export interface ConversationSession {
     dashboardClientRef?: string;
     /** #1533 — nobody known said it (`routeContext.actorUnknown`): the replay says so too. */
     actorUnknown?: boolean;
+    /** #1584 — the cron job whose work the turn does, and whose own words it has. */
+    cronJobId?: string;
+    saidBy?: string;
   } | null;
   // Deferred post-compact re-dispatch queue (arrival order, one entry per
   // author burst). `postCompactCompleteIfNeeded` promotes
@@ -1040,6 +1071,8 @@ export interface ConversationSession {
       verbatimPrompt?: boolean;
       hostTurn?: boolean;
       actorUnknown?: boolean;
+      cronJobId?: string;
+      saidBy?: string;
     };
     text: string;
   }> | null;

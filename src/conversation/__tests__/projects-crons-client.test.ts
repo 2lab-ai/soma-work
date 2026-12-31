@@ -22,6 +22,19 @@ const SEOUL = 9 * 60;
 const NEW_YORK = -5 * 60;
 const DELHI = 5 * 60 + 30;
 
+describe('a job’s row', () => {
+  it('names the channels it posts in, by name where the page knows it', () => {
+    const js = `var PJ_ACTS = {}, _pjCtx = { channels: [{ id: 'C0A', name: 'team' }] };
+      function pjFind(list, k, v) { return (list || []).find(function (x) { return x[k] === v; }); }
+      function esc(s) { return String(s).replace(/</g, '&lt;'); }
+      ${PROJECT_CRONS_JS}
+      return crOutputs;`;
+    const outputs = new Function(js)() as (job: object) => string;
+    expect(outputs({ outputs: ['C0A', 'C0<B'] })).toBe('<span>게시 채널: #team, C0&lt;B</span>');
+    expect(outputs({})).toBe('');
+  });
+});
+
 describe('the schedule of a project’s cron job', () => {
   it.each([
     [SEOUL, { kind: 'daily', time: '09:00' }, '0 0 * * *', '매일 09:00'],

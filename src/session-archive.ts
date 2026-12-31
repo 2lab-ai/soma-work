@@ -155,6 +155,8 @@ export interface ArchivedSession {
 
   // SSOT 2026-10-23 — a closed cron run stays filed under its job.
   cronJob?: SessionCronJob;
+  /** #1584 — the cron job whose work went on in it: its goal takes it up again when it is revived. */
+  cronWork?: ConversationSession['cronWork'];
   // Spec 12 — so a closed card keeps its subagents.
   agents?: AgentRegistry;
 
@@ -167,6 +169,8 @@ export interface ArchivedSession {
    * next turn then fails in the CLI). A node card's restore also asks its mirror to hold it.
    */
   contextAnchor?: string;
+  /** The commands that were taken: sent again after a revival, they run no second time. */
+  answeredSends?: unknown;
   /** Incident ownership: a revived incident session must stay restricted. */
   incidentRequest?: SessionIncidentRequest;
   /** #1531 — a card placed on a node stays placed when revived (never moved to the main host). Kept as it was. */
@@ -277,9 +281,11 @@ function sessionToArchive(
     goalQueue: session.goalQueue?.length ? JSON.parse(JSON.stringify(session.goalQueue)) : undefined,
     taskLedger: session.taskLedger ? JSON.parse(JSON.stringify(session.taskLedger)) : undefined,
     cronJob: session.cronJob ? { ...session.cronJob } : undefined,
+    cronWork: session.cronWork ? { ...session.cronWork } : undefined,
     agents: session.agents ? JSON.parse(JSON.stringify(session.agents)) : undefined,
     sessionWorkingDir: session.sessionWorkingDir,
     contextAnchor: session.contextAnchor,
+    answeredSends: session.answeredSends,
     incidentRequest: session.incidentRequest ? JSON.parse(JSON.stringify(session.incidentRequest)) : undefined,
     // #1531 — as the session holds it (a damaged one too: the options builder refuses it rather than run it here).
     nodePlacement: session.nodePlacement === undefined ? undefined : JSON.parse(JSON.stringify(session.nodePlacement)),

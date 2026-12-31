@@ -72,8 +72,9 @@ import {
   sanitizeAgentRegistry,
   stoppedAgentsOf,
 } from './session/agent-registry';
+import { readAnsweredSends } from './session/answered-sends';
 import { resolveEffectiveAutoCompact } from './session/autocompact-policy';
-import { sanitizeCronJob } from './session/cron-job';
+import { sanitizeCronJob, sanitizeCronWork } from './session/cron-job';
 import { keepDamagedFile, readSessionsFile, SessionsFileBackup, stillUnkept } from './session/sessions-file';
 import { closeTaskList, sanitizeTaskLedger } from './session/task-ledger';
 import { type ArchivedSession, getArchiveStore, type SessionLifecycleOutcome } from './session-archive';
@@ -274,6 +275,8 @@ interface SerializedSession {
   userActions?: unknown;
   /** SSOT 2026-10-23 — the cron job that created the session, and a placeholder-title mark. */
   cronJob?: SessionCronJob;
+  /** #1584 — the cron job whose work goes on in it. */
+  cronWork?: ConversationSession['cronWork'];
   titleProvisional?: boolean;
   /** #810 — the model was told the display language (`<display-lang>`) in this SDK session. */
   displayLangTold?: boolean;
@@ -456,6 +459,7 @@ interface SerializedSession {
   contextAnchor?: string;
   pendingRewind?: PendingRewind;
   contextRewinds?: ContextRewindRecord[];
+  answeredSends?: unknown;
   rewindRedo?: Array<PendingRewind | null>;
   activeLegStartedAtMs?: number;
   activeLegGoalId?: string;
@@ -2311,6 +2315,7 @@ export class SessionRegistry {
       taskUsage: restoreTaskUsage({ taskUsage: archived.taskUsage, sessionId: archived.sessionId }),
       usage: restoreSessionUsage(archived.usage, model),
       cronJob: sanitizeCronJob(archived.cronJob),
+      cronWork: sanitizeCronWork(archived.cronWork),
       compactionCount: typeof archived.compactionCount === 'number' ? archived.compactionCount : 0,
       activeAccumulatedMs: typeof archived.busyMs === 'number' ? archived.busyMs : 0,
       sessionWorkingDir: cwd,
@@ -2319,6 +2324,7 @@ export class SessionRegistry {
       ...(decodeContextAnchor(archived.contextAnchor)?.sid === archived.sessionId && archived.sessionId
         ? { contextAnchor: archived.contextAnchor }
         : {}),
+      answeredSends: readAnsweredSends(archived.answeredSends),
       // The session's own folder is registered for cleanup like a fresh session's dir; the next turn
       // recreates it. #854 — not a folder an epic placed its child in (inside the epic's own session
       // folder): the epic's to keep, whoever revives the child (review #872 astra R5). RN-8b — a node card has none.
@@ -4262,6 +4268,7 @@ export class SessionRegistry {
           contextAnchor: session.contextAnchor,
           pendingRewind: session.pendingRewind,
           contextRewinds: session.contextRewinds,
+          answeredSends: session.answeredSends,
           rewindRedo: session.rewindRedo,
           activeLegStartedAtMs: session.activeLegStartedAtMs,
           activeLegGoalId: session.activeLegGoalId,
@@ -4280,6 +4287,7 @@ export class SessionRegistry {
           incidentRequest: session.incidentRequest,
           nodePlacement: session.nodePlacement,
           cronJob: session.cronJob,
+          cronWork: session.cronWork,
           titleProvisional: session.titleProvisional || undefined,
           // Always a boolean: only a file saved before #810 lacks it (see the load rule).
           displayLangTold: session.displayLangTold === true,
@@ -4470,6 +4478,7 @@ export class SessionRegistry {
         linkHistory: serialized.linkHistory,
         conversationId: serialized.conversationId,
         taskId: typeof serialized.taskId === 'string' ? serialized.taskId : undefined,
+        answeredSends: readAnsweredSends(serialized.answeredSends),
         mergeStats: serialized.mergeStats,
         codeChanges: sanitizeCodeChangesSummary(serialized.codeChanges),
         issueTree: sanitizeIssueTree(serialized.issueTree),
@@ -4487,6 +4496,7 @@ export class SessionRegistry {
         usage: restoreSessionUsage(serialized.usage, model),
         // A cron run archived while the process was down stays filed under its job.
         cronJob: sanitizeCronJob(serialized.cronJob),
+        cronWork: sanitizeCronWork(serialized.cronWork),
         activityState: serialized.activityState || 'idle',
         // When its work finished — the archive keeps it (spec 13 §3.7).
         activityStateChangedAt: finiteStamp(serialized.activityStateChangedAt),
@@ -4913,6 +4923,7 @@ export class SessionRegistry {
           incidentResultOwedId:
             typeof serialized.incidentResultOwedId === 'string' ? serialized.incidentResultOwedId : undefined,
           cronJob: sanitizeCronJob(serialized.cronJob),
+          cronWork: sanitizeCronWork(serialized.cronWork),
           titleProvisional: serialized.titleProvisional === true ? true : undefined,
           // A session saved before the mark existed (#810) was told on its first prompt if it has an SDK session.
           displayLangTold:
@@ -4966,6 +4977,7 @@ export class SessionRegistry {
           contextAnchor: decodeContextAnchor(serialized.contextAnchor) ? serialized.contextAnchor : undefined,
           pendingRewind: sanitizePendingRewind(serialized.pendingRewind),
           contextRewinds: sanitizeContextRewinds(serialized.contextRewinds),
+          answeredSends: readAnsweredSends(serialized.answeredSends),
           rewindRedo: sanitizeRewindRedo(serialized.rewindRedo),
           activeLegStartedAtMs: serialized.activeLegStartedAtMs,
           activeLegGoalId: serialized.activeLegGoalId,

@@ -69,6 +69,7 @@ function deps(overrides: Partial<NewTaskLaunchDeps> = {}) {
     getSessionKey: (channel, threadTs) => `${channel}:${threadTs}`,
     hasSession: (key) => sessions.has(key),
     onStartRefused: vi.fn(() => () => {}),
+    keepThread: () => () => {},
     handleMessage: vi.fn(async (event: any) => {
       calls.push('handleMessage');
       // The pipeline creates the session synchronously-ish, then runs the turn.
@@ -178,7 +179,8 @@ describe('launchNewTask', () => {
       autoGoalOverride: true,
       routeContext: { skipAutoBotThread: true },
     });
-    // A real user instruction: autogoal, autoskills and deferred `$skill` must run.
+    // A real user instruction: autogoal, autoskills and deferred `$skill` must run. The signed-in person's own (#1584).
+    expect(event.saidBy).toBe('U123');
     expect(event.synthetic).toBeUndefined();
     expect(event.skipDispatch).toBeUndefined();
     expect(d.makeSay).toHaveBeenCalledWith('C_ALPHA', '1792735000.000100');

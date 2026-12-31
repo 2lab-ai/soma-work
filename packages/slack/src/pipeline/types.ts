@@ -141,6 +141,19 @@ export interface MessageEvent {
    */
   dashboardClientRef?: string;
   /**
+   * What the message was written to: a task (its thread may have another one by the time it goes in), the answer whose
+   * next step it is (`after`, a turn's id), the question it answers. It is asked again right before the message is taken,
+   * so also after a wait for somebody's word; not so any more, it does not go in. Set only by the host; dropped from
+   * Slack events (`HOST_ONLY_EVENT_FIELDS`).
+   */
+  meantFor?: {
+    task?: string;
+    after?: string;
+    question?: string;
+    /** With `after`: where the thread stood when it was asked. Another turn or a rollback since, and it has passed. */
+    turn?: string;
+  };
+  /**
    * #1474 — the message is its owner's answer to a question the model asked (a choice, a form, direct input),
    * handed in by the choice handlers. A follow-up row that holds it says so (`DashboardFollowupItem.answer`), so
    * the card can tell an answer on its way to the model apart from an answer the model read. Set only by the host;
@@ -163,7 +176,9 @@ export interface MessageEvent {
   /**
    * The cron job behind a scheduled fire (SSOT 2026-10-23 T1). Read only
    * together with `skipDispatch` (see `cron-origin.ts`): a session the fire
-   * creates is named after the job and stamped with it.
+   * creates is named after the job and stamped with it. #1584 — with
+   * `routeContext.cronFire` its turn may post in the job's output channels, so
+   * it is dropped from Slack events (`HOST_ONLY_EVENT_FIELDS`).
    */
   cron?: { jobId: string; jobName: string };
   /**
@@ -203,6 +218,13 @@ export interface MessageEvent {
    * Slack events (`HOST_ONLY_EVENT_FIELDS`).
    */
   sourceThreadLink?: { channel: string; threadTs: string };
+  /**
+   * #1584 — whose own words these are, as far as the host knows: the person Slack names for a message or a click, the
+   * signed-in sender of a dashboard message or answer. Absent on what the host wrote and on a send nobody signed (a
+   * viewer token), though both run as `user`. Set where a message comes in, never taken from the event itself
+   * (`HOST_ONLY_EVENT_FIELDS`).
+   */
+  saidBy?: string;
   /** Host-only: the project the dashboard started this new task in. */
   projectId?: string;
   /** Host-only: the new session's title, given by the project's chat that started it. */
@@ -296,6 +318,19 @@ export interface MessageEvent {
      * counts it as the owner's turn (`ownerOriginated`), not as one nobody known said.
      */
     cronFire?: boolean;
+    /**
+     * #1584 — the cron job whose work this turn does (`src/session/cron-output.ts` `cronJobOfTurn`), set as the turn
+     * starts and carried by its replay after a compaction: the replay is an event of its own. Host-only
+     * (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    cronJobId?: string;
+    /**
+     * #1584 — with `hostTurn`: the host's own word that the card goes on, with nobody else's words in it (a mail or a
+     * pr-watch message is a host turn without it). `work`: what the card waited for is here (its turn in a lane, the end
+     * of its hand-off). `turn`: the turn that was cut goes on (to compact, to let another task go first). Host-only
+     * (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    cardWake?: 'work' | 'turn';
     /**
      * #1665 — with `cronFire`: the job opted into the node (`runOn: 'node'`), so a new card this fire opens follows the
      * owner's default run location. Without it the ingress plan keeps a cron fire's new card on the main host (a node
@@ -403,6 +438,8 @@ export interface SessionInitResult {
   abortController: AbortController;
   /** Set to true when channel routing advisory was shown. Caller should halt. */
   halted?: boolean;
+  /** Halted because the task the message was written to (`meantFor.task`) is gone: nothing was made or changed. */
+  outdated?: true;
   /**
    * The dispatcher's work size estimate for this new session's first input (`small` = one task or
    * less, about 10 minutes). Present only when this call ran the dispatch and the model gave one.

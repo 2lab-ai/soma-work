@@ -277,8 +277,13 @@ function heldKey(held: HeldInstruction): string | undefined {
   return held.kind === 'message' ? `m:${held.ts}` : undefined;
 }
 
+/** How long an approved message waits for Slack to show the answer to the request. */
+const SHOWN_WAIT_MS = 5_000;
+
 export class InstructionApprovals {
   private readonly requests: Map<string, InstructionApprovalRequest>;
+  /** Said yes to, and not handed over yet: the thread and the owner's message are told first. */
+  private readonly releasing = new Set<string>();
   private readonly now: () => number;
   private readonly ttlMs: number;
 
@@ -391,6 +396,24 @@ export class InstructionApprovals {
       if (r.sessionKey === sessionKey && r.projectId && !r.taskId && this.isLive(r)) return { projectId: r.projectId };
     }
     return undefined;
+  }
+
+  /** What this person sent to the session from a page and was held, by the page's number for it, and what became of it. */
+  sendsOf(
+    sessionKey: string,
+    requesterId: string,
+  ): { ref: string; state: 'asked' | 'approved' | 'refused'; decidedAt?: number }[] {
+    return [...this.requests.values()]
+      .filter((r) => r.sessionKey === sessionKey && r.requesterId === requesterId)
+      .flatMap((r) => {
+        const state = r.status === 'approved' ? 'approved' : this.isLive(r) ? 'asked' : 'refused';
+        const refs = r.held.map((held) => held.event.dashboardClientRef);
+        // On its way as long as Slack takes to be told of the yes: that is not lost, and not to be sent again.
+        const decidedAt = this.releasing.has(r.requestId) ? this.now() : r.decidedAt;
+        return refs
+          .filter((ref) => typeof ref === 'string')
+          .map((ref) => ({ ref, state, ...(decidedAt ? { decidedAt } : {}) }) as const);
+      });
   }
 
   /**
@@ -705,7 +728,24 @@ export class InstructionApprovals {
     }
     this.deps.broadcast?.();
     logger.info('Instruction approval answered', { requestId, decision, surface, held: request.held.length });
-    return { ok: true, decision, request, done: this.afterAnswer(request, notes) };
+    if (request.status === 'approved') this.letIn.add(requestId);
+    const done = this.afterAnswer(request, notes).finally(() => this.letIn.delete(requestId));
+    return { ok: true, decision, request, done };
+  }
+
+  /** The requests let in whose words are on their way back into their thread (`afterAnswer`). */
+  private readonly letIn = new Set<string>();
+
+  /**
+   * Whether this thread is that of a project's new task whose owner is asked, or has said yes and its words are on
+   * their way back. Not when the project is gone by now: then nothing comes of it.
+   */
+  newTaskOnItsWay(sessionKey: string): boolean {
+    for (const r of this.requests.values()) {
+      if (r.sessionKey !== sessionKey || !r.projectId || r.taskId) continue;
+      if (this.letIn.has(r.requestId) || (this.isLive(r) && this.stillThere(r, undefined))) return true;
+    }
+    return false;
   }
 
   /** Is there still something to run the words in: the owner's session, or a project of theirs that takes work? */
@@ -747,10 +787,11 @@ export class InstructionApprovals {
   }
 
   private async afterAnswer(request: InstructionApprovalRequest, notes: string[] = []): Promise<void> {
+    if (request.status === 'approved') this.releasing.add(request.requestId);
     const view = this.viewOf(request);
     const thread = this.threadOf(request);
     const resolvedDm = withNotes(buildInstructionApprovalResolvedDm(view), notes);
-    await Promise.all([
+    const shown = Promise.all([
       ...this.dmRefsOf(request).map((ref) =>
         this.bestEffort('DM rewrite', () => this.deps.updateDm?.(ref, resolvedDm)),
       ),
@@ -760,6 +801,8 @@ export class InstructionApprovals {
           )
         : undefined,
     ]);
+    // The words do not wait for a Slack that takes its time.
+    await Promise.race([shown, new Promise((resolve) => setTimeout(resolve, SHOWN_WAIT_MS).unref?.())]);
     for (const held of request.held) {
       if (held.kind === 'message') {
         const target = { channel: String(held.event.channel ?? request.channel ?? ''), ts: held.ts };
@@ -770,6 +813,15 @@ export class InstructionApprovals {
       }
     }
     if (request.status !== 'approved') return;
+    // Said yes to for one task: while the thread was told, another one may have taken its place there.
+    if (request.taskId && !this.stillThere(request, this.deps.getSession(request.sessionKey))) {
+      this.releasing.delete(request.requestId);
+      const gone = withNotes(resolvedDm, ['그사이 이 스레드에서 다른 작업이 시작되어 전달하지 않았습니다']);
+      for (const ref of this.dmRefsOf(request)) {
+        await this.bestEffort('DM failure note', () => this.deps.updateDm?.(ref, gone));
+      }
+      return;
+    }
     // Started in order without waiting for each turn to finish: the first takes
     // the session, the rest queue behind it as ordinary follow-ups.
     const runs = request.held.map((held) =>
@@ -779,6 +831,7 @@ export class InstructionApprovals {
       ),
     );
     const failures = (await Promise.all(runs)).filter((r): r is string => typeof r === 'string');
+    this.releasing.delete(request.requestId);
     if (failures.length) {
       const failed = withNotes(resolvedDm, [`실행하지 못한 지시가 있습니다: ${failures.join(' · ').slice(0, 500)}`]);
       for (const ref of this.dmRefsOf(request)) {

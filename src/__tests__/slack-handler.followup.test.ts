@@ -4079,7 +4079,12 @@ describe('SlackHandler — follow-up queue host', () => {
       const first = scoped.handleMessage(message(), say());
       await tick();
       await scoped.handleMessage(message({ ts: '333.111', text: '첫 대기' }), say());
-      await scoped.handleMessage(message({ ts: '333.222', text: '넘치는 대기' }), say());
+      const ref = 'pj-00000000';
+      await scoped.handleMessage(message({ ts: '333.222', text: '넘치는 대기', dashboardClientRef: ref }), say());
+      // The page that sent it reads that nothing kept it.
+      const { instructionStagesOf } = await import('../conversation/instruction-progress');
+      const stages = instructionStagesOf(claudeHandler.getSessionKey('C1', '1'));
+      expect(stages.find((each) => each.ref === ref)?.stage).toBe('refused');
 
       const rejects = opsFor('reject');
       expect(rejects.some((metric: any) => metric.reason === 'capacity')).toBe(true);
@@ -4639,7 +4644,13 @@ describe('SlackHandler — follow-up queue host', () => {
       addReaction.mockRejectedValueOnce(new Error('reaction refused'));
       postSystemMessage.mockRejectedValueOnce(new Error('post refused'));
 
-      await handler.handleMessage(message({ ts: '555.999', text: '저장도 안 되는 지시' }), say());
+      const dashboardClientRef = 'pj-0099';
+      await handler.handleMessage(message({ ts: '555.999', text: '저장도 안 되는 지시', dashboardClientRef }), say());
+      // The page it was written on does not call it sent.
+      const { instructionStagesOf } = await import('../conversation/instruction-progress');
+      expect(instructionStagesOf(SESSION_KEY)).toContainEqual(
+        expect.objectContaining({ ref: dashboardClientRef, stage: 'refused' }),
+      );
 
       // Nothing durable, and both best-effort writes failed too — the only
       // trace left is the log, so it has to carry all three facts.
@@ -5489,6 +5500,69 @@ describe('SlackHandler — follow-up queue host', () => {
       } finally {
         delete registrySession.nodePlacement;
       }
+    });
+
+    describe('#1584: a cron job’s card', () => {
+      const owner = () => registrySession.ownerId;
+      const send = (ts: string, over: object) =>
+        handler.handleMessage(message({ ts, user: owner(), text: `글 ${ts}`, ...over }), say());
+      afterEach(() => {
+        delete registrySession.cronWork;
+      });
+
+      it('its turn takes the owner’s own words; what nobody signed waits, and so does what comes after it', async () => {
+        const steerTurn = withLiveTurn();
+        const { settle } = await startBusyTurn();
+        registrySession.cronWork = { job: 'j1', now: true };
+        await send('333.444', { saidBy: owner() });
+        expect(steerTurn).toHaveBeenCalledTimes(1);
+        await send('333.555', {});
+        await send('333.666', { saidBy: owner() });
+        expect(steerTurn).toHaveBeenCalledTimes(1);
+        await settle();
+        // Each its own turn, in the order they came: nobody's does none of the job's work, the owner's does.
+        const drained = createAgentSession.mock.calls.slice(-2).map((call: any[]) => call[2].cronJobId);
+        expect(drained).toEqual([undefined, 'j1']);
+      });
+
+      it('a turn that is not the job’s does not take the owner’s words: they could not be done there', async () => {
+        const steerTurn = withLiveTurn();
+        const { settle } = await startBusyTurn();
+        registrySession.cronWork = { job: 'j1', now: false };
+        await send('333.444', { saidBy: owner() });
+        expect(steerTurn).not.toHaveBeenCalled();
+        await settle();
+        expect(createAgentSession.mock.calls.slice(-1)[0][2].cronJobId).toBe('j1');
+      });
+
+      it('a file whose download outlives the turn it came to is asked again: another turn may do the job’s work', async () => {
+        const steerTurn = withLiveTurn();
+        const { settle } = await startBusyTurn();
+        registrySession.cronWork = { job: 'j1', now: false };
+        processFiles.mockImplementationOnce(async () => {
+          registrySession.cronWork = { job: 'j1', now: true };
+          return { files: [], shouldContinue: true };
+        });
+        const files = [{ id: 'F1', name: 'a.png', mimetype: 'image/png', filetype: 'png', url_private: 'https://x/1' }];
+        await send('333.444', { files });
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items()[0].state).toBe('queued');
+        await settle();
+      });
+
+      it('a card from before `cronWork` keeps its order too', async () => {
+        const steerTurn = withLiveTurn();
+        const { settle } = await startBusyTurn();
+        registrySession.cronJob = { id: 'j1', name: 'daily' };
+        try {
+          await send('333.444', { saidBy: owner() });
+          await send('333.555', {});
+          expect(steerTurn).not.toHaveBeenCalled();
+          await settle();
+        } finally {
+          delete registrySession.cronJob;
+        }
+      });
     });
 
     it('any other card: a plain message still joins the running turn past a queued command (as before #1533)', async () => {
@@ -10016,6 +10090,34 @@ describe('SlackHandler — follow-up queue host', () => {
         expect.stringContaining('position 1'),
         expect.anything(),
       );
+    });
+
+    it('#1584: a goal added or worded anew says whose words it has now', async () => {
+      registrySession.goal = goalOf();
+      const add = (who?: string) =>
+        handler.handleHostGoalAction(SESSION_KEY, { action: 'add', objective: '다음 목표' }, who);
+      await add();
+      await add('U_OWNER');
+      const [nobodys, owners] = registrySession.goalQueue;
+      expect(nobodys).not.toHaveProperty('signedBy');
+      expect(owners.signedBy).toBe('U_OWNER');
+      const reword = (objective: string, who?: string) =>
+        handler.handleHostGoalAction(SESSION_KEY, { action: 'edit', goalId: owners.goalId, objective }, who);
+      await reword('어드민의 목표', 'U_ADMIN');
+      expect(owners.signedBy).toBe('U_ADMIN');
+      await reword('누군가의 목표');
+      expect(owners).not.toHaveProperty('signedBy');
+    });
+
+    it('#1584: so does one typed while a turn runs', async () => {
+      const { settle } = await startBusyTurn();
+      await handler.handleMessage(message({ ts: '333.444', text: 'goal 릴리즈', saidBy: 'U_OWNER' }), say());
+      await tick();
+      expect(registrySession.goal.signedBy).toBe('U_OWNER');
+      await handler.handleMessage(message({ ts: '333.555', text: 'goal 저 채널에도' }), say());
+      await tick();
+      expect(registrySession.goalQueue[0]).not.toHaveProperty('signedBy');
+      await settle();
     });
 
     it('add with no goal while idle: the goal starts and its opening turn takes the slot', async () => {

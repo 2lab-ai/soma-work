@@ -12,12 +12,14 @@ import type { DashboardPermissionRequest } from '../../conversation/permission-p
 import { isPrivateTask } from '../../conversation/task-visibility';
 import type { ConversationTurn } from '../../conversation/types';
 import { Logger } from '../../logger';
+import { openQuestionsOf } from '../../slack/asked-question';
 import { handOver, type ReadWorkLog, readLatestFinal } from '../../task-turn/thread-handover';
 import type { ConversationSession } from '../../types';
-import { type ProjectBoard, waitingInLine } from '../board';
+import { byNumber, type ProjectBoard, waitingInLine } from '../board';
 import { type Project, type ProjectTask, projectVault } from '../vault';
 import type { ProjectOrderSend } from './order-route';
-import { type ChatFileData, type ChatHost, fitsWait, type OrderSent, type TaskWait } from './port';
+import { type ChatFileData, type ChatHost, fitsWait, type OrderSent, type Reminder, type TaskWait } from './port';
+import { reminderMessage } from './reminder';
 import type { ChatOrder } from './store';
 import { saidIn } from './words';
 
@@ -31,7 +33,7 @@ const SAID_MAX = 2_000;
 type Card = Pick<KanbanSession, 'pendingPermissions' | 'pendingGoalDecision'>;
 type LiveSession = Pick<
   ConversationSession,
-  'conversationId' | 'taskId' | 'activityState' | 'actionPanel' | 'taskPlan' | 'threadTs'
+  'conversationId' | 'taskId' | 'activityState' | 'actionPanel' | 'taskPlan' | 'threadTs' | 'currentInitiatorId'
 >;
 
 export interface ChatHostDeps {
@@ -63,10 +65,18 @@ export interface ChatHostDeps {
   reopen: ChatHost['reopen'];
   leaveFor: ChatHost['leaveFor'];
   nameOf(userId: string): string;
+  langOf: ChatHost['langOf'];
   account(userId: string): Promise<{ env: HostToolTurnInput['env'] }>;
   modelOf(project: Project, userId: string): Pick<HostToolTurnInput, 'model' | 'effort'>;
   think(input: Parameters<ChatHost['think']>[0]): Promise<HostToolTurnResult>;
   heard(projectId: string, growing: boolean): void;
+  reads: ChatHost['reads'];
+  /** Whether a person is told in Slack of what waits for them. */
+  hears(userId: string): boolean;
+  /** A Slack DM. `message` is asked for once there is a place for it: none, and nothing is sent. */
+  tell(userId: string, message: () => { text: string; blocks: object[] } | undefined): Promise<unknown>;
+  /** The project's page, with its host; none while no page is up. */
+  pageOf(projectId: string): string | undefined;
 }
 
 const recordOf = (project: Project, taskId: string): ProjectTask | undefined =>
@@ -75,8 +85,11 @@ const recordOf = (project: Project, taskId: string): ProjectTask | undefined =>
     .find((record) => record.taskId === taskId);
 
 /** A question as the chat's model reads it, with the answers it offers. */
-function questionText(question: NonNullable<NonNullable<LiveSession['actionPanel']>['pendingQuestion']>): string {
-  const all = question.type === 'user_choices' ? question.questions : [question];
+function questionText(
+  question: NonNullable<NonNullable<LiveSession['actionPanel']>['pendingQuestion']>,
+  open = <Q extends { id: string }>(all: Q[]): Q[] => all,
+): string {
+  const all = question.type === 'user_choices' ? open(question.questions) : [question];
   return all
     .map(({ question: asked, context, choices }) =>
       [
@@ -90,26 +103,44 @@ function questionText(question: NonNullable<NonNullable<LiveSession['actionPanel
     .join('\n\n');
 }
 
-export function waitOf({ session, card }: { session: LiveSession; card: Card }): TaskWait | undefined {
-  const permission: DashboardPermissionRequest | undefined = card.pendingPermissions?.[0];
-  if (permission) {
-    const text = [permission.toolName, permission.irreversible].filter(Boolean).join(' · ');
-    return { kind: 'permission', id: permission.approvalId, text };
-  }
+/** What a task waits for a person with, the one that is answered first at the front. */
+export function waitsOf({ session, card }: { session: LiveSession; card: Card }): TaskWait[] {
+  const by = session.currentInitiatorId ? { by: session.currentInitiatorId } : {};
+  const waits: TaskWait[] = (card.pendingPermissions ?? []).map(
+    ({ approvalId, toolName, irreversible, createdAt, requesterId }: DashboardPermissionRequest) => ({
+      kind: 'permission',
+      id: approvalId,
+      text: [toolName, irreversible].filter(Boolean).join(' · '),
+      at: createdAt,
+      // Only the one it was raised for may answer it.
+      ...(requesterId ? { by: requesterId } : by),
+    }),
+  );
   // Neither is a question in words: a person decides them on the task's card.
   const goal = card.pendingGoalDecision;
-  if (goal) return { kind: 'permission', id: goal.decisionId, text: 'whether its goal goes on after so many turns' };
-  if (session.taskPlan?.state === 'awaiting' && session.activityState !== 'working') {
-    return { kind: 'permission', id: `plan:${session.taskPlan.revision}`, text: 'whether its plan may start' };
+  if (goal) {
+    const text = 'whether its goal goes on after so many turns';
+    waits.push({ kind: 'permission', id: goal.decisionId, text, told: true });
+  }
+  const { taskPlan: plan } = session;
+  if (plan?.state === 'awaiting' && session.activityState !== 'working') {
+    const text = 'whether its plan may start';
+    waits.push({ kind: 'permission', id: `plan:${plan.revision}`, text, at: plan.updatedAt });
   }
   const { pendingChoice, pendingQuestion, questionTurnId } = session.actionPanel ?? {};
   const question = pendingQuestion ?? pendingChoice?.question;
-  if (session.activityState !== 'waiting' || !question) return undefined;
-  const text = questionText(question);
+  if (session.activityState !== 'waiting' || !question) return waits;
+  // Of a form that Slack shows in parts only those that are still open.
+  const all = questionText(question);
+  const text = questionText(question, (each) => openQuestionsOf(session as ConversationSession, each));
   // By the turn that asked: the same words asked again are another question.
-  const id = pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(text).digest('hex');
-  return { kind: 'question', id, text, ...(pendingChoice ? { at: pendingChoice.createdAt } : {}) };
+  const id = pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(all).digest('hex');
+  const at = pendingChoice ? { at: pendingChoice.createdAt } : {};
+  waits.push({ kind: 'question', id, text, ...(all === text ? {} : { all }), ...at, ...by });
+  return waits;
 }
+
+export const waitOf = (live: Parameters<typeof waitsOf>[0]): TaskWait | undefined => waitsOf(live)[0];
 
 /** The channel, model and effort of a new task: the project's own where the person can use them, else their own. */
 function placeOf(project: Project, context: NewTaskContext) {
@@ -155,6 +186,10 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       const live = deps.live(taskId);
       return live && waitOf(live);
     },
+    waitsOf: (taskId) => {
+      const live = deps.live(taskId);
+      return live ? waitsOf(live) : [];
+    },
     lastAnswer: async (taskId) => {
       const conversationId = conversationOf(taskId);
       return conversationId ? readLatestFinal(deps.readWorkLog, conversationId) : undefined;
@@ -166,7 +201,7 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       return turns.slice(-SAID_SHOWN).map((turn) => ({
         at: turn.timestamp,
         by: turn.origin?.by === 'system' ? 'the bot' : turn.userId ? deps.nameOf(turn.userId) : 'someone',
-        text: saidIn(turn.rawContent).slice(0, SAID_MAX),
+        text: saidIn(turn.rawContent, turn.clientRef).slice(0, SAID_MAX),
       }));
     },
     linkOf: (project, taskId) => `/dashboard/projects/${project.id}#task=${encodeURIComponent(taskId)}`,
@@ -246,8 +281,28 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     reopen: deps.reopen,
     leaveFor: deps.leaveFor,
     nameOf: deps.nameOf,
+    langOf: deps.langOf,
     account: async (project, userId) => ({ ...(await deps.account(userId)), ...deps.modelOf(project, userId) }),
     think: deps.think,
+    reads: deps.reads,
+    remind: async (project, userId, waits) => {
+      if (!deps.hears(userId)) return;
+      const page = deps.pageOf(project.id);
+      const linkOf = (taskId: string) => page && `${page}#task=${encodeURIComponent(taskId)}`;
+      await deps.tell(userId, () => {
+        // Slack takes its time: they may have answered, or may not see it any more.
+        const tasks = byNumber(deps.board(project));
+        const open = waits.flatMap((each): Reminder[] => {
+          const task = tasks.get(each.taskId);
+          const live = deps.live(each.taskId);
+          const wait = live && waitsOf(live).find(({ id }) => id === each.wait);
+          if (!task || !wait || !deps.reads(project, userId, task)) return [];
+          // Of a form that is answered in part only what is still open.
+          return [each.kind === 'question' ? { ...each, text: wait.text } : each];
+        });
+        return open.length && deps.hears(userId) ? reminderMessage(project.name, open, linkOf, page) : undefined;
+      });
+    },
     changed: (projectId) => deps.heard(projectId, false),
     growing: (projectId) => deps.heard(projectId, true),
   };

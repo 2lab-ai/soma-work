@@ -12,7 +12,7 @@ import {
   type PermissionAdviceRequest,
   type PermissionRequestContext,
 } from '@soma/mcp-server-permission';
-import type { SlackMcpHost } from '@soma/mcp-server-slack-mcp';
+import type { SlackMcpContext, SlackMcpHost } from '@soma/mcp-server-slack-mcp';
 import type { ThreadOutput } from '@soma/slack/thread-output';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
 import {
@@ -301,6 +301,10 @@ export interface SlackContext {
   actorUnknown?: boolean;
   /** The project this turn works in, when its speaker may instruct all of it: a cron job made here works there too. */
   cronProjectId?: string;
+  /** #1584 — the cron job whose work this turn does. */
+  cronJobId?: string;
+  /** #1584 — what that job may do now: the channels slack-mcp reads and posts in for it. */
+  jobOutput?: SlackMcpHost['jobOutput'];
   /** This turn is a project's task: it runs in the sandbox whatever its speaker's switch says (`sandboxOffFor`). */
   projectTask?: true;
   /**
@@ -729,12 +733,14 @@ export class McpConfigBuilder {
     };
   }
 
-  /** This turn's way to its thread: the host's sender, told whose conversation it speaks in. */
+  /** This turn's way to its thread (the host's sender, told whose conversation it speaks in) and to its job's channels. */
   private slackMcpHost(slackContext: SlackContext): SlackMcpHost {
     const output = this.threadOutput;
-    if (!output) return {};
-    const { conversationId, channel, threadTs } = slackContext;
+    const { conversationId, channel, threadTs, jobOutput } = slackContext;
+    const job = jobOutput ? { jobOutput } : {};
+    if (!output) return job;
     return {
+      ...job,
       threadOutput: {
         send: (message) =>
           output.send({
@@ -759,7 +765,7 @@ export class McpConfigBuilder {
 
     // Pass both work thread (current) and source thread (original before migration).
     // The MCP server uses resolveThread() to let tools target either thread.
-    const threadContext: Record<string, string> = {
+    const threadContext: SlackMcpContext = {
       channel: slackContext.channel,
       threadTs: slackContext.threadTs,
       mentionTs: slackContext.mentionTs ?? '',

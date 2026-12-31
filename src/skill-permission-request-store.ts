@@ -18,6 +18,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { atomicWriteJson } from '@soma/common/atomic-json';
+import type { MessageEvent } from '@soma/slack/pipeline/types';
 import * as fs from 'fs';
 import * as path from 'path';
 import { DATA_DIR } from './env-paths';
@@ -44,6 +45,8 @@ export interface PermissionRequest {
   originalText?: string;
   /** #785 — the dashboard send it was: the replay carries the ref so its turn replaces the panel's copy. */
   dashboardClientRef?: string;
+  /** What the message was written to (`MessageEvent.meantFor`): the replay is asked the same. */
+  meantFor?: MessageEvent['meantFor'];
   /** Environment-skill requests (env-access WU4): the environment the card offered "always" for, if any. */
   environment?: string;
   /** Environment-skill requests: the admin prompts posted for this request (one per admin DM). */
@@ -84,6 +87,7 @@ export interface CreatePermissionRequestInput {
   threadTs?: string;
   originalText?: string;
   dashboardClientRef?: string;
+  meantFor?: MessageEvent['meantFor'];
   /** Environment-skill requests: the environment the card offers "always" for (env-access WU4). */
   environment?: string;
   /** Override TTL (tests). */
@@ -147,6 +151,10 @@ export function createPermissionRequest(input: CreatePermissionRequestInput): Cr
       req.requesterId === input.requesterId &&
       req.skillName === input.skillName &&
       req.operation === input.operation &&
+      // Meant for a task that has left this thread since, it runs nothing any more: the one here asks for itself.
+      req.meantFor?.task === input.meantFor?.task &&
+      // Nor for a next step of an answer that is not the last any more.
+      req.meantFor?.after === input.meantFor?.after &&
       (input.ownerId !== ENV_SKILL_GRANT_OWNER || (req.channel === input.channel && req.threadTs === input.threadTs)) &&
       // An environment user's request runs the requester's words as an admin: only the very same words in the same
       // thread are the same request, so an admin never approves one message and runs another.
@@ -168,6 +176,7 @@ export function createPermissionRequest(input: CreatePermissionRequestInput): Cr
     threadTs: input.threadTs,
     originalText: input.originalText,
     ...(input.dashboardClientRef ? { dashboardClientRef: input.dashboardClientRef } : {}),
+    ...(input.meantFor ? { meantFor: input.meantFor } : {}),
     ...(input.environment ? { environment: input.environment } : {}),
     createdAt: now,
     expiresAt: now + (input.ttlMs ?? DEFAULT_TTL_MS),

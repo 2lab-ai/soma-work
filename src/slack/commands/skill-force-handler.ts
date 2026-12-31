@@ -751,6 +751,7 @@ export class SkillForceHandler implements CommandHandler {
       threadTs,
       originalText,
       ...(ctx.dashboardClientRef ? { dashboardClientRef: ctx.dashboardClientRef } : {}),
+      ...(ctx.meantFor ? { meantFor: ctx.meantFor } : {}),
     });
     if (req.reused) {
       await say({
@@ -828,6 +829,7 @@ export class SkillForceHandler implements CommandHandler {
         threadTs,
         originalText,
         ...(ctx.dashboardClientRef ? { dashboardClientRef: ctx.dashboardClientRef } : {}),
+        ...(ctx.meantFor ? { meantFor: ctx.meantFor } : {}),
       });
       const msg = buildPermissionRequestMessage({
         requestId: req.requestId,
@@ -867,6 +869,7 @@ export class SkillForceHandler implements CommandHandler {
         threadTs,
         originalText,
         ...(ctx.dashboardClientRef ? { dashboardClientRef: ctx.dashboardClientRef } : {}),
+        ...(ctx.meantFor ? { meantFor: ctx.meantFor } : {}),
       });
     }
     this.logger.info('Environment skill use denied — admin permission requested', { requester: user, skillKeys });

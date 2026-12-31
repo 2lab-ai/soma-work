@@ -9,6 +9,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { type DisplayLang, runWithDisplayLang, translateText, trIn } from '@soma/common/i18n';
 import { Logger } from '../../logger';
 import { byNumber, type ProjectTaskView } from '../board';
 import { type Project, projectVault } from '../vault';
@@ -29,7 +30,15 @@ export interface OrderInput {
   runId: string;
   rootPostId: string;
   words: string;
+  /** Only a person's own words go: `some` of their message, and another part is another order, or `all` of it. */
+  part?: 'some' | 'all';
+  /** What whoever gives those words has read all the same. */
+  read?: string[];
+  /** The messages the words are of, when there are several. */
+  posts?: string[];
   userId: string;
+  /** The language of the page a suggestion was pressed on, or of the order it follows from. */
+  lang?: DisplayLang;
   letInBy?: string;
   title: string;
   context?: string;
@@ -76,13 +85,16 @@ export class OrderDesk {
     const back = await this.host.reopen(project, task.taskId, input.userId);
     if (this.chat.shuts !== shuts) return { state: 'refused', message: SHUT };
     if (back.ok) return this.once(project, { ...input, task: { ...task, taskId: back.taskId } });
-    if (answers) return { state: 'refused', message: back.message };
+    // A new task would get what is on record of the old one, and be somewhere else: that is not these words alone.
+    if (answers || input.part) return { state: 'refused', message: back.message };
     const { task: _closed, ...rest } = input;
-    const given = await this.once(project, {
-      ...rest,
-      context: [earlierTaskText(task), context].filter(Boolean).join('\n\n'),
-      about: isPrivate(task) ? [...about, task.taskId] : about,
-    });
+    const told = (lang: DisplayLang) => [earlierTaskText(task, lang), context].filter(Boolean).join('\n\n');
+    const given = await this.once(
+      project,
+      { ...rest, context: told(this.langFor(input)), about: isPrivate(task) ? [...about, task.taskId] : about },
+      // The same order whatever language it is written in: one that was given before a restart is found again.
+      told('ko'),
+    );
     return given.state === 'refused'
       ? given
       : { ...given, note: `The closed task could not be opened again: ${back.message}` };
@@ -98,32 +110,48 @@ export class OrderDesk {
     return fitsWait(order, this.host.waitsFor(task.taskId)) ? undefined : NOT_ASKED;
   }
 
+  /** Whether others read this task who may not know of all that was read: only a person's own words go there. */
+  readByOthers(project: Project, about: Iterable<string>, task: ProjectTaskView): boolean {
+    return !this.mayRead(project, [...about], task);
+  }
+
   private mayRead(project: Project, about: readonly string[] | undefined, room: Room): boolean {
     if (!about?.length) return true;
     const tasks = byNumber(this.host.board(project));
     return about.every((name) => {
-      const other = tasks.get(name);
+      const order = tasks.has(name) ? undefined : this.chat.read().orders.find((each) => hiddenName(each) === name);
+      const { userId: ownerId, channelId } = order ?? {};
+      const other = tasks.get(name) ?? (ownerId && channelId ? { taskId: name, ownerId, channelId } : undefined);
       // One nothing is known of any more goes nowhere.
       return !!other && readersSee(project, room, other);
     });
   }
 
-  private async once(project: Project, input: OrderInput): Promise<OrderGiven> {
-    const { task, context, answers, about: read, ...given } = input;
+  /** Their own choice, else that of the page the words came from or the press was made on. */
+  private langFor({ userId, rootPostId, lang }: Pick<OrderInput, 'userId' | 'rootPostId' | 'lang'>): DisplayLang {
+    const post = this.chat.read().posts.find(({ id }) => id === rootPostId);
+    return this.host.langOf(userId) ?? lang ?? post?.lang ?? 'ko';
+  }
+
+  private async once(project: Project, input: OrderInput, known = input.context): Promise<OrderGiven> {
+    const { task, context, answers, about: read, part, ...given } = input;
     const target = task ? task.taskId : `new:${sameWords(input.title)}`;
+    const ofPart = part === 'some' && !answers ? [input.words.replace(/\s+/g, ' ')] : [];
     const key = createHash('sha256')
-      .update(JSON.stringify([input.rootPostId, target, answers ?? sameWords(context ?? '')]))
+      .update(JSON.stringify([input.rootPostId, target, answers ?? sameWords(known ?? ''), ...ofPart]))
       .digest('hex');
     if (!task && this.startedIn(input.runId) >= NEW_TASKS_PER_TURN) {
       const message = `${NEW_TASKS_PER_TURN} new tasks are the most for one turn. Say what is left.`;
       return { state: 'refused', message, limited: true };
     }
     const about = [...read];
+    const lang = this.langFor(input);
     const { order, made } = this.chat.beginOrder({
       ...given,
+      lang,
       key,
       how: task ? 'again' : 'new',
-      text: answers ? answerText(input.words) : orderText(input.words, context),
+      text: answers ? answerText(input.words, lang) : orderText(input.words, context, lang),
       ...(task ? { taskId: task.taskId } : {}),
       ...(answers ? { answers } : {}),
       ...(about.length ? { about } : {}),
@@ -164,15 +192,18 @@ export class OrderDesk {
       const room = { channelId, ownerId: order.userId };
       if (!this.mayRead(project, order.about, room)) return OTHERS_READ;
       // Before a word of it is there: whatever becomes of it, what is said of it here is not for everyone.
-      if (isPrivate(room)) this.chat.settleOrder(order.id, 'begun', { hidden: true });
+      if (isPrivate(room)) this.chat.settleOrder(order.id, 'begun', { hidden: true, channelId });
       return undefined;
     };
     this.flying.add(order.id);
     try {
       const files = this.filesOf(order.files ?? []);
-      sent = await (order.how === 'new'
-        ? this.host.startTask(project, order, files, goes)
-        : this.host.sendToTask(project, order, files));
+      // What the thread is told on the way is for the person who asked, also when the bot sends it by itself.
+      sent = await runWithDisplayLang(this.langFor(order), () =>
+        order.how === 'new'
+          ? this.host.startTask(project, order, files, goes)
+          : this.host.sendToTask(project, order, files),
+      );
     } catch (error) {
       // It may have arrived all the same: it stays open, and `finish` looks for it.
       logger.error('An order of a project’s chat failed on its way', {
@@ -229,14 +260,19 @@ export class OrderDesk {
 
   private lose(project: Project, order: ChatOrder, why?: string): true {
     const { id, title, how, taskId, about = [] } = order;
-    const what = how === 'new' ? `“${title}” 작업을 시작하지 못했습니다` : `“${title}” 작업에 지시가 닿지 않았습니다`;
+    // It stays in the chat as it is written now, so in the language of the one who asked.
+    const lang = this.langFor(order);
+    const inLang = (strings: TemplateStringsArray, ...values: unknown[]) => trIn(lang, strings, ...values);
+    const what =
+      how === 'new' ? inLang`“${title}” 작업을 시작하지 못했습니다` : inLang`“${title}” 작업에 지시가 닿지 않았습니다`;
+    const because = why ? `: ${translateText(why, lang)}` : '';
     const task = this.host.board(project).tasks.find((each) => isOrderOf(order, each));
     const now = this.chat.unsettledOrders().find((each) => each.id === id);
     const hidden = new Set(about);
     if (task && isPrivate(task)) hidden.add(task.taskId);
     else if (now?.hidden) hidden.add(hiddenName(now));
     this.chat.loseOrder(id, {
-      text: `${what}${why ? `: ${why}` : ''}. 다시 시키려면 말해 주세요.`,
+      text: inLang`${what}${because}. 다시 시키려면 말해 주세요.`,
       ...(taskId ? { tasks: [{ taskId, how }] } : {}),
       ...(hidden.size ? { about: [...hidden] } : {}),
     });

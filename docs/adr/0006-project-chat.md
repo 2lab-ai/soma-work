@@ -58,6 +58,9 @@ reviews: [`.prd/51-project-chat-architecture.md`](../../.prd/51-project-chat-arc
    for the owner, unless all it has read is the owner's own work in the project's channel, which may save by itself too.
    So that one private task does not silence a whole project, the list of tasks leaves out those in other private
    conversations until the person asks about them.
+   One thing goes on into a task others read: what the person wrote in this very turn, in whole sentences and checked
+   against their message by the host. They know who reads that task, and nothing the model has read is in it. A report has
+   no such words, and a new task has none either: the model writes its title.
 9. **A task is on the account of whoever's words it comes from**, also when the project gives the next step by itself. An
    answer to a task's question is no such words: the work stays that of the person who asked for it. A suggestion is on the
    account of the person who presses it. The turns that write reports are the project owner's.
@@ -96,3 +99,5 @@ reviews: [`.prd/51-project-chat-architecture.md`](../../.prd/51-project-chat-arc
 - Tests: `src/projects/chat/__tests__/`, `src/conversation/__tests__/project-chat.test.ts`,
   `src/agent-runtime/__tests__/host-tool-turn.test.ts`.
 - Killed at random moments: `scripts/verification/probe-project-chat-kill.ts`.
+
+> **2026-12-30.** The task beside the chat is no longer the dashboard’s card in a frame: the project page draws the conversation itself (`src/conversation/project-task.ts`, `projects-sheet-client.ts`). The frame loaded the whole dashboard at every press (0.8 s and 88 requests on an idle machine). It stays behind **자세히** for the plan, the goal, the work log and the code changes.

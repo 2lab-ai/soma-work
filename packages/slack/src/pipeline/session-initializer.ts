@@ -5,7 +5,12 @@ import { Logger } from '@soma/common/logger';
 import type { SafeguardFlagInfo } from '@soma/common/safeguard';
 import type { AssistantStatusManager } from '../assistant-status-manager';
 import { EFFORT_LEVELS } from '../command-parser';
-import { type CompactStateSession, isCompactionInProgress, stashUserMessageDuringCompaction } from '../compact-state';
+import {
+  type CompactStateSession,
+  isCompactionInProgress,
+  replayedOrigin,
+  stashUserMessageDuringCompaction,
+} from '../compact-state';
 import type { ContextWindowManager } from '../context-window-manager';
 import { DispatchAbortError, type HandoffContext, type WorkflowType } from '../dispatch-abort';
 import { bumpEpoch, endGoalCapDecision } from '../goal/machine';
@@ -540,6 +545,8 @@ export class SessionInitializer {
       ...(hostReplay ? { hostTurn: true } : {}),
       // #1533: a turn nobody known said stays so when it replays.
       ...(event.routeContext?.actorUnknown === true ? { actorUnknown: true } : {}),
+      // #1584: a turn that does a cron job's work does it when it replays.
+      ...replayedOrigin(event),
       // #785: a dashboard send that arrives mid-compaction is still that send when it replays.
       ...(typeof event.dashboardClientRef === 'string' && event.dashboardClientRef
         ? { dashboardClientRef: event.dashboardClientRef }
@@ -583,6 +590,19 @@ export class SessionInitializer {
     // Get or create session
     const existingSession = this.deps.claudeHandler.getSession(channel, threadTs);
     const isNewSession = !existingSession;
+    // Its task was closed while this waited: with nothing in the thread, these words would open a new one.
+    if (event.meantFor?.task !== undefined && existingSession?.taskId !== event.meantFor.task) {
+      return {
+        session: existingSession as ConversationSession,
+        sessionKey,
+        isNewSession: false,
+        userName,
+        workingDirectory,
+        abortController: new AbortController(),
+        halted: true,
+        outdated: true,
+      };
+    }
 
     const session = isNewSession
       ? this.deps.claudeHandler.createSession(user, userName, channel, threadTs, event.modelOverride)

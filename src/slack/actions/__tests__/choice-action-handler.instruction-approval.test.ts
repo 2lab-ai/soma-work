@@ -26,7 +26,7 @@ function setup(allowed: boolean) {
     actionPanel: {
       waitingForChoice: true,
       choiceMessageTs: 'choice-ts',
-      pendingChoice: { kind: 'single', turnId: 't1' },
+      pendingChoice: { kind: 'single', turnId: 't1', choiceTs: 'choice-ts' },
       pendingQuestion: { type: 'user_choice', question: 'Q?', choices: [{ id: '1', label: 'A' }] },
     },
   };
@@ -99,6 +99,23 @@ describe('ChoiceActionHandler — someone else’s answer waits for the owner (#
       expect.objectContaining({ user: 'U_OTHER', text: '1' }),
       expect.any(Function),
     );
+  });
+
+  it('a press on an old card is not held for the question that is open now', async () => {
+    const { handler, messageHandler } = setup(false);
+    const old = click('U_OTHER');
+    old.message.ts = 'old-ts';
+    old.actions[0].value = JSON.stringify({ ...JSON.parse(old.actions[0].value), turnId: 't0' });
+    await handler.handleUserChoice(old);
+    expect(messageHandler).not.toHaveBeenCalled();
+  });
+
+  it('what is held is for the question it answered, by the turn that asked it', async () => {
+    const { handler, messageHandler, session } = setup(false);
+    const { turnId } = session.actionPanel?.pendingChoice ?? {};
+    expect(turnId).toBeTruthy();
+    await handler.handleChoiceFromDashboard(SESSION_KEY, '1', 'A', 'Q?', 'U_OTHER');
+    expect(messageHandler.mock.calls[0][0].meantFor.question).toMatch(new RegExp(`^${turnId}:`));
   });
 
   it('a multi-question form from someone else is refused on the dashboard (403 words)', async () => {

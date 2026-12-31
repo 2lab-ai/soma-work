@@ -109,6 +109,7 @@ async function child(dir: string, epoch: number, messages: number): Promise<void
     reopen: async () => ({ ok: false, message: 'not here' }),
     leaveFor: () => undefined,
     nameOf: () => 'Kim',
+    langOf: () => 'ko',
     account: async () => ({ env: {} }),
     modelOf: () => ({ model: 'm' }),
     think: async ({ content, tools }) => {
@@ -128,6 +129,10 @@ async function child(dir: string, epoch: number, messages: number): Promise<void
       return { end: 'done', text: jobs.length ? `Started ${jobs.join(', ')}.` : 'Told.' };
     },
     heard: () => {},
+    reads: () => true,
+    hears: () => false,
+    tell: async () => {},
+    pageOf: () => undefined,
   });
 
   const cuts = cutTurns.settleCutTurns();

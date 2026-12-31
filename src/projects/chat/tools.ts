@@ -25,7 +25,7 @@ import {
   isSaid,
   newChatId,
 } from './store';
-import { withoutTaskIds } from './words';
+import { partOf, saidPrivate, severalSentences, withoutTaskIds } from './words';
 
 const logger = new Logger('ProjectChatTools');
 
@@ -77,16 +77,18 @@ const STATES: Record<TaskNote | TaskGroup, string> = {
 };
 
 /** Where the words of an order come from, and on whose account it runs. */
-type Root = Pick<OrderInput, 'rootPostId' | 'words' | 'userId' | 'letInBy' | 'files' | 'own'>;
+type Root = Pick<OrderInput, 'rootPostId' | 'words' | 'userId' | 'lang' | 'letInBy' | 'files' | 'own' | 'posts'>;
 
 export class TurnTools {
   /** The private tasks whose content the turn has read: who may not see one does not see what comes of the turn. */
   readonly about = new Set<string>();
   /**
    * New tasks in a private conversation that nobody can look up: not made after all, or not on the board yet. The post is
-   * not for everyone either, but nothing was read of them that an order could carry elsewhere.
+   * not for everyone either, and into a task elsewhere go only the person's words that are for it.
    */
   readonly unnamed = new Set<string>();
+  /** … and those this turn tried in vain: the words may be there all the same. */
+  readonly unmade = new Set<string>();
   /** The tasks it met: only these become links. */
   readonly met = new Set<string>();
   readonly refs: ChatTaskRef[] = [];
@@ -107,7 +109,11 @@ export class TurnTools {
 
   /** What an earlier run of this turn gave, or of the same words: the turn is told of it, and its post shows it. */
   recall(order: ChatOrder): void {
-    for (const name of order.about ?? []) this.about.add(name);
+    for (const name of [...(order.about ?? []), ...(order.read ?? [])]) this.about.add(name);
+    if (order.state === 'refused') {
+      if (order.hidden) this.unmade.add(order.threadKey ?? order.id);
+      return;
+    }
     const task = this.scope.host.board(this.scope.project).tasks.find((each) => isOrderOf(order, each));
     if (task) this.meet(task);
     else if (order.hidden) this.unnamed.add(order.threadKey ?? order.id);
@@ -248,6 +254,7 @@ export class TurnTools {
         words: said.words,
         userId,
         files: said.files,
+        ...(said.postIds.length > 1 ? { posts: said.postIds } : {}),
         ...(letInBy ? { letInBy } : {}),
       };
     }
@@ -262,7 +269,8 @@ export class TurnTools {
       this.limited = true;
       return `You have given ${OWN_ORDERS_MAX} instructions by yourself since a person last wrote. Stop, and tell the people what is open.`;
     }
-    return { rootPostId: order.rootPostId, words: order.words, userId: order.userId, files: order.files, own: true };
+    const { rootPostId, words, files, lang } = order;
+    return { rootPostId, words, userId: order.userId, files, own: true, ...(lang ? { lang } : {}) };
   }
 
   /** What was given for the same words by a run of this turn that did not come to its end. */
@@ -282,11 +290,30 @@ export class TurnTools {
     afterTask?: string;
     otherWork?: boolean;
     answers?: string;
+    /** The person's own words that are for this task, for one that others read too. */
+    words?: string;
+    /** … which is the whole message, and nothing in it is for a private task. */
+    allOfIt?: boolean;
+    /** When the question it answers was asked. */
+    askedAt?: number;
   }): Promise<Answer> {
-    const { project, desk, host, runId } = this.scope;
+    const { project, desk, host, runId, said } = this.scope;
     const { task, answers } = input;
     const root = this.root(input.afterTask);
     if (typeof root === 'string') return refuse(root);
+    // The turn has read what not everyone there may know: nothing the model writes goes, only what the person wrote here.
+    const read = [...this.about, ...this.unnamed, ...this.unmade];
+    const alone = !!task && !!said && desk.readByOthers(project, read, task);
+    let part: OrderInput['part'];
+    if (alone) {
+      const own = this.ownWords(said, input);
+      if ('why' in own) return refuse(own.why);
+      root.words = own.text;
+      root.rootPostId = own.postId;
+      part = own.whole ? 'all' : 'some';
+      delete root.files;
+      delete root.posts;
+    }
     const vault = projectVault();
     if (!vault.mayInstruct(project, root.userId, task?.taskId) && !root.letInBy) {
       return refuse(
@@ -298,15 +325,17 @@ export class TurnTools {
     const given = await desk.give(project, {
       ...root,
       runId,
-      about: this.about,
+      about: alone ? [] : read,
+      ...(part ? { part, read } : {}),
       title: input.title.trim().slice(0, TITLE_MAX),
-      ...(input.context ? { context: this.nameless(input.context) } : {}),
+      ...(input.context && !alone ? { context: this.nameless(input.context) } : {}),
       ...(task ? { task } : {}),
       ...(answers ? { answers } : {}),
     });
     if (given.about) {
       const known = byNumber(host.board(project)).has(given.about);
-      (known ? this.about : this.unnamed).add(given.about);
+      const made = given.state === 'refused' ? this.unmade : this.unnamed;
+      (known ? this.about : made).add(given.about);
     }
     if (given.state === 'refused') {
       this.limited ||= given.limited === true;
@@ -318,14 +347,52 @@ export class TurnTools {
     return reply({
       ok: true,
       task: { ...(order.taskId ? { id: order.taskId } : {}), title: order.title, new: order.how === 'new' },
+      ...(alone
+        ? { note: 'Only these words of the person went there: no context of yours, and none of their files.' }
+        : {}),
       ...(given.again ? { note: 'It had this already; it was not sent again.' } : {}),
       ...(given.note ? { note: given.note } : {}),
       ...(given.state === 'unknown' ? { note: 'Sent, and not confirmed yet. Do not send it again.' } : {}),
     });
   }
 
+  /** The words of the person that may go where others read them, or what is missing. */
+  private ownWords(
+    { postIds }: NonNullable<TurnScope['said']>,
+    { words, allOfIt, askedAt = 0 }: { words?: string; allOfIt?: boolean; askedAt?: number },
+  ): { text: string; postId: string; whole: boolean } | { why: string } {
+    if (!words?.trim()) return { why: ONLY_THEIR_WORDS };
+    const { chat } = this.scope;
+    // Several messages may be answered together: each is looked at by itself.
+    const posts = postIds.flatMap((id) => chat.post(id) ?? []);
+    const parts = posts.map((post) => ({ post, part: partOf(post.text, words) }));
+    const theirs = parts.filter((each) => typeof each.part === 'object');
+    const { post, part } = theirs.find((each) => each.post.at >= askedAt) ?? {};
+    if (theirs.length && !post) return { why: ASKED_AFTER };
+    if (!post || typeof part !== 'object') {
+      return parts.some((each) => each.part === 'cut')
+        ? { why: 'Copy whole sentences or lines of their message, not a piece of one.' }
+        : { why: 'These are not the person’s words. Copy them exactly from one message of theirs.' };
+    }
+    const own = { text: part.text, postId: post.id, whole: part.whole };
+    if (saidPrivate(`${part.under}\n${part.text}`)) return { why: SAYS_PRIVATE };
+    if (!part.whole) return own;
+    // A private task was given of the same message, in this turn or an earlier one: a part of it is for that one.
+    const tasks = this.scope.host.board(this.scope.project).tasks;
+    const told = chat.read().orders.some((order) => {
+      if ((order.state === 'refused' && !order.hidden) || !(order.posts ?? [order.rootPostId]).includes(post.id))
+        return false;
+      const task = tasks.find((each) => isOrderOf(order, each));
+      return order.hidden === true || (!!task && isPrivate(task));
+    });
+    if (told) return { why: 'This message is for a private task too. Send only the part that is for this one.' };
+    return allOfIt || !severalSentences(post.text) ? own : { why: ALL_OF_IT };
+  }
+
   private async instruct(args: {
     task: string;
+    words?: string;
+    all_of_it?: boolean;
     context: string;
     after_task?: string;
     other_work?: boolean;
@@ -347,10 +414,12 @@ export class TurnTools {
       context: args.context,
       afterTask: args.after_task,
       otherWork: args.other_work,
+      ...(args.words ? { words: args.words } : {}),
+      ...(args.all_of_it ? { allOfIt: true } : {}),
     });
   }
 
-  private async passAnswer(number: string): Promise<Answer> {
+  private async passAnswer(number: string, words?: string, allOfIt?: boolean): Promise<Answer> {
     const { said, host, project } = this.scope;
     const task = this.task(number);
     if (!task) return refuse(NO_TASK);
@@ -360,13 +429,14 @@ export class TurnTools {
     const wait = host.waitsFor(taskId);
     const link = host.linkOf(project, taskId);
     if (!wait) return refuse('It asks nothing now. Use `instruct_task`.');
-    if (wait.kind === 'permission' || CANNOT_BE_UNDONE.test(wait.text)) {
+    if (wait.kind === 'permission' || CANNOT_BE_UNDONE.test(wait.all ?? wait.text)) {
       return refuse(`This is answered only in the task, by a person: ${link}. Nothing was sent.`);
     }
     if (wait.at !== undefined && wait.at > said.at) {
-      return refuse('It asked this after the person wrote. Tell them what it asks now; they have not answered that.');
+      return refuse(ASKED_AFTER);
     }
-    return this.give({ task, title: task.title || task.request, answers: wait.id });
+    const own = { ...(words ? { words } : {}), ...(allOfIt ? { allOfIt } : {}), askedAt: wait.at };
+    return this.give({ task, title: task.title || task.request, answers: wait.id, ...own });
   }
 
   private suggest(items: { title: string; context: string; task?: string; after_task?: string }[]): Answer {
@@ -427,6 +497,16 @@ export class TurnTools {
       .describe('Only when told that something was given already and this is other work.');
     const afterTask = z.string().optional().describe('In a report: the reported task this follows from.');
     const title = z.string().min(1).max(200).describe('One line that names the work.');
+    const words = z
+      .string()
+      .optional()
+      .describe(
+        'Only when told that nothing but the person’s own words may go there: the part that is for it, copied exactly.',
+      );
+    const allOfIt = z
+      .boolean()
+      .optional()
+      .describe('Only when told so: `words` is the whole message, and nothing in it is for a private task.');
     const define = <T extends z.ZodRawShape>(
       name: string,
       description: string,
@@ -492,14 +572,14 @@ export class TurnTools {
       define(
         'instruct_task',
         'Go on in a task that is there, running, resting or over. One that is over is opened again.',
-        { task: z.string(), context, after_task: afterTask, other_work: otherWork },
+        { task: z.string(), context, words, all_of_it: allOfIt, after_task: afterTask, other_work: otherWork },
         (args) => this.instruct(args),
       ),
       define(
         'pass_answer',
         'Send what the person wrote here, word for word, as the answer to the question a task asks now.',
-        { task: z.string() },
-        ({ task }) => this.passAnswer(task),
+        { task: z.string(), words, all_of_it: allOfIt },
+        ({ task, words: part, all_of_it }) => this.passAnswer(task, part, all_of_it),
       ),
       define(
         'suggest_tasks',
@@ -541,7 +621,14 @@ export class TurnTools {
 }
 
 const LEFT_OUT =
-  'Tasks in other private conversations fit too and are left out. Say nothing of that. If the person asks about one of them or about everything, call again with `private_too`: what you write then is shown only to those who may see them, and you can instruct only there.';
+  'Tasks in other private conversations fit too and are left out. Say nothing of that. If the person asks about one of them or about everything, call again with `private_too`: what you write then is shown only to those who may see them, and into any other task go only the person’s own words.';
+const ONLY_THEIR_WORDS =
+  'You have read a private task, and others read this one: nothing you write goes there. Say in `words` which part of the person’s message is for it, copied exactly, in whole sentences, with nothing in it of the private work. If no part is, send nothing and tell the person to write it in that task.';
+const ASKED_AFTER = 'It asked this after the person wrote. Tell them what it asks now; they have not answered that.';
+const ALL_OF_IT =
+  'This is the whole message, and it has several sentences. Send only those that are for this task. If all of them are, and nothing in it is for the private work, call again with `all_of_it: true`.';
+const SAYS_PRIVATE =
+  'These words say themselves that something is private. Send only what is for this task; if nothing else is, tell the person to write it in that task.';
 const NO_TASK = 'This project has no such task that the person can see. `list_tasks` names those there are.';
 /** What a memory item the chat saved names as its source. */
 export const CHAT_SOURCE = 'chat';

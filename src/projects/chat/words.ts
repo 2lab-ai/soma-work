@@ -3,41 +3,109 @@
  * to the task as they said it, put there by the host; the model writes only what it adds, and the two are told apart.
  */
 
+import { DISPLAY_LANGS, type DisplayLang } from '@soma/common/i18n';
 import type { ChatOrder, ChatPost } from './store';
 
-export const DELIVERED = '[프로젝트 채팅에서 전달]';
-const SAID = '사용자가 채팅에 쓴 말 (그대로):';
-const PRESSED = '사용자가 프로젝트의 제안을 눌러 시작했습니다.';
-const ADDED = '프로젝트가 덧붙인 맥락:';
-const NO_LEAVE =
-  '채팅에서 한 답이라 머지 · 배포 · 삭제처럼 되돌릴 수 없는 일의 허락으로 보지 않습니다. 그런 일은 이 작업에서 사람에게 직접 확인을 받으세요.';
+/**
+ * What the host writes around the words, in the language of whoever they are from. `nothing` stands in place of an added
+ * part where the words hold its heading themselves: the last one is always the host's.
+ */
+const FRAME: Record<DisplayLang, Record<'delivered' | 'said' | 'pressed' | 'added' | 'nothing' | 'noLeave', string>> = {
+  ko: {
+    delivered: '[프로젝트 채팅에서 전달]',
+    said: '사용자가 채팅에 쓴 말 (그대로):',
+    pressed: '사용자가 프로젝트의 제안을 눌러 시작했습니다.',
+    added: '프로젝트가 덧붙인 맥락:',
+    nothing: '(없음)',
+    noLeave:
+      '채팅에서 한 답이라 머지 · 배포 · 삭제처럼 되돌릴 수 없는 일의 허락으로 보지 않습니다. 그런 일은 이 작업에서 사람에게 직접 확인을 받으세요.',
+  },
+  en: {
+    delivered: '[From the project chat]',
+    said: 'What the person wrote in the chat (word for word):',
+    pressed: 'The person started this by pressing a suggestion of the project.',
+    added: 'Context the project added:',
+    nothing: '(none)',
+    noLeave:
+      'This was answered in the chat, so it is no permission for anything that cannot be undone, such as a merge, a deployment or a deletion. Ask a person in this task before you do that.',
+  },
+};
 const RULE = '\n\n---\n';
+type Frame = (typeof FRAME)[DisplayLang];
+const FRAMES: readonly Frame[] = DISPLAY_LANGS.map((lang) => FRAME[lang]);
+const literally = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** What tells the parts apart, on a line of its own. */
+const FRAME_LINE = new RegExp(
+  `^(?=(?:${FRAMES.flatMap(({ added, noLeave }) => [added, noLeave])
+    .map(literally)
+    .join('|')})$)`,
+  'gm',
+);
 
-/** What a task gets. */
-export function orderText(words: string, context?: string): string {
-  // A suggestion that comes from no one's words: a person only pressed it.
-  const said = `${DELIVERED}\n\n${words.trim() ? `${SAID}\n${words.trim()}` : PRESSED}`;
-  return context?.trim() ? `${said}${RULE}${ADDED}\n${context.trim()}` : said;
+/** The first part. A suggestion that comes from no one's words: a person only pressed it. */
+const saidPart = ({ delivered, said, pressed }: Frame, words: string): string =>
+  `${delivered}\n\n${words.trim() ? `${said}\n${words.trim()}` : pressed}`;
+
+/** The words have what tells the parts apart in them: an empty second part keeps them whole. */
+const quotesFrame = ({ added, noLeave }: Frame, words: string): boolean =>
+  `${words.trim()}\n`.includes(`${RULE}${added}\n`) || words.trim().endsWith(`${RULE}${noLeave}`);
+
+/** What a task gets. `lang`: the display language of the person whose words they are, who reads it in the task. */
+export function orderText(words: string, context: string | undefined, lang: DisplayLang): string {
+  const frame = FRAME[lang];
+  const heading = `${RULE}${frame.added}\n`;
+  // What the context quotes of them is marked as quoted: `orderParts` goes by the last one.
+  const added = context?.trim().replace(FRAME_LINE, '> ');
+  const more = added || (quotesFrame(frame, words) ? frame.nothing : '');
+  return more ? `${saidPart(frame, words)}${heading}${more}` : saidPart(frame, words);
 }
 
 /** An answer to a task's question: the person's words, and that they are no leave for what cannot be taken back. */
-export const answerText = (words: string): string => `${orderText(words)}${RULE}${NO_LEAVE}`;
+export const answerText = (words: string, lang: DisplayLang): string =>
+  `${saidPart(FRAME[lang], words)}${RULE}${FRAME[lang].noLeave}`;
 
-/** What the person said in an order; any other text is all of it. */
-export function saidIn(text: string): string {
-  const from = `${DELIVERED}\n\n`;
-  if (!text.startsWith(from)) return text;
-  const [said] = text.slice(from.length).split(RULE);
-  return said.startsWith(`${SAID}\n`) ? said.slice(SAID.length + 1) : said;
+/** What a task was given: the person's words and what the project added to them, or undefined when it is no order. */
+export function orderParts(text: string): { words: string; added: string } | undefined {
+  const frame = FRAMES.find(({ delivered, said, pressed }) =>
+    [`${said}\n`, pressed].some((next) => text.startsWith(`${delivered}\n\n${next}`)),
+  );
+  if (!frame) return undefined;
+  const { delivered, said, noLeave, nothing } = frame;
+  const heading = `${RULE}${frame.added}\n`;
+  const body = text.slice(delivered.length + 2);
+  // By the last of the host's own headings: the person's words may have a rule, or the same heading, in them too.
+  const answers = body.endsWith(`${RULE}${noLeave}`);
+  const end = body.lastIndexOf(answers ? `${RULE}${noLeave}` : heading);
+  const first = end < 0 ? body : body.slice(0, end);
+  const added = end < 0 ? '' : answers ? noLeave : body.slice(end + heading.length);
+  const words = first.startsWith(`${said}\n`) ? first.slice(said.length + 1) : first;
+  return { words, added: added === nothing && quotesFrame(frame, words) ? '' : added };
 }
 
+/**
+ * The parts of what the project's chat sent. `ref`: the number it came with; one of a page, or of anything else that is
+ * no order of the chat, is a person's own message, whatever they copied into it. One of before has none.
+ */
+export const orderOf = (text: string, ref: string | undefined): ReturnType<typeof orderParts> =>
+  ref === undefined || ref.startsWith('o-') ? orderParts(text) : undefined;
+
+/** What the person said in an order; any other text is all of it. */
+export const saidIn = (text: string, ref?: string): string => orderOf(text, ref)?.words ?? text;
+
 /** What went before, for a new task that goes on with one that cannot be opened again. */
-export function earlierTaskText(task: {
-  title: string;
-  request: string;
-  result: string;
-  links: { url: string }[];
-}): string {
+export function earlierTaskText(
+  task: { title: string; request: string; result: string; links: { url: string }[] },
+  lang: DisplayLang,
+): string {
+  if (lang === 'en') {
+    return [
+      'The earlier task cannot be opened again, so its work goes on in this new one. What is on record of it:',
+      `- Title: ${task.title || task.request}`,
+      `- Request: ${task.request}`,
+      `- Result: ${task.result || 'none on record'}`,
+      ...task.links.map((link) => `- Link: ${link.url}`),
+    ].join('\n');
+  }
   return [
     '앞서 하던 작업을 다시 열 수 없어 새 작업으로 이어 갑니다. 앞 작업의 기록:',
     `- 제목: ${task.title || task.request}`,
@@ -72,6 +140,84 @@ export const withoutTaskIds = (text: string, ids: Iterable<string>): string =>
 
 /** Said alone: there is nothing to tell the person. */
 export const NOTHING_NEW = 'NOTHING_NEW';
+
+/** The letters as they are written, each with its marks: "é" is one, however it is spelled. */
+const lettersOf = (text: string): string[] => {
+  type Segments = new () => { segment(text: string): Iterable<{ segment: string }> };
+  const { Segmenter } = Intl as unknown as { Segmenter: Segments };
+  return Array.from(new Segmenter().segment(text), ({ segment }) => segment);
+};
+
+/**
+ * The part of what a person wrote that has these words, as they wrote it; undefined when it is not theirs. `cut`: it is,
+ * but not in whole sentences or lines, which could turn what it says around ("do not merge" without its end).
+ */
+export function partOf(
+  said: string,
+  words: string,
+): { text: string; whole: boolean; under: string } | 'cut' | undefined {
+  // Compared in one spelling of its letters, given back in theirs.
+  const letters = lettersOf(said);
+  const all = letters.map((each) => each.normalize('NFC')).join('');
+  const original = (from: number, to: number): string => {
+    let at = 0;
+    return letters
+      .filter((each) => {
+        const start = at;
+        at += each.normalize('NFC').length;
+        return start >= from && start < to;
+      })
+      .join('');
+  };
+  const wanted = words.normalize('NFC').trim();
+  if (!wanted) return undefined;
+  const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let cut = false;
+  // As it was copied, before one that differs in its spaces.
+  for (const pattern of [literal(wanted), wanted.split(/\s+/).map(literal).join('\\s+')]) {
+    for (const { 0: text, index } of all.matchAll(new RegExp(pattern, 'g'))) {
+      const before = all.slice(0, index);
+      const after = all.slice(index + text.length);
+      if (endsHere(before, text) && endsHere(text, after)) {
+        // The lines over it that say what the ones below are: “Private:”.
+        const under = (
+          before
+            .split(/\n\s*\n/)
+            .pop()
+            ?.match(/^.*[:：][ \t]*$/gm) ?? []
+        ).join('\n');
+        return { text: original(index, index + text.length), whole: text === all.trim(), under };
+      }
+      cut = true;
+    }
+  }
+  return cut ? 'cut' : undefined;
+}
+
+/**
+ * Whether a sentence or a line is over between these two. Rather no than yes: what goes on in a small letter, or after a
+ * comma, may say when or for whom, and the stop of a quote inside a sentence, a number ("0.5") or a short form is none.
+ */
+function endsHere(before: string, after: string): boolean {
+  if (!before.trim() || !after.trim()) return true;
+  const gap = `${before.match(/\s*$/)?.[0]}${after.match(/^\s*/)?.[0]}`;
+  if (/\n\s*\n/.test(gap)) return true;
+  if (/^\s*\p{Ll}/u.test(after) || /[,:;、，：；]\s*$/.test(before)) return false;
+  if (gap.includes('\n') || /[。！？]["'”’」』)\]]*\s*$/.test(before)) return true;
+  return gap !== '' && /[.!?…]["'”’)\]]*\s*$/.test(before) && !SHORT_FORM.test(before);
+}
+
+/** The stop of a short form ends no sentence. Rather one sentence too long than half of one. */
+const SHORT_FORM =
+  /(^|[\s("'])([A-Za-z]|e\.g|i\.e|etc|vs|cf|al|nr|mr|mrs|ms|dr|st|approx|ca|resp|incl|excl|pp?|fig|inc|corp|ltd|llc|jr|sr)\.\s*$/i;
+
+/** Whether there is more than one sentence or line in it: then a part of it can be meant for somebody else. */
+export const severalSentences = (text: string): boolean => /(\n|[。！？]|[.!?…]["'”’)\]]*\s)\s*\S/.test(text.trim());
+
+/** Words by which people say themselves that something is not for everyone. */
+const SAID_PRIVATE =
+  /비공개|비밀(?!번호)|기밀|대외비|\b(private(ly)?|confidential|secret(ly)?|off[\s-]+the[\s-]+record|DMs?)\b/i;
+export const saidPrivate = (text: string): boolean => SAID_PRIVATE.test(text.normalize('NFC'));
 
 /** The same words again are the same order, however they are spaced. */
 export const sameWords = (text: string): string => text.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();

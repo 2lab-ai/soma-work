@@ -11,6 +11,13 @@ export const PROJECTS_COMMON_JS = String.raw`
 var _csrfToken = '';
 // The viewer is an admin; what they do to someone else's project takes 관리자 모드 (the dashboard's switch).
 var _pjAdmin = false;
+// Who is signed in, by their Slack id; onMe hears it once it is known.
+var _pjMe = '';
+var _pjOnMe = null;
+// Someone else has signed in since: nothing goes out of this page any more, also when it is not left.
+var _pjOther = false;
+// The page's first look at who that is.
+var _pjAsked = null;
 // What a press on [data-act="name"] does: PJ_ACTS.name(element).
 var PJ_ACTS = Object.create(null);
 
@@ -33,11 +40,31 @@ function adminModeOn() {
 function setAdminMode(on) {
   try { localStorage.setItem('soma_admin_mode', on ? 'on' : 'off'); } catch (_e) {}
 }
+// Whose page it is, by whatever says so first: who is signed in, or the project as it was read. False: it is somebody
+// else's by now, and shows and sends nothing more, also when the browser is told not to leave it.
+function pjWho(who) {
+  if (_pjMe && who !== _pjMe) {
+    if (_pjOther) return false;
+    _pjOther = true;
+    if (_live) pjLiveStop();
+    document.body.hidden = true;
+    location.reload();
+    return false;
+  }
+  var known = !!_pjMe;
+  _pjMe = who;
+  if (!known && _pjMe && _pjOnMe) _pjOnMe();
+  return true;
+}
 async function refreshCsrfToken() {
+  var stop = new AbortController();
+  var timer = setTimeout(function () { stop.abort(); }, 15000);
   try {
-    var res = await fetch('/auth/me');
+    var res = await fetch('/auth/me', { signal: stop.signal });
     if (!res.ok) return;
     var data = await res.json();
+    var who = (data.user && data.user.slackUserId) || '';
+    if (!pjWho(who)) return;
     _csrfToken = data.csrfToken || '';
     _pjAdmin = data.isAdmin === true;
     if (data.user && data.user.name) {
@@ -45,7 +72,7 @@ async function refreshCsrfToken() {
       if (data.isAdmin) _appBarAccount.role = '관리자';
       paintAppBar();
     }
-  } catch (_e) {}
+  } catch (_e) {} finally { clearTimeout(timer); }
 }
 // One request that always answers: status 0 is "no answer came" (the network, or the wait ran out).
 async function pjFetch(url, init, waitMs) {
@@ -74,6 +101,9 @@ function pjRead(url) {
 // Every write: CSRF token, admin-mode header, one more try after a token refresh. That first try was refused at the
 // door (403 on the token), so nothing ran twice.
 async function apiWrite(method, url, payload, waitMs) {
+  // What this person began is not the next one's to finish.
+  var others = { ok: false, status: 409, other: true, data: null, error: '그사이 다른 계정으로 로그인해서 보내지 않았습니다' };
+  if (_pjOther) return others;
   var body = payload === undefined ? undefined : JSON.stringify(payload);
   function init() {
     var h = { 'X-Admin-Mode': adminModeOn() ? 'on' : 'off' };
@@ -84,6 +114,7 @@ async function apiWrite(method, url, payload, waitMs) {
   var r = await pjFetch(url, init(), waitMs);
   if (r.status === 403 && /CSRF/i.test(String(r.error))) {
     await refreshCsrfToken();
+    if (_pjOther) return others;
     r = await pjFetch(url, init(), waitMs);
   }
   return r;
@@ -243,7 +274,15 @@ function pjSaidRedacted(data) {
 }
 
 // ── The confirm dialog ──
+var _pjSure = null;
+// One question after the other: they share the dialog.
 function confirmDialog(c) {
+  var mine = _pjSure ? _pjSure.then(function () { return pjSure(c); }) : pjSure(c);
+  _pjSure = mine;
+  mine.then(function () { if (_pjSure === mine) _pjSure = null; });
+  return mine;
+}
+function pjSure(c) {
   return new Promise(function (resolve) {
     var dlg = pjEl('confirm');
     pjEl('confirm-title').textContent = c.title;
@@ -299,7 +338,7 @@ function pjTheirs(now, base, latest) {
 // ── The live view: a socket that sends it whenever it changes, and reads beside it ──
 var _live = null;
 function pjLive(opts) {
-  _live = { url: opts.url, ws: opts.ws, onView: opts.onView, onGone: opts.onGone, onTrouble: opts.onTrouble, onMessage: opts.onMessage, onRead: opts.onRead, socket: null, tries: 0, timer: null, views: 0, stopped: false };
+  _live = { url: opts.url, ws: opts.ws, onView: opts.onView, onGone: opts.onGone, onTrouble: opts.onTrouble, onMessage: opts.onMessage, onRead: opts.onRead, onSocket: opts.onSocket, socket: null, tries: 0, timer: null, views: 0, stopped: false };
   pjRefresh();
   pjConnect();
   function again() {
@@ -309,6 +348,7 @@ function pjLive(opts) {
   setInterval(function () { if (!document.hidden) again(); }, 60000);
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) return;
+    refreshCsrfToken();
     again();
     if (!_live.socket) { _live.tries = 0; pjConnect(); }
   });
@@ -327,7 +367,7 @@ async function pjRefresh() {
   if (r.ok && r.data) {
     live.onTrouble('');
     // A view the socket brought meanwhile is newer than this answer.
-    if (live.views === views) live.onView(r.data);
+    if (live.views === views && (!r.data.me || pjWho(r.data.me))) live.onView(r.data);
     return;
   }
   if (r.status === 404) { pjLiveStop(); live.onGone(); return; }
@@ -340,6 +380,7 @@ function pjConnect() {
   var ws;
   try { ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + live.ws); } catch (_e) { return; }
   live.socket = ws;
+  ws.onopen = function () { if (live.socket === ws && live.onSocket) live.onSocket(); };
   ws.onmessage = function (e) {
     if (live.socket !== ws || live.stopped) return;
     var m = null;
@@ -348,6 +389,7 @@ function pjConnect() {
     if (m && m.type === 'gone') { pjLiveStop(); live.onGone(); return; }
     if (m && m.type !== 'view' && live.onMessage) { live.onMessage(m); return; }
     if (!m || m.type !== 'view' || !m.view) return;
+    if (m.view.me && !pjWho(m.view.me)) return;
     live.views++;
     live.onTrouble('');
     live.onView(m.view);
@@ -647,7 +689,7 @@ function pjInit() {
   });
   pfInit();
   paintAppBar();
-  refreshCsrfToken();
+  _pjAsked = refreshCsrfToken();
   pjSayKept();
 }
 `;
