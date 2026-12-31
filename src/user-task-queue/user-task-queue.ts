@@ -692,6 +692,20 @@ export class UserTaskQueue {
     return this.ledger.entries.some((e) => e.sessionKey === sessionKey && e.message?.dashboardClientRef === ref);
   }
 
+  /** What a person's own page sent that waits for this session, the oldest first. */
+  waitingFor(sessionKey: string, sender: string): UserTaskEntry[] {
+    return this.ledger.entries.filter(
+      (e) => e.sessionKey === sessionKey && e.state === 'waiting' && e.message?.user === sender,
+    );
+  }
+
+  /** Whether that message was taken out of the line by somebody, and is not in it again. */
+  tookOut(sessionKey: string, ref: string): boolean {
+    if (this.waitsAs(sessionKey, ref)) return false;
+    const last = this.ledger.records?.filter((r) => r.ref === ref && r.sessionKey === sessionKey).pop();
+    return last?.end === 'cancelled';
+  }
+
   entry(entryId: string): UserTaskEntry | undefined {
     return findEntry(this.ledger, entryId);
   }

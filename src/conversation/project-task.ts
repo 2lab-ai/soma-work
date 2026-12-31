@@ -29,6 +29,7 @@ import {
   ON_ITS_WAY,
   ownerNameOf,
   questionSeen,
+  turnOf,
 } from './dashboard';
 import { instructionStagesOf, undeliveredRefs } from './instruction-progress';
 import { type NextAction, nextActionsOfTurn } from './next-actions';
@@ -97,6 +98,8 @@ export interface TaskStanding {
   /** Its live session: what is sent goes there. None: it is closed. */
   sessionKey?: string;
   working?: true;
+  /** The number of the turn that runs: a stop is for that one. */
+  turn?: number;
   /** The viewer may stop it. */
   stops?: true;
   ask?: TaskAsk;
@@ -107,7 +110,8 @@ export interface TaskStanding {
     files?: string[];
     /** Who wrote it, when that is not the viewer. */
     name?: string;
-    state?: 'failed' | 'uncertain' | 'paused';
+    /** `line`: it waits for another task of its sender to end. */
+    state?: 'failed' | 'uncertain' | 'paused' | 'line';
   }[];
   /** What the viewer sent that waits, or waited, for the word of the project's owner. */
   held?: HeldSend[];
@@ -155,6 +159,10 @@ export function readableTask(viewer: ProjectViewer, project: Project, taskId: st
   return seen && (!live || canViewTask(viewer, live)) ? record : undefined;
 }
 
+/** A message's number is for who sent it. */
+const refOf = (turn: ConversationTurn, viewer: ProjectViewer): { ref?: string } =>
+  turn.clientRef && turn.userId === viewer.userId ? { ref: turn.clientRef } : {};
+
 /** An answer that is being written says so on its turn, whatever becomes of its session: a bot that stops settles it. */
 function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean, runs: boolean): TaskPost {
   const { id, timestamp: at, role } = turn;
@@ -172,7 +180,7 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean,
   }
   if (turn.compact) {
     const compact = turn.compact.endedAt !== undefined ? 'done' : runs ? 'running' : 'stopped';
-    return { id, at, by: 'host', text: '', compact, ...(turn.clientRef ? { ref: turn.clientRef } : {}) };
+    return { id, at, by: 'host', text: '', compact, ...refOf(turn, viewer) };
   }
   if (turn.origin?.by === 'system') return { id, at, by: 'host', text: firstLineOf(turn.rawContent, HOST_LINE_MAX) };
   const order = orderOf(turn.rawContent, turn.clientRef);
@@ -186,7 +194,7 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean,
     ...(order ? { fromChat: true as const } : {}),
     ...(order?.added ? { added: order.added } : {}),
     ...(turn.attachments?.length ? { files: turn.attachments.map(({ name }) => name) } : {}),
-    ...(turn.clientRef && turn.userId === viewer.userId ? { ref: turn.clientRef } : {}),
+    ...refOf(turn, viewer),
   };
 }
 
@@ -245,8 +253,9 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
   const { card, column, session } = live;
   // Also while it waits for a permission: the board shows it as waiting, but its turn goes on.
   const working = column === 'working' || card.turnBusy === true || session.activityState === 'working';
+  const turn = turnOf(key);
   const ask = askOf(live, viewer);
-  const waiting = (card.followups?.items ?? []).map(
+  const waiting: NonNullable<TaskStanding['waiting']> = (card.followups?.items ?? []).map(
     ({ clientRef, text, state, files, authorId = session.ownerId }) => ({
       ...(clientRef && authorId === viewer.userId ? { ref: clientRef } : {}),
       text: orderOf(text, clientRef)?.words ?? text,
@@ -255,12 +264,22 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
       ...(state === 'failed' || state === 'uncertain' || state === 'paused' ? { state } : {}),
     }),
   );
+  // What the viewer sent that waits in their own line, for another task of theirs to end.
+  const line = getActiveUserTaskQueue()?.queue.waitingFor(key, viewer.userId) ?? [];
+  for (const { message = {} } of line) {
+    const { dashboardClientRef: ref, text = '' } = message;
+    waiting.push({
+      ...(typeof ref === 'string' ? { ref } : {}),
+      text: orderOf(String(text), typeof ref === 'string' ? ref : undefined)?.words ?? String(text),
+      state: 'line',
+    });
+  }
   const held = heldSendsOf(key, viewer.userId);
   // As the stop's own route has it: the task's owner, the project's, or an admin.
   const stops = viewer.isAdmin === true || [record.ownerId, project.ownerId].includes(viewer.userId);
   return {
     sessionKey: key,
-    ...(working ? { working: true as const } : {}),
+    ...(working ? { working: true as const, ...(turn === undefined ? {} : { turn }) } : {}),
     ...(stops ? { stops: true as const } : {}),
     ...(ask ? { ask } : {}),
     ...(waiting.length ? { waiting } : {}),
@@ -268,11 +287,11 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
   };
 }
 
-/** What the task offers to do next: the newest offer since someone last spoke, the bot's own summary included. */
+/** What the task offers to do next: the last answer's offer, or the bot's own summary's under it. An older one is past. */
 function nextOf(turns: readonly ConversationTurn[]): NextAction[] | undefined {
   for (let i = turns.length - 1; i >= 0 && turns[i].role === 'assistant' && !turns[i].live; i -= 1) {
     const next = nextActionsOfTurn(turns[i]);
-    if (next) return next;
+    if (next || !turns[i].executiveSummary) return next;
   }
   return undefined;
 }

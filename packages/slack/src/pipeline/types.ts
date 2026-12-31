@@ -135,8 +135,8 @@ export interface MessageEvent {
     task?: string;
     after?: string;
     question?: string;
-    /** With `after`: the thread's last turn when it was asked. Another one since, and the answer has passed. */
-    turn?: number;
+    /** With `after`: where the thread stood when it was asked. Another turn or a rollback since, and it has passed. */
+    turn?: string;
   };
   /**
    * #1474 — the message is its owner's answer to a question the model asked (a choice, a form, direct input),
@@ -395,6 +395,8 @@ export interface SessionInitResult {
   abortController: AbortController;
   /** Set to true when channel routing advisory was shown. Caller should halt. */
   halted?: boolean;
+  /** Halted because the task the message was written to (`meantFor.task`) is gone: nothing was made or changed. */
+  outdated?: true;
   /**
    * The dispatcher's work size estimate for this new session's first input (`small` = one task or
    * less, about 10 minutes). Present only when this call ran the dispatch and the model gave one.

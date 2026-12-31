@@ -12,9 +12,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { ClaudeHandler } from '../../claude-handler';
 import { DATA_DIR } from '../../env-paths';
 import { hierarchicalMemoryStore } from '../../hierarchical-memory';
-import { createInternalMcpServer } from '../../internal-mcp-servers';
-import type { McpConfig, SlackContext } from '../../mcp-config-builder';
+import { createInternalMcpServer, internalServerSettings } from '../../internal-mcp-servers';
+import { type McpConfig, McpConfigBuilder, type SlackContext } from '../../mcp-config-builder';
 import { getProjectMemoryStore } from '../../project-memory-store';
+import { projectPromptOf } from '../../projects/prompt';
 import { ProjectTurnRefusedError } from '../../projects/turn';
 import { type Project, type ProjectPatch, projectVault, setProjectVault } from '../../projects/vault';
 import { PromptBuilder } from '../../prompt-builder';
@@ -178,6 +179,14 @@ describe("a project's task: its prompt", () => {
     expect(prompt.endsWith('</project-context>')).toBe(true);
   });
 
+  it('says how to clone, for its sandbox refuses a plain one; the project’s chat, which has no shell, is not told', async () => {
+    const rocket = project();
+    const how = '`git clone --separate-git-dir=NAME.git URL NAME`';
+    expect(promptOf(await build(taskOf(rocket)))).toContain(how);
+    expect(promptOf(await build(session()))).not.toContain(how);
+    expect(projectPromptOf(projectVault(), rocket).text).not.toContain('git clone');
+  });
+
   it('is sent as it is now on every turn: the CLI keeps no copy of the first one', async () => {
     const options = await build(taskOf(project({ goal: 'goal-otter' })));
     expect(options.systemPrompt).toEqual({ type: 'custom', prompt: expect.any(String), snapshot: false });
@@ -203,7 +212,8 @@ describe("a project's task: its prompt", () => {
     const rocket = project({ instructions: 'Keep {{user.email}} and \\{{ as they are.' });
     const deps = makeDeps({ promptBuilder: { buildSystemPrompt: vi.fn(() => undefined) } });
     const prompt = promptOf(await build(taskOf(rocket), { deps }));
-    expect(prompt.startsWith('<project-context>')).toBe(true);
+    expect(prompt.startsWith('## Git in the sandbox')).toBe(true);
+    expect(prompt.endsWith('</project-context>')).toBe(true);
     expect(prompt).toContain('Keep {{user.email}} and \\{{ as they are.');
   });
 });
@@ -690,6 +700,45 @@ describe('a phrase of the owner’s personal memory', () => {
         projectTask: true,
       });
       expect((await start(session(), OTHER)).told.sandbox).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      resetAdminUsersCache();
+    }
+  });
+});
+
+describe('what a project’s task may upload to Slack', () => {
+  it('its speaker’s own folders and the turn’s two, also for a guest who has the sandbox off', async () => {
+    vi.spyOn(userSettingsStore, 'getUserSandboxDisabled').mockReturnValue(true);
+    vi.stubEnv('SOMA_SANDBOX_OFF_ALLOWED', 'true');
+    vi.stubEnv('SLACK_BOT_TOKEN', 'xoxb-test');
+    vi.stubEnv('ADMIN_USERS', `${OWNER},${OTHER}`);
+    const { resetAdminUsersCache } = await import('../../admin-utils');
+    resetAdminUsersCache();
+    const servers = { getServerConfiguration: async () => ({}), getDefaultAllowedTools: () => [] };
+    /** The two lists slack-mcp starts with, as the turn’s options have them at the end. */
+    const roots = async (task: ConversationSession, user: string) => {
+      const mcpConfigBuilder = new McpConfigBuilder(servers as never);
+      const options = await build(task, { user, deps: makeDeps({ mcpConfigBuilder }) });
+      const env = internalServerSettings(options.mcpServers?.['slack-mcp']) ?? {};
+      const listed = (list?: string) => list && (JSON.parse(list) as string[]);
+      return {
+        only: listed(env.SOMA_UPLOAD_ROOTS),
+        extra: listed(env.SOMA_UPLOAD_EXTRA_ROOTS),
+        tmp: options.env?.CLAUDE_CODE_TMPDIR,
+      };
+    };
+    try {
+      const target = project();
+      const task = taskOf(target);
+      projectVault().allow(target.id, { userId: OTHER, by: OWNER }, 'task_a');
+      for (const user of [OWNER, OTHER]) {
+        const { only, extra, tmp } = await roots(task, user);
+        expect(only).toEqual([path.join('/tmp', user), own(user, 'uploads'), WORK_DIR, tmp]);
+        expect(extra).toBeUndefined();
+        // Their ordinary task is held to no list: all of /tmp is open to it.
+        expect(await roots(session(), user)).toMatchObject({ only: undefined, extra: [own(user, 'uploads')] });
+      }
     } finally {
       vi.unstubAllEnvs();
       resetAdminUsersCache();

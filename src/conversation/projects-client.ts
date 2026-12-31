@@ -40,6 +40,22 @@ function adminModeOn() {
 function setAdminMode(on) {
   try { localStorage.setItem('soma_admin_mode', on ? 'on' : 'off'); } catch (_e) {}
 }
+// Whose page it is, by whatever says so first: who is signed in, or the project as it was read. False: it is somebody
+// else's by now, and shows and sends nothing more, also when the browser is told not to leave it.
+function pjWho(who) {
+  if (_pjMe && who !== _pjMe) {
+    if (_pjOther) return false;
+    _pjOther = true;
+    if (_live) pjLiveStop();
+    document.body.hidden = true;
+    location.reload();
+    return false;
+  }
+  var known = !!_pjMe;
+  _pjMe = who;
+  if (!known && _pjMe && _pjOnMe) _pjOnMe();
+  return true;
+}
 async function refreshCsrfToken() {
   var stop = new AbortController();
   var timer = setTimeout(function () { stop.abort(); }, 15000);
@@ -48,15 +64,9 @@ async function refreshCsrfToken() {
     if (!res.ok) return;
     var data = await res.json();
     var who = (data.user && data.user.slackUserId) || '';
-    if (_pjMe && who !== _pjMe) {
-      _pjOther = true;
-      location.reload();
-      return;
-    }
+    if (!pjWho(who)) return;
     _csrfToken = data.csrfToken || '';
     _pjAdmin = data.isAdmin === true;
-    _pjMe = who;
-    if (_pjOnMe) _pjOnMe();
     if (data.user && data.user.name) {
       _appBarAccount = { name: data.user.name, href: '/login' };
       if (data.isAdmin) _appBarAccount.role = '관리자';
@@ -264,7 +274,15 @@ function pjSaidRedacted(data) {
 }
 
 // ── The confirm dialog ──
+var _pjSure = null;
+// One question after the other: they share the dialog.
 function confirmDialog(c) {
+  var mine = _pjSure ? _pjSure.then(function () { return pjSure(c); }) : pjSure(c);
+  _pjSure = mine;
+  mine.then(function () { if (_pjSure === mine) _pjSure = null; });
+  return mine;
+}
+function pjSure(c) {
   return new Promise(function (resolve) {
     var dlg = pjEl('confirm');
     pjEl('confirm-title').textContent = c.title;
@@ -349,7 +367,7 @@ async function pjRefresh() {
   if (r.ok && r.data) {
     live.onTrouble('');
     // A view the socket brought meanwhile is newer than this answer.
-    if (live.views === views) live.onView(r.data);
+    if (live.views === views && (!r.data.me || pjWho(r.data.me))) live.onView(r.data);
     return;
   }
   if (r.status === 404) { pjLiveStop(); live.onGone(); return; }
@@ -371,6 +389,7 @@ function pjConnect() {
     if (m && m.type === 'gone') { pjLiveStop(); live.onGone(); return; }
     if (m && m.type !== 'view' && live.onMessage) { live.onMessage(m); return; }
     if (!m || m.type !== 'view' || !m.view) return;
+    if (m.view.me && !pjWho(m.view.me)) return;
     live.views++;
     live.onTrouble('');
     live.onView(m.view);

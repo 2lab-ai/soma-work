@@ -583,6 +583,19 @@ export class SessionInitializer {
     // Get or create session
     const existingSession = this.deps.claudeHandler.getSession(channel, threadTs);
     const isNewSession = !existingSession;
+    // Its task was closed while this waited: with nothing in the thread, these words would open a new one.
+    if (event.meantFor?.task !== undefined && existingSession?.taskId !== event.meantFor.task) {
+      return {
+        session: existingSession as ConversationSession,
+        sessionKey,
+        isNewSession: false,
+        userName,
+        workingDirectory,
+        abortController: new AbortController(),
+        halted: true,
+        outdated: true,
+      };
+    }
 
     const session = isNewSession
       ? this.deps.claudeHandler.createSession(user, userName, channel, threadTs, event.modelOverride)

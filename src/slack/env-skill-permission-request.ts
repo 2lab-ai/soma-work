@@ -11,6 +11,7 @@
  * mentioned; when even that fails, or no admin is configured, the request is retired so a retry
  * asks again rather than waiting on a prompt nobody saw.
  */
+import type { MessageEvent } from '@soma/slack/pipeline/types';
 import { getAdminUsers } from '../admin-utils';
 import { type Environment, environmentOfSkill, loadEnvironments } from '../env-users';
 import { Logger } from '../logger';
@@ -52,6 +53,8 @@ export interface RequestEnvSkillPermissionInput {
    * turn replaces the panel's pending copy. Absent for the model-side ask (a host continuation).
    */
   dashboardClientRef?: string;
+  /** What the message was written to: the replay is asked the same. */
+  meantFor?: MessageEvent['meantFor'];
   /** Test seam — defaults to ADMIN_USERS. */
   admins?: readonly string[];
   /** Test seam — defaults to this host's environments (`config.json`). */
@@ -104,6 +107,7 @@ export async function requestEnvSkillPermission(
     threadTs,
     originalText: input.originalText,
     ...(input.dashboardClientRef ? { dashboardClientRef: input.dashboardClientRef } : {}),
+    ...(input.meantFor ? { meantFor: input.meantFor } : {}),
     ...(environment ? { environment: environment.id } : {}),
   });
 

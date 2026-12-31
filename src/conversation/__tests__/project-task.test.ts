@@ -138,6 +138,7 @@ describe('a task of a project, read beside its chat', () => {
     say('d', { rewoundAt: 5 });
     say('e', { executiveSummary: true });
     ask('f', { compact: { trigger: 'manual' } as never, clientRef: 'pj-9' });
+    ask('g', { compact: { trigger: 'manual' } as never, clientRef: 'pj-8', userId: OTHER });
     const { status, body } = await read();
     expect(status).toBe(200);
     expect(body).toMatchObject({ taskId: 'task_1', sessionKey: KEY, more: false, whole: true, stops: true });
@@ -155,6 +156,7 @@ describe('a task of a project, read beside its chat', () => {
       expect.objectContaining({ id: 'p', text: expect.stringMatching(/^\[From the project chat\][\s\S]*apply\?$/) }),
       expect.objectContaining({ id: 'c', by: 'host', text: 'Go on' }),
       expect.objectContaining({ id: 'f', by: 'host', compact: 'stopped', ref: 'pj-9' }),
+      expect.not.objectContaining({ ref: 'pj-8' }),
     ]);
     Object.assign(session as object, { activityState: 'working' });
     expect((await read()).body.posts.pop()).toMatchObject({ compact: 'running' });
@@ -288,6 +290,10 @@ describe('a task of a project, read beside its chat', () => {
     ask('d');
     say('e');
     expect(await steps()).toEqual([undefined, undefined, undefined, undefined]);
+    // Nor is an older answer's offer that of a later one, though nobody spoke between them.
+    turns.splice(1, 1, { ...turns[1], rawContent: turns[2].rawContent });
+    turns.splice(2, 2);
+    expect(await steps()).toEqual([undefined, undefined, undefined]);
   });
 
   it('what waits in it keeps how it stands, and what was sent to its owner’s word what became of it', async () => {
@@ -351,16 +357,28 @@ describe('a task of a project, read beside its chat', () => {
       expect(await post('stop', { task: 'task_0' })).toBe(409);
       expect(await post('stop', { task: 'task_1' })).toBe(200);
       expect(stopped).toHaveBeenCalledTimes(1);
+      // And for the turn that ran when it was pressed.
+      const view = { items: [], turnEpoch: 7 };
+      dashboard.setDashboardFollowupHandler({ view: () => view } as never);
+      Object.assign(session as object, { activityState: 'working', actionPanel: undefined });
+      expect((await read()).body).toMatchObject({ working: true, turn: 7 });
+      view.turnEpoch = 8;
+      expect(await post('stop', { task: 'task_1', turn: 7 })).toBe(409);
+      expect(await post('stop', { task: 'task_1', turn: 8 })).toBe(200);
+      expect(stopped).toHaveBeenCalledTimes(2);
+      dashboard.setDashboardFollowupHandler(null);
     });
 
+    let requests = 0;
     async function send(body: object) {
+      requests += 1;
       const { cookie } = await signIn(OWNER);
       const me = JSON.parse((await inject({ method: 'GET', url: '/auth/me', headers: { cookie } })).body);
       const answer = await inject({
         method: 'POST',
         url: `/api/dashboard/session/${KEY}/command`,
         headers: { cookie, 'x-csrf-token': me.csrfToken },
-        payload: { message: 'Go on', ...body },
+        payload: { message: 'Go on', requestId: `request-${requests}`, ...body },
       });
       return [answer.statusCode, JSON.parse(answer.body)];
     }
@@ -405,6 +423,32 @@ describe('a task of a project, read beside its chat', () => {
       expect(await send({ message: '/compact', clientRef: 'pj-0015' })).toEqual([200, { ok: true, answer: 'thread' }]);
       expect(await send({ message: '/compact', clientRef: 'pj-0015' })).toEqual([200, { ok: true, answer: 'thread' }]);
       expect(taken).toHaveBeenCalledTimes(1);
+    });
+
+    it('that a command took is known after a restart too, and what was taken out of the sender’s line', async () => {
+      Object.assign(session as object, {
+        answeredSends: [
+          { ref: 'pj-0023', by: OWNER },
+          { ref: 'pj-0024', by: OTHER },
+        ],
+      });
+      expect(await send({ clientRef: 'pj-0023' })).toEqual([200, { ok: true, answer: 'thread' }]);
+      expect(taken).not.toHaveBeenCalled();
+      expect(await send({ clientRef: 'pj-0024' })).toEqual([200, { ok: true }]);
+      const active = await import('../../user-task-queue/active');
+      const waits = { message: { text: 'Go on', dashboardClientRef: 'pj-0025' } };
+      active.setActiveUserTaskQueue({
+        queue: {
+          tookOut: (_key: string, ref: string) => ref === 'pj-0026',
+          waitsAs: () => false,
+          waitingFor: () => [waits],
+          waitingEntryFor: () => undefined,
+          usersWaiting: () => [],
+        },
+      } as never);
+      expect((await send({ clientRef: 'pj-0026' }))[0]).toBe(409);
+      expect((await read()).body.waiting).toEqual([{ ref: 'pj-0025', text: 'Go on', state: 'line' }]);
+      active.setActiveUserTaskQueue(undefined);
     });
 
     it('that is refused says so, however much else is sent to the task meanwhile', async () => {
@@ -490,6 +534,19 @@ describe('a task of a project, read beside its chat', () => {
       talks.of.clear();
       talks.unreadable = true;
       expect(await send({ clientRef: 'pj-0013' })).toEqual([503, { error: expect.stringContaining('읽지 못해서') }]);
+      expect(taken).not.toHaveBeenCalled();
+      // The dashboard's own field never sends one again: its number is for the display, and it goes in.
+      expect(await send({ clientRef: 'pj-0013', requestId: undefined })).toEqual([200, { ok: true }]);
+      expect(taken).toHaveBeenCalledTimes(1);
+    });
+
+    it('to a task that is closed while its conversation is read is refused', async () => {
+      const { get } = talks.of;
+      talks.of.get = (id) => {
+        session = undefined;
+        return get.call(talks.of, id);
+      };
+      expect((await send({ clientRef: 'pj-0021' }))[0]).toBe(404);
       expect(taken).not.toHaveBeenCalled();
     });
 

@@ -393,7 +393,7 @@ async function openPage(html: string, pathname: string, hash = ''): Promise<void
     somaThemeNow: () => ({}),
     SOMA_DESIGNS: [],
   };
-  const inside = `${js}\n;return typeof _ch === 'undefined' ? {} : { chat: _ch, paint: chPaint, ts: _ts };`;
+  const inside = `${js}\n;return typeof _ch === 'undefined' ? {} : { chat: _ch, paint: chPaint, ts: _ts, sure: confirmDialog };`;
   page = new Function(...Object.keys(globals), inside)(...Object.values(globals));
   push = async (message) => {
     sockets[0].onmessage?.({ data: JSON.stringify(message) });
@@ -435,6 +435,7 @@ const last = () => writes[writes.length - 1];
 afterEach(() => {
   close?.();
   close = undefined;
+  (dom.document.body as unknown as { hidden: boolean }).hidden = false;
   dom.localStorage.clear();
 });
 
@@ -1877,6 +1878,22 @@ describe('a task beside the chat', () => {
     expect(last().body).toMatchObject({ message: 'Go on', by: 'U0OTHER' });
   });
 
+  it('one that was let in and answered while the page was closed is over', async () => {
+    await openOne({ posts: [] });
+    await write('help');
+    const ref = last().body.requestId;
+    await last().answer(200, { ok: true, pendingApproval: true });
+    server.talks = { t1: { posts: [], held: [{ ref, state: 'answered' }] } };
+    await reload();
+    // Read ahead of the press.
+    for (const run of idle.splice(0)) await run();
+    await flush();
+    click('.pt-title');
+    expect(posts().join()).not.toContain('help');
+    await flush();
+    expect(Object.values(localStorage).join()).not.toContain('help');
+  });
+
   it('a refusal takes nothing from what another window has written since', async () => {
     await open(viewOf([task('t1', 'running'), task('t2', 'running')]), memoryOf(), {
       talks: { t1: { posts: [] }, t2: { posts: [] } },
@@ -1926,8 +1943,10 @@ describe('a task beside the chat', () => {
   });
 
   it('what the task stopped before it had says so under it', async () => {
-    await openOne({ posts: [asked('a', { mine: true, undelivered: true })] });
+    await openOne({ posts: [asked('a', { mine: true, undelivered: true, text: 'Fix it' })] });
     expect(posts().pop()).toContain('받기 전에 멈췄습니다');
+    $('[data-act="tsAnew"]').click();
+    expect($('#ts-composer').value).toBe('Fix it');
   });
 
   it.each([
@@ -1960,6 +1979,26 @@ describe('a task beside the chat', () => {
     expect($('#ch-composer').value).toBe('a draft of Kim’s');
   });
 
+  it('a window with an empty field takes nothing of the chat’s that another one has kept', async () => {
+    await open();
+    const key = `soma-project-chat:U0OWNER:${ID}`;
+    localStorage.setItem(key, JSON.stringify({ text: 'written there', sending: [] }));
+    await push({ type: 'chat', chat: { posts: [], more: false } });
+    expect(JSON.parse(localStorage.getItem(key) as string).text).toBe('written there');
+  });
+
+  it('the project says whose page it is when the sign-in does not, and when it is somebody else’s by now', async () => {
+    await open({ ...viewOf(), me: 'U0OWNER' }, memoryOf(), { meGone: true });
+    $('#ch-composer').value = 'mine';
+    $('#ch-composer').dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: 'mine' } }));
+    expect(localStorage.getItem(`soma-project-chat:U0OWNER:${ID}`)).toContain('mine');
+    await newView({ ...viewOf(), me: 'U0OTHER' });
+    expect(steps).toContain('reload');
+    // Told not to leave, it shows nothing of the first one's.
+    expect((dom.document.body as unknown as { hidden: boolean }).hidden).toBe(true);
+    expect(Object.keys(localStorage).join()).not.toContain('U0OTHER');
+  });
+
   it('words from before they were kept for each person are shown and sent only when somebody asks for them', async () => {
     const old = `soma-project-chat:${ID}`;
     const words = { text: 'a draft', sending: [{ id: 'pj-0a', text: 'never arrived', at: 1, files: 0 }] };
@@ -1976,7 +2015,9 @@ describe('a task beside the chat', () => {
     $('#ch-composer').value = '';
     $('[data-act="chOldTake"]').click();
     expect([writes, $('#ch-composer').value]).toEqual([[], 'a draft']);
-    // It may have arrived: it goes under the number it had, and when it is pressed.
+    // It may have arrived: it goes under the number it had, and when it is pressed, also after a reload.
+    await reload();
+    expect([writes, $('#ch-composer').value]).toEqual([[], 'a draft']);
     $('[data-act="chResend"]').click();
     await flush();
     expect(last().body).toMatchObject({ requestId: 'pj-0a', text: 'never arrived' });
@@ -2018,6 +2059,24 @@ describe('a task beside the chat', () => {
     expect(all('[data-act="tsResend"]')).toEqual([]);
     $('[data-act="tsRewrite"]').click();
     expect($('#ts-composer').value).toBe('Sent there\n\nnot sent yet');
+  });
+
+  it('what another window has written on at the earlier card comes along', async () => {
+    await open(viewOf([task('t1', 'running'), task('t9', 'running')]), memoryOf(), {
+      talks: { t1: { posts: [] }, t9: { posts: [] }, t2: { posts: [] } },
+    });
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    $('#ts-composer').value = 'first';
+    $('#ts-composer').dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: 'first' } }));
+    click('.pt-title[data-task="t9"]');
+    await flush();
+    const key = `soma-project-task:U0OWNER:${ID}:t1`;
+    localStorage.setItem(key, JSON.stringify({ text: 'first, and second', sending: [], again: null }));
+    await newView(viewOf([task('t2', 'running', { earlier: ['t1'] }), task('t9', 'running')]));
+    click('.pt-title[data-task="t2"]');
+    await flush();
+    expect($('#ts-composer').value).toBe('first, and second');
   });
 
   it('what the earlier card has stays there while the browser has no room for it here', async () => {
@@ -2105,8 +2164,51 @@ describe('a task beside the chat', () => {
     // Sent from here, it stays apart from what the other one has on its way.
     await write('From here');
     expect(JSON.parse(localStorage.getItem(key) as string).sending).toHaveLength(2);
+    // A yes is no proof that it is on record: a bot that stops in between has lost it.
     await last().answer(200, { ok: true });
+    expect(JSON.parse(localStorage.getItem(key) as string).sending).toHaveLength(2);
+    server.talks = { t1: { posts: [said('b'), asked('c', { ref: last().body.clientRef, mine: true })] } };
+    await push({ type: 'task', task: 't1' });
     expect(JSON.parse(localStorage.getItem(key) as string).sending).toHaveLength(1);
+  });
+
+  it('one that waits in its sender’s own line says for what', async () => {
+    await openOne({ posts: [], waiting: [{ ref: 'pj-0b', text: 'Go on', state: 'line' }] });
+    expect(posts().pop()).toMatch(/Go on.*내 다른 작업이 끝나면/);
+  });
+
+  it('a stop is for the turn that runs when it is pressed, also after the question about its goal', async () => {
+    await openOne({ posts: [], working: true, stops: true, turn: 7 });
+    $('[data-act="tsStop"]').click();
+    expect(last().body).toEqual({ task: 't1', turn: 7 });
+    server.talks = { t1: { posts: [], working: true, stops: true, turn: 8 } };
+    await push({ type: 'task', task: 't1' });
+    await last().answer(409, { error: 'goal', goal: { goalId: 'g', objective: 'x', queued: 0 } });
+    $('#confirm').close('ok');
+    await flush();
+    expect(last().body).toEqual({ task: 't1', turn: 7, pauseGoalId: 'g' });
+  });
+
+  it('one question after the other: a second one waits for the answer to the first', async () => {
+    await openOne({ posts: [], working: true, stops: true });
+    const sure = (page as unknown as { sure: (c: object) => Promise<boolean> }).sure;
+    const answers: unknown[] = [];
+    for (const title of ['first', 'second'])
+      void sure({ title, body: '', action: '' }).then((yes) => answers.push(title, yes));
+    expect($('#confirm-title').textContent).toBe('first');
+    $('#confirm').close('ok');
+    await flush();
+    expect([answers, $('#confirm-title').textContent]).toEqual([['first', true], 'second']);
+    $('#confirm').close('cancel');
+    await flush();
+    expect(answers).toEqual(['first', true, 'second', false]);
+  });
+
+  it('a compaction that was not done is asked for again, however much follows it', async () => {
+    await openOne({ posts: [said('a'), asked('b', { by: 'host', compact: 'stopped' }), said('c')] });
+    server.reads = [];
+    await push({ type: 'task', task: 't1' });
+    expect(server.reads.join()).toContain('from=a');
   });
 
   it('files that were on their way at a reload are named, and the words are not sent without them', async () => {

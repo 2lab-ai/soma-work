@@ -117,10 +117,19 @@ describe('EnvSkillPermissionActionHandler', () => {
   });
 
   it("1회 허용: a dashboard send's replay carries its ref (#785)", async () => {
-    h.requests.set('req-1', { ...h.requests.get('req-1'), dashboardClientRef: 'optimistic-1-ab' });
+    h.requests.set('req-1', {
+      ...h.requests.get('req-1'),
+      dashboardClientRef: 'optimistic-1-ab',
+      meantFor: { task: 't1' },
+    });
     await handler.handleAction(click(VALUE_KIND_ENV_SKILL_ONCE), respond);
     expect(messageHandler).toHaveBeenCalledWith(
-      expect.objectContaining({ user: 'U1', text: 'continue the deploy', dashboardClientRef: 'optimistic-1-ab' }),
+      expect.objectContaining({
+        user: 'U1',
+        text: 'continue the deploy',
+        dashboardClientRef: 'optimistic-1-ab',
+        meantFor: { task: 't1' },
+      }),
       expect.any(Function),
     );
   });

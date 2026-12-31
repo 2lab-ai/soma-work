@@ -26,7 +26,7 @@ var TS_NEAR = 120;
 // was opened from, when that is a step back. told: the task the server says news of. me: who the page is for. asked: the question on the screen, as
 // it was painted. pressed: the answers whose next step was pressed. md: answers as they
 // were drawn. thread: that of the open task while it waits in line, where it goes on under a number of its own.
-var _ts = { id: '', at: '', told: '', me: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, asked: '', md: {}, thread: '', pressed: {}, answering: '', follow: true, moving: false, warmed: false, from: null };
+var _ts = { id: '', at: '', told: '', me: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, asked: '', md: {}, thread: '', pressed: {}, answering: {}, follow: true, moving: false, warmed: false, from: null };
 
 function tsRow() {
   return _ts.id ? ppTask(_ts.id) : null;
@@ -48,10 +48,16 @@ function tsUrl(taskId, rest) {
 }
 
 // ── Reading ──
-// The last post that will not change any more: what is new is read from there.
+// The last post that will not change any more: what is new is read from there. A compaction may be told done after the
+// answer that follows it.
 function tsFrom(talk) {
-  for (var i = talk.posts.length - 1; i >= 0; i--) if (!talk.posts[i].live) return talk.posts[i].id;
-  return '';
+  var from = '';
+  for (var i = talk.posts.length - 1; i >= 0; i--) {
+    var p = talk.posts[i];
+    if (p.compact && p.compact !== 'done') return i ? talk.posts[i - 1].id : '';
+    if (!from && !p.live) from = p.id;
+  }
+  return from;
 }
 function tsMerge(taskId, next) {
   var was = _ts.talks[taskId];
@@ -266,7 +272,8 @@ function tsInherit(t) {
   ((t && t.earlier) || []).forEach(function (id) {
     var old = tsStored(id);
     var draft = _ts.drafts[id];
-    var text = (draft && draft.text) || old.text;
+    // Another window may have written on since this one left it.
+    var text = tsNewer(draft && draft.text, old.text);
     var files = (draft && draft.files) || [];
     // Where it was is emptied only once it is here.
     if ((text || old.sending.length) && !tsStore(t.taskId, function (kept) {
@@ -289,6 +296,12 @@ function tsInherit(t) {
 function tsBoth(a, b) {
   return a === b ? a : [a, b].filter(Boolean).join('\n\n');
 }
+// The same writing, further on in one of two windows, is that one; two different ones are both.
+function tsNewer(a, b) {
+  a = a || '';
+  b = b || '';
+  return a.indexOf(b) === 0 ? a : b.indexOf(a) === 0 ? b : tsBoth(a, b);
+}
 function tsKeepText(taskId, text) {
   tsStore(taskId, function (kept) { kept.text = text; });
 }
@@ -304,6 +317,7 @@ function tsForget(taskId, ids) {
 function tsKept(taskId) {
   var kept = tsStored(taskId);
   var known = _ts.sending[taskId] || (_ts.sending[taskId] = []);
+  var over = [];
   // It did arrive: the conversation has it.
   var posts = (_ts.talks[taskId] && _ts.talks[taskId].posts) || [];
   kept.sending.forEach(function (s) {
@@ -312,8 +326,10 @@ function tsKept(taskId) {
     // The files themselves are gone with the page.
     var item = { id: s.id, asks: s.asks || s.id, text: s.text, at: Number(s.at) || Date.now(), from: s.from, files: [], lost: names, moved: s.moved === true, by: _ts.me, state: 'failed', error: names.length ? '보냈는지 확인하지 못했습니다. 작업에 없으면 파일을 다시 붙여 보내 주세요' : '보냈는지 확인하지 못했습니다' };
     tsHeld(item, (_ts.talks[taskId] || {}).held);
-    known.push(item);
+    if (item.state === 'answered') over.push(item.id);
+    else known.push(item);
   });
+  tsForget(taskId, over);
   return { text: kept.text, files: [] };
 }
 // Who is here is known only a moment after the page: what they had written comes back then, beside what they write already.
@@ -353,7 +369,8 @@ function tsSay(text, files, from) {
   if (!t || tsShut(t)) return;
   tsNote('', '');
   // The same words again, with their files: under the number they had, so that they are taken once.
-  var again = tsStored(t.taskId).again;
+  // A next step is not what was given back to be written again: that keeps its number.
+  var again = from ? null : tsStored(t.taskId).again;
   if (again) tsStore(t.taskId, function (kept) { kept.again = null; });
   var same = !!again && again.text === text && tsNames(again.files) === tsNames((files || []).map(function (f) { return f.name; }));
   var id = same ? again.id : chNewId();
@@ -402,9 +419,8 @@ async function tsPost(taskId, key, item) {
       // It had arrived, maybe further back than what is shown here.
       tsDrop(taskId, item);
     } else {
+      // It stays in this browser until the conversation or a line has it: a bot that stops in between has lost it.
       item.state = r.data.pendingApproval ? 'held' : 'sent';
-      // What the server has said yes to is its own. One that waits for a word may come back with a no.
-      if (item.state === 'sent') tsForget(taskId, [item.id]);
     }
     if (_ts.at === taskId) tsPaint();
     tsLoad(taskId);
@@ -463,6 +479,15 @@ PJ_ACTS.tsRewrite = function (btn) {
   if (lost) tsStore(_ts.at, function (kept) { kept.again = { id: item.id, text: item.text, files: names, answered: item.state === 'lost' }; });
   tsFocus();
 };
+// The words of a post that the task never had, back in the field: under a number of their own.
+PJ_ACTS.tsAnew = function (btn) {
+  var p = pjFind((tsTalk(tsRow()) || {}).posts || [], 'id', btn.getAttribute('data-post'));
+  if (!p) return;
+  var box = pjEl('ts-composer');
+  box.value = tsBoth(p.text, box.value || '');
+  tsKeepText(_ts.at, box.value);
+  tsFocus();
+};
 PJ_ACTS.tsForgo = function (btn) {
   var item = tsItem(btn);
   if (!item || item.state === 'sending') return;
@@ -502,9 +527,11 @@ PJ_ACTS.tsStop = async function (btn) {
   if (!key) return;
   var url = '/api/dashboard/session/' + encodeURIComponent(key) + '/stop';
   pjBusy(btn, true);
-  var r = await apiWrite('POST', url, { task: t.taskId });
+  // What runs now is what is stopped, not what may run by the time this arrives.
+  var turn = (tsTalk(t) || {}).turn;
+  var r = await apiWrite('POST', url, { task: t.taskId, turn: turn });
   var goal = !r.ok && r.data && r.data.goal;
-  if (goal && await confirmDialog({ title: '목표도 함께 멈출까요?', body: '이 작업은 목표를 두고 이어서 일합니다. 목표를 멈추지 않으면 곧 다시 시작합니다.' + '\n\n' + String(goal.objective || '').slice(0, 300) + (goal.queued ? '\n\n' + '기다리는 목표: ' + goal.queued : ''), action: '목표와 함께 멈추기' })) r = await apiWrite('POST', url, { pauseGoalId: goal.goalId, task: t.taskId });
+  if (goal && await confirmDialog({ title: '목표도 함께 멈출까요?', body: '이 작업은 목표를 두고 이어서 일합니다. 목표를 멈추지 않으면 곧 다시 시작합니다.' + '\n\n' + String(goal.objective || '').slice(0, 300) + (goal.queued ? '\n\n' + '기다리는 목표: ' + goal.queued : ''), action: '목표와 함께 멈추기' })) r = await apiWrite('POST', url, { pauseGoalId: goal.goalId, task: t.taskId, turn: turn });
   else if (goal) { pjBusy(btn, false); return; }
   pjBusy(btn, false);
   if (!r.ok) pjToast({ title: '멈추지 못했습니다', description: r.error, tone: 'error', duration: 8000 });
@@ -516,12 +543,12 @@ async function tsAnswer(btn, path, body, failed) {
   var t = tsRow();
   var asked = _ts.asked;
   // One answer at a time to a question, whichever of its buttons is pressed.
-  if (_ts.answering && _ts.answering === asked) return { ok: false, status: 0 };
-  _ts.answering = asked;
+  if (_ts.answering[asked]) return { ok: false, status: 0 };
+  _ts.answering[asked] = true;
   pjBusy(btn, true);
   var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(tsKey(t)) + path, body);
   pjBusy(btn, false);
-  _ts.answering = '';
+  delete _ts.answering[asked];
   if (!r.ok && r.status && r.status !== 428) pjToast({ title: failed, description: r.error, tone: 'error', duration: 12000 });
   await tsLoad(t.taskId);
   // No answer came: the task works on it already, or it still asks the same.
@@ -630,7 +657,7 @@ function tsChoiceText(c, recommended) {
   return '<strong>' + esc(c.label) + (recommended ? ' <span class="ui-chip is-sm">추천</span>' : '') + '</strong>' + (c.description ? '<span>' + esc(c.description) + '</span>' : '');
 }
 function tsOwn(name, at) {
-  return '<label class="ts-choice"><input type="radio" name="' + name + '" value="' + TS_OWN + '"><span><input type="text" class="ui-input" data-own="' + at + '" maxlength="1000" placeholder="직접 입력" aria-label="직접 입력"></span></label>';
+  return '<label class="ts-choice"><input type="radio" name="' + name + '" value="' + TS_OWN + '"><span><input type="text" class="ui-input" maxlength="' + (at === 'one' ? 4000 : 1000) + '" data-own="' + at + '" placeholder="' + '직접 입력' + '" aria-label="' + '직접 입력' + '"></span></label>';
 }
 var TS_ON_CARD = {
   goal: '목표를 계속할지 정해야 합니다.',
@@ -681,7 +708,7 @@ function tsPostHtml(t, p, last) {
   if (p.by === 'person') {
     return '<div class="ch-who"><strong>' + esc(p.name || '') + '</strong>' + (p.fromChat ? '<span>프로젝트 채팅에서</span>' : '') + '<span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-say">' + esc(p.text) + '</div>' : '')
       + chFiles((p.files || []).map(function (name) { return { name: name }; }))
-      + (p.undelivered && p.mine ? chLine('fail', '작업이 이 지시를 받기 전에 멈췄습니다. Slack 스레드에서 이유를 확인하고 다시 보내 주세요') : '')
+      + (p.undelivered && p.mine ? chLine('fail', '작업이 이 지시를 받기 전에 멈췄습니다. Slack 스레드에서 이유를 확인하고 다시 보내 주세요', ' <button type="button" class="ui-btn is-sm" data-act="tsAnew" data-post="' + escAttr(p.id) + '" data-fk="' + escAttr('anew:' + p.id) + '">' + '다시 쓰기' + '</button>') : '')
       + (p.added ? '<details class="ts-added"><summary>프로젝트가 덧붙인 맥락</summary><p>' + esc(p.added) + '</p></details>' : '');
   }
   return '<div class="ch-who"><strong>작업</strong><span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-text">' + tsMd(p) + '</div>' : '')
@@ -710,6 +737,7 @@ function tsSending(s) {
 var TS_WAITING = {
   failed: ['fail', '전달하지 못했습니다. 작업 카드에서 다시 보낼 수 있습니다'],
   uncertain: ['fail', '전달됐는지 확인하지 못했습니다. 작업 카드에서 다시 보내거나 지울 수 있습니다'],
+  line: ['wait', '내 다른 작업이 끝나면 시작합니다'],
   paused: ['wait', '멈춰 있어 저절로 전달되지 않습니다. 작업 카드에서 보낼 수 있습니다'],
 };
 function tsRows(t, talk) {
@@ -728,7 +756,7 @@ function tsRows(t, talk) {
     rows.push({ k: p.id, h: tsPostHtml(t, p, i === posts.length - 1), c: 'ch-post' + (p.by === 'person' ? ' is-person' + (p.mine ? ' is-mine' : '') : '') });
   }
   (talk.waiting || []).forEach(function (w, n) {
-    rows.push({ k: 'wait:' + (w.ref || n), h: (w.name ? '<div class="ch-who"><strong>' + esc(w.name) + '</strong></div>' : '') + (w.text ? '<div class="ch-say">' + esc(w.text) + '</div>' : '') + chFiles((w.files || []).map(function (name) { return { name: name }; })) + (TS_WAITING[w.state] ? chLine(TS_WAITING[w.state][0], TS_WAITING[w.state][1], ' <button type="button" class="ui-btn is-sm" data-act="tsCard" data-fk="' + escAttr('wait-card:' + n) + '">작업 카드 열기</button>') : chLine('idle', '하던 일이 끝나면 이어서 합니다')), c: 'ch-post is-person' + (w.name ? '' : ' is-mine') });
+    rows.push({ k: 'wait:' + (w.ref || n), h: (w.name ? '<div class="ch-who"><strong>' + esc(w.name) + '</strong></div>' : '') + (w.text ? '<div class="ch-say">' + esc(w.text) + '</div>' : '') + chFiles((w.files || []).map(function (name) { return { name: name }; })) + (TS_WAITING[w.state] ? chLine(TS_WAITING[w.state][0], TS_WAITING[w.state][1], w.state === 'line' ? '' : ' <button type="button" class="ui-btn is-sm" data-act="tsCard" data-fk="' + escAttr('wait-card:' + n) + '">작업 카드 열기</button>') : chLine('idle', '하던 일이 끝나면 이어서 합니다')), c: 'ch-post is-person' + (w.name ? '' : ' is-mine') });
   });
   return rows;
 }
