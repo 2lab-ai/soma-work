@@ -22,7 +22,7 @@ import { byNumber, type ProjectTaskView } from '../projects/board';
 import { seesPost, seesTask } from '../projects/chat/access';
 import { getProjectChats } from '../projects/chat/active';
 import { actWords } from '../projects/chat/acts';
-import { INSTRUCTIONS } from '../projects/chat/requests';
+import { INSTRUCTIONS } from '../projects/chat/ground';
 import type { ProjectChats } from '../projects/chat/service';
 import type { ChatPost, ChatState, ChatTaskRef } from '../projects/chat/store';
 import { type Project, projectVault } from '../projects/vault';

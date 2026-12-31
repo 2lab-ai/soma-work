@@ -551,12 +551,21 @@ describe('the project’s chat', () => {
           { taskId: '2', how: 'again' },
           { threadKey: 'C0-9', how: 'new' },
           { taskId: 'gone', how: 'report' },
+          { taskId: '1', how: 'approved' },
+          { taskId: '2', how: 'held' },
         ],
       }),
     ]);
-    expect(texts('#ch-posts .ch-chip')).toEqual(['새 작업Task 1진행 중', '이어서Task 2쉬는 중', '새 작업시작하는 중']);
+    expect(texts('#ch-posts .ch-chip')).toEqual([
+      '새 작업Task 1진행 중',
+      '이어서Task 2쉬는 중',
+      '새 작업시작하는 중',
+      '승인 전달Task 1진행 중',
+      '앞 병합 뒤 전달Task 2쉬는 중',
+    ]);
     await newView(viewOf([task('1', 'answer', { note: 'question' }), task('2', 'resting')]));
     expect(texts('#ch-posts .ch-chip')[0]).toBe('새 작업Task 1질문');
+    expect(all('#ch-posts .ch-line')).toEqual([]);
     $('#ch-posts .ch-chip').click();
     expect([shown('#ts-talk'), $('#ts-name').textContent]).toEqual([true, 'Task 1']);
     expect(shown('#ch-posts')).toBe(true);
@@ -2749,7 +2758,10 @@ describe('a task beside the chat', () => {
   it('what people and tasks wrote is text, and what the project added is apart from the person’s words', async () => {
     const evil = '<img src=x onerror=alert(1)>';
     await openOne({
-      posts: [asked('a', { text: evil, name: evil, fromChat: true, added: evil }), said('b', { text: evil })],
+      posts: [
+        asked('a', { text: evil, name: evil, fromChat: true, approved: `yes ${evil}`, added: evil }),
+        said('b', { text: evil }),
+      ],
       ask: {
         kind: 'question',
         question: { type: 'user_choice', question: evil, choices: [{ id: evil, label: evil }] },
@@ -2757,7 +2769,7 @@ describe('a task beside the chat', () => {
     });
     expect(all('#ts img')).toEqual([]);
     expect($('#ts-posts .ch-say').textContent).toBe(evil);
-    expect($('#ts-posts .ts-added p').textContent).toBe(evil);
+    expect(texts('#ts-posts .ts-added p')).toEqual([`yes ${evil}`, evil]);
     expect($('#ts-posts .ch-who').textContent).toContain('프로젝트 채팅에서');
   });
 

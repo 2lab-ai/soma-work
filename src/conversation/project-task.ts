@@ -61,6 +61,8 @@ export interface TaskPost {
   /** … and `text` is the project's own: its answer to a question of the task. */
   decided?: true;
   added?: string;
+  /** What the person approved with these words, as the host wrote it for the task. */
+  approved?: string;
   /** Names of the files that came with it. */
   files?: string[];
   /** The number the page gave it when it sent it: for who sent it. */
@@ -200,6 +202,7 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean,
     ...(order ? { fromChat: true as const } : {}),
     ...(order?.decided ? { decided: true as const } : {}),
     ...(order?.added ? { added: order.added } : {}),
+    ...(order?.approved ? { approved: order.approved } : {}),
     ...(turn.attachments?.length ? { files: turn.attachments.map(({ name }) => name) } : {}),
     ...refOf(turn, viewer),
   };

@@ -751,6 +751,7 @@ function tsPostHtml(t, p, last) {
     return '<div class="ch-who"><strong>' + (p.decided ? esc(ppProject().name) : esc(p.name || '')) + '</strong>' + (p.decided ? '<span>대신 한 답</span>' : p.fromChat ? '<span>프로젝트 채팅에서</span>' : '') + '<span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-say">' + esc(p.text) + '</div>' : '')
       + chFiles((p.files || []).map(function (name) { return { name: name }; }))
       + (p.undelivered && p.mine ? chLine('fail', '작업이 이 지시를 받기 전에 멈췄습니다. Slack 스레드에서 이유를 확인하고 다시 보내 주세요', ' <button type="button" class="ui-btn is-sm" data-act="tsAnew" data-post="' + escAttr(p.id) + '" data-fk="' + escAttr('anew:' + p.id) + '">' + '다시 쓰기' + '</button>') : '')
+      + (p.approved ? '<details class="ts-added"><summary>이 말로 한 승인</summary><p>' + esc(p.approved) + '</p></details>' : '')
       + (p.added ? '<details class="ts-added"><summary>' + (p.decided ? '이 답의 근거' : '프로젝트가 덧붙인 맥락') + '</summary><p>' + esc(p.added) + '</p></details>' : '');
   }
   return '<div class="ch-who"><strong>작업</strong><span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-text">' + tsMd(p) + '</div>' : '')

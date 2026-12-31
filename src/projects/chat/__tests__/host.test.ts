@@ -1,5 +1,6 @@
 /** What a project's chat gets of the bot: tasks started and instructed, orders found again, what a task waits for. */
 
+import type { PendingApproval } from 'somalib/permission/shared-store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const channels = vi.hoisted(() => new Map<string, { isPrivate: boolean }>());
@@ -31,7 +32,10 @@ let sent: Parameters<ChatHostDeps['send']>[0][];
 let turns: Map<string, Partial<ConversationTurn>[]>;
 let live: Map<string, { key: string; session: object; card: object }>;
 let deps: ChatHostDeps;
+let prompts: Map<string, PendingApproval>;
+let pressed: unknown[][];
 const goes = () => undefined;
+const stands = () => true;
 
 const order = (over: Partial<ChatOrder> = {}): ChatOrder => ({
   id: 'o-0123456789abcdef',
@@ -71,6 +75,8 @@ beforeEach(() => {
   sent = [];
   turns = new Map();
   live = new Map();
+  prompts = new Map();
+  pressed = [];
   deps = {
     board: () => ({ tasks: [], counts: {} as never, costUsd: 0, usage: {} as never }),
     live: (taskId) => live.get(taskId) as never,
@@ -98,6 +104,12 @@ beforeEach(() => {
     outside: () => [],
     takeIn: async () => ({ ok: true, body: {} }),
     takeOut: () => ({ ok: true, body: {} }),
+    prompt: async (id) => prompts.get(id) ?? null,
+    press: {
+      allow: async (...args) => void pressed.push(['allow', ...args]),
+      goOn: async (...args) => void pressed.push(['goOn', ...args]),
+      startPlan: async (...args) => void pressed.push(['startPlan', ...args]),
+    },
     reopen: async (_project, taskId) => ({ ok: true, taskId }),
     leaveFor: () => undefined,
     nameOf: (userId) => `name of ${userId}`,
@@ -181,7 +193,7 @@ describe('a task that is there', () => {
 
   it('gets the order as the person who said it, under its number', async () => {
     live.set('a', { key: 'work-a', session: {}, card: {} });
-    expect(await createChatHost(deps).sendToTask(project, again, [])).toEqual({
+    expect(await createChatHost(deps).sendToTask(project, again, [], stands)).toEqual({
       state: 'sent',
       taskId: 'a',
       threadKey: 'work-a',
@@ -195,10 +207,10 @@ describe('a task that is there', () => {
   });
 
   it('that did not take it, or is not there any more, is a refusal', async () => {
-    expect(await createChatHost(deps).sendToTask(project, again, [])).toMatchObject({ state: 'refused' });
+    expect(await createChatHost(deps).sendToTask(project, again, [], stands)).toMatchObject({ state: 'refused' });
     live.set('a', { key: 'work-a', session: {}, card: {} });
     deps.send = async () => {};
-    expect(await createChatHost(deps).sendToTask(project, again, [])).toMatchObject({ state: 'refused' });
+    expect(await createChatHost(deps).sendToTask(project, again, [], stands)).toMatchObject({ state: 'refused' });
   });
 
   it('that asks something else by the time the files are there does not get it', async () => {
@@ -214,12 +226,12 @@ describe('a task that is there', () => {
     deps.send = async ({ stillFits }) => void fits.push(stillFits());
     live.set('a', ask('q1'));
     const answer = { ...again, answers: 'q1' };
-    await createChatHost(deps).sendToTask(project, answer, []);
-    await createChatHost(deps).sendToTask(project, again, []);
+    await createChatHost(deps).sendToTask(project, answer, [], stands);
+    await createChatHost(deps).sendToTask(project, again, [], stands);
     live.set('a', ask('q2'));
-    await createChatHost(deps).sendToTask(project, answer, []);
+    await createChatHost(deps).sendToTask(project, answer, [], stands);
     live.set('a', { key: 'work-a', session: {}, card: {} });
-    await createChatHost(deps).sendToTask(project, again, []);
+    await createChatHost(deps).sendToTask(project, again, [], stands);
     expect(fits).toEqual([true, false, false, true]);
   });
 
@@ -228,12 +240,130 @@ describe('a task that is there', () => {
     try {
       live.set('a', { key: 'work-a', session: {}, card: {} });
       deps.send = () => new Promise(() => {});
-      const said = createChatHost(deps).sendToTask(project, again, []);
+      const said = createChatHost(deps).sendToTask(project, again, [], stands);
       await vi.advanceTimersByTimeAsync(60_000);
       expect(await said).toEqual({ state: 'unknown' });
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('a yes to what a task waits for', () => {
+  const YES = { userId: OWNER, quote: 'go ahead', stands };
+  const asks = (approvalId: string, over = {}) => ({
+    approvalId,
+    toolName: 'Bash',
+    requesterId: OWNER,
+    createdAt: 7,
+    ...over,
+  });
+
+  it('its calls come whole, each with who may allow it and what the bot itself thinks of it', async () => {
+    const input = { command: 'git push --force' };
+    const advice = { recommendation: 'deny' as const, summary: '', risk: '' };
+    prompts.set('p1', { tool_name: 'Bash', input, created_at: 7, expires_at: 9, advice });
+    prompts.set('p2', { tool_name: 'Bash', input: {}, created_at: 8, expires_at: 9 });
+    const pendingPermissions = [asks('p1', { irreversible: 'force push' }), asks('p2'), asks('answered')];
+    live.set('a', { key: 'k', session: {}, card: { pendingPermissions } });
+    const host = createChatHost(deps);
+    expect(await host.permitsOf('a')).toEqual([
+      {
+        id: 'p1',
+        at: 7,
+        text: 'Bash · force push',
+        by: OWNER,
+        irreversible: true,
+        advisedAgainst: true,
+        call: { tool: 'Bash', input },
+      },
+      { id: 'p2', at: 7, text: 'Bash', by: OWNER, call: { tool: 'Bash', input: {} } },
+    ]);
+    expect(host.waitsFor('a')).toMatchObject({
+      id: 'p1',
+      at: 7,
+      more: [
+        { id: 'p2', text: 'Bash' },
+        { id: 'answered', text: 'Bash' },
+      ],
+    });
+    // Nothing of the call itself is in what the chat's model reads.
+    expect(JSON.stringify(host.waitsFor('a'))).not.toContain('--force');
+    expect(await host.permitsOf('nobody')).toEqual([]);
+  });
+
+  it('presses that very button of the card, in that thread, as the person', async () => {
+    const host = createChatHost(deps);
+    const permit = async (id: string, card?: 'goal' | 'plan') =>
+      host.permit('a', { id, text: '', ...(card ? { card } : {}) }, YES);
+    live.set('a', {
+      key: 'k',
+      session: { channelId: OPEN, threadTs: '1.2' },
+      card: { pendingPermissions: [asks('p1')] },
+    });
+    expect(await permit('p1')).toBeUndefined();
+    const goal = { goalId: 'g1', decisionId: 'd1', ownerId: OWNER };
+    live.set('a', { key: 'k', session: {}, card: { pendingGoalDecision: goal } });
+    expect(await host.permitsOf('a')).toMatchObject([{ id: 'd1', card: 'goal', by: OWNER }]);
+    expect(await permit('d1', 'goal')).toBeUndefined();
+    expect(await permit('d0', 'goal')).toContain('any more');
+    live.set('a', { key: 'k', session: { taskPlan: { state: 'awaiting', revision: 2 } }, card: {} });
+    expect(await permit('plan:2', 'plan')).toBeUndefined();
+    // Another plan by now, or no yes any more.
+    expect(await host.permit('a', { id: 'plan:2', text: '', card: 'plan' }, { ...YES, stands: () => false })).toContain(
+      'taken back',
+    );
+    expect(await permit('plan:1', 'plan')).toContain('any more');
+    expect(pressed).toEqual([
+      ['allow', 'k', 'p1', { channel: OPEN, threadTs: '1.2' }, YES],
+      ['goOn', 'k', goal, YES],
+      ['startPlan', 'k', 2, YES],
+    ]);
+  });
+
+  it('asks its model one thing with no tool and little effort, on the account of whoever speaks', async () => {
+    const asked: unknown[] = [];
+    deps.account = async (userId) => ({ env: { WHO: userId } });
+    deps.modelOf = (_project, _userId, effort) => ({ model: 'm', effort });
+    deps.think = async (input) => {
+      asked.push(input);
+      return { end: 'done', text: 'yes' };
+    };
+    const { signal } = new AbortController();
+    const question = { systemPrompt: 'Is it so?', text: 'words', signal };
+    expect(await createChatHost(deps).ask(project, OWNER, question)).toEqual({ end: 'done', text: 'yes' });
+    expect(asked).toEqual([
+      {
+        systemPrompt: 'Is it so?',
+        content: [{ type: 'text', text: 'words' }],
+        signal,
+        env: { WHO: OWNER },
+        model: 'm',
+        effort: 'low',
+        userId: OWNER,
+        server: 'reader',
+        tools: [],
+        maxSteps: 1,
+      },
+    ]);
+  });
+
+  it('work goes into a task that waits for a permission, and not into one whose plan or goal does', async () => {
+    const fits: boolean[] = [];
+    deps.send = async ({ stillFits }) => void fits.push(stillFits());
+    const again = order({ how: 'again', taskId: 'a' });
+    for (const [session, card] of [
+      [{}, { pendingPermissions: [asks('p1')] }],
+      [{ taskPlan: { state: 'awaiting', revision: 2 } }, {}],
+      [{}, { pendingGoalDecision: { decisionId: 'd1' } }],
+    ]) {
+      live.set('a', { key: 'k', session, card });
+      await createChatHost(deps).sendToTask(project, again, [], stands);
+    }
+    // And into none once it was taken back.
+    live.set('a', { key: 'k', session: {}, card: {} });
+    await createChatHost(deps).sendToTask(project, again, [], () => false);
+    expect(fits).toEqual([true, false, false, false]);
   });
 });
 
@@ -332,8 +462,13 @@ describe('what is known of a task', () => {
     const raised = { ...permission, requesterId: OWNER, createdAt: 7 };
     expect(of({ currentInitiatorId: GUEST }, { pendingPermissions: [raised] })).toMatchObject({ by: OWNER, at: 7 });
     expect(of({ currentInitiatorId: GUEST, taskPlan: { state: 'awaiting', revision: 2 } })?.by).toBeUndefined();
+    const goal = of({}, { pendingGoalDecision: { decisionId: 'd1' } });
+    expect(goal).toMatchObject({ kind: 'permission', id: 'd1', card: 'goal' });
+    const plan = of({ taskPlan: { state: 'awaiting', revision: 2 } });
+    expect(plan).toMatchObject({ kind: 'permission', id: 'plan:2', card: 'plan' });
     const asks = { activityState: 'waiting', actionPanel: { pendingQuestion: question } };
-    expect(of(asks)).toMatchObject({ kind: 'question', text: 'Which colour?\n- Blue: like the sky' });
+    const text = 'Which colour?\n- Blue: like the sky';
+    expect(of(asks)).toMatchObject({ kind: 'question', text, choices: ['Blue'] });
     expect(of({ ...asks, actionPanel: { pendingChoice: { turnId: 'q1', question } } })?.id).toBe('q1');
     // Its form never came up: by the turn that asked, so that the same words asked again are another question.
     expect(of({ ...asks, actionPanel: { pendingQuestion: question, questionTurnId: 'q2' } })?.id).toBe('q2');

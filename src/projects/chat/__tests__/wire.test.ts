@@ -1,7 +1,14 @@
 /** Who lets a post in, and which ends of tasks a project's chat hears of. Over a real vault and the real approvals. */
 
 import * as path from 'node:path';
+import { setStreamExecutorProviders } from '@soma/slack/pipeline/stream-executor';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  setDashboardGoalDecisionHandler,
+  setDashboardPermissionAnswerHandler,
+  setDashboardSessionAccessor,
+  setDashboardTaskPlanHandler,
+} from '../../../conversation/dashboard';
 import { offeredNewTaskModels } from '../../../conversation/new-task-provider';
 import { InstructionApprovals, setInstructionApprovals } from '../../../instruction-approval';
 import { openTestVault, type TestVault } from '../../../test-utils/project-vault';
@@ -10,7 +17,7 @@ import type { Project } from '../../vault';
 import { setProjectChats } from '../active';
 import type { ProjectChats } from '../service';
 import type { ChatPost } from '../store';
-import { hears, leaveFor, modelOf, tellProjectChat } from '../wire';
+import { hears, leaveFor, modelOf, press, tellProjectChat } from '../wire';
 
 const OWNER = 'U0OWNER1';
 const GUEST = 'U0GUEST1';
@@ -58,6 +65,61 @@ afterEach(() => {
   setInstructionApprovals(undefined);
   setProjectChats(undefined);
   test.close();
+});
+
+describe('a yes said in the chat (O26)', () => {
+  const thread = { channel: 'C1', threadTs: '1' };
+  const yes = { userId: OWNER, quote: 'go ahead', stands: () => true };
+  afterEach(() => {
+    setStreamExecutorProviders({ appendWorkLog: () => {} });
+    setDashboardSessionAccessor(() => new Map());
+    setDashboardPermissionAnswerHandler(null);
+    setDashboardGoalDecisionHandler(null);
+    setDashboardTaskPlanHandler(null);
+  });
+
+  it('is answered where a press on the card is, as that person, and never as an admin', async () => {
+    const permission = vi.fn(async () => ({ ok: true as const, pending: {} as never, disabledRuleIds: [] }));
+    const goal = vi.fn(() => ({ ok: true as const, decision: 'continue' as const }));
+    const plan = vi.fn(async () => ({ status: 200, body: {} }));
+    setDashboardPermissionAnswerHandler(permission);
+    setDashboardGoalDecisionHandler(goal);
+    setDashboardTaskPlanHandler(plan);
+    expect(await press.allow('k', 'p1', thread, yes)).toBeUndefined();
+    const session = { conversationId: 'c1', channelId: 'C1', ownerId: OWNER, activityState: 'idle' };
+    setDashboardSessionAccessor(() => new Map([['k', session]]) as never);
+    const logged: string[] = [];
+    setStreamExecutorProviders({ appendWorkLog: (id, { text }) => void logged.push(`${id} ${text}`) });
+    expect(await press.goOn('k', { goalId: 'g1', decisionId: 'd1' }, yes)).toBeUndefined();
+    expect(await press.startPlan('k', 2, yes)).toBeUndefined();
+    // In whose words it was given stays with the task; for a call the one place that answers prompts sees to it.
+    expect(logged).toEqual([
+      expect.stringMatching(/^c1 .*목표.*“go ahead”$/),
+      expect.stringMatching(/^c1 .*계획.*“go ahead”$/),
+    ]);
+    expect(permission).toHaveBeenCalledWith({
+      approvalId: 'p1',
+      actor: OWNER,
+      decision: 'approve',
+      thread,
+      said: 'go ahead',
+      stands: yes.stands,
+    });
+    expect(goal).toHaveBeenCalledWith('k', { goalId: 'g1', decisionId: 'd1', decision: 'continue' }, OWNER);
+    expect(plan).toHaveBeenCalledWith({ sessionKey: 'k', decision: 'start', revision: 2, actorUserId: OWNER });
+  });
+
+  it('says why it was not taken', async () => {
+    expect(await press.allow('k', 'p1', thread, yes)).toContain('cannot be answered');
+    setDashboardPermissionAnswerHandler(async () => ({ ok: false, reason: 'not_requester' }));
+    expect(await press.allow('k', 'p1', thread, yes)).toContain('asked of');
+    setDashboardGoalDecisionHandler(() => ({ ok: false, reason: 'not_owner' }));
+    expect(await press.goOn('k', { goalId: 'g1', decisionId: 'd1' }, { ...yes, userId: GUEST })).toContain(
+      'who set the goal',
+    );
+    setDashboardTaskPlanHandler(async () => ({ status: 409, body: { error: 'another plan' } }));
+    expect(await press.startPlan('k', 2, yes)).toBe('another plan');
+  });
 });
 
 describe('what the chat thinks with (O19)', () => {

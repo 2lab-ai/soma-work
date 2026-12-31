@@ -2782,13 +2782,23 @@ export function setDashboardMultiChoiceAnswerHandler(fn: MultiChoiceAnswerHandle
  * `actor` and the session's thread, and maps a refusal to its status.
  */
 type PermissionAnswerHandler = (
-  args: Pick<AnswerPermissionPromptArgs, 'approvalId' | 'actor' | 'decision' | 'thread' | 'adminMode'>,
+  args: Omit<AnswerPermissionPromptArgs, 'sessions'>,
 ) => Promise<PermissionPromptAnswer>;
 let _permissionAnswerHandlerFn: PermissionAnswerHandler | null = null;
 
 export function setDashboardPermissionAnswerHandler(fn: PermissionAnswerHandler | null): void {
   _permissionAnswerHandlerFn = fn;
 }
+
+/**
+ * The answers of a card's buttons, for a person whose yes came another way (a project's chat). Who may is asked where it
+ * is for a press. Undefined: nothing is wired up to take it.
+ */
+export const cardAnswers = {
+  permission: (...args: Parameters<PermissionAnswerHandler>) => _permissionAnswerHandlerFn?.(...args),
+  goal: (...args: Parameters<GoalDecisionHandler>) => _goalDecisionHandlerFn?.(...args),
+  plan: (...args: Parameters<TaskPlanHandler>) => _taskPlanHandlerFn?.(...args),
+};
 
 export { refreshPendingPermissions };
 
@@ -7254,7 +7264,7 @@ export async function registerDashboardRoutes(
     },
   );
 
-  // ── A task's title, and another task made of it (.prd/50 O25) ──
+  // ── A task's title, and another task made of it (.prd/50 O30) ──
 
   server.post<{ Params: { key: string }; Body: { title?: unknown } }>(
     '/api/dashboard/session/:key/title',

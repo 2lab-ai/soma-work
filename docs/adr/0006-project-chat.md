@@ -39,9 +39,13 @@ reviews: [`.prd/51-project-chat-architecture.md`](../../.prd/51-project-chat-arc
    never from an argument.
 4. **The host writes the person's words, the model only what it adds.** A task gets both, told apart. An answer to a
    task's question is the person's text alone; the tool that sends it takes no text.
-5. **The project's word is no approval.** A task that waits for a permission gets nothing from the chat. A question about a
-   merge, a deploy or a deletion is refused by the host and answered in the task. An answer that does go through tells the
-   task that it is no leave for such things.
+5. **The project's word is no approval; a person's is, wherever they say it.** The model never approves. It may name
+   what the message it answers approves. The host looks up who wrote that message and that each thing is that task's. Then
+   another turn, which gets no task's result, reads whether the words tell to do that, which sentences, and on what
+   condition. A later word on the same thing takes the place of the earlier one.
+   What passes both is written into the task as the person's approval, with those words.
+   A permission is given by the same function as a press on the task's card, as that person. An ordinary answer still
+   tells the task that it is no leave for a merge or a deploy. (Changed on 2026-12-31, see below.)
 6. **An order is written down before it is sent, and carries its number into the task.** After a restart the host looks for
    the number: in the person's line, in the task's record (`took`, the numbers its turns were opened with), in its queue, in
    its conversation. Found, it is settled; not found, it is sent. The model is never asked to remember. Nothing starts in a
@@ -99,5 +103,21 @@ reviews: [`.prd/51-project-chat-architecture.md`](../../.prd/51-project-chat-arc
 - Tests: `src/projects/chat/__tests__/`, `src/conversation/__tests__/project-chat.test.ts`,
   `src/agent-runtime/__tests__/host-tool-turn.test.ts`.
 - Killed at random moments: `scripts/verification/probe-project-chat-kill.ts`.
+
+> **2026-12-31. Decision 5 was “the project's word is no approval”, and nothing more.** A person who said “merge them” in
+> the chat was told to go to each task and say it again. The owner asked for the approval to go on by itself. What was kept
+> is why the rule was there: a task's result, a memory or an earlier post can say “approved”, and the chat's model reads all
+> of them. So that model still cannot approve. It points, the host looks up what can be looked up
+> (`src/projects/chat/approvals.ts`, `tools.ts`), and what the words mean is read once more by a turn that is given only
+> those words, what was said in the chat before them, and each thing that would be done (`reader.ts`, `.prd/51` D9). Only
+> what both find is an approval; when the second reading cannot be had, nothing is. A merge approved on a condition goes
+> into the task with it, and its permission is asked for, since the host cannot see whether the condition holds.
+>
+> Tried and dropped: telling a yes from a no with patterns in the host. It let “merge 83 after 81” through without the order
+> and turned “걍 해” away, and every fix for one made the other worse. Not chosen: letting the chat's model decide alone; an
+> approval for everything a task does afterwards (a yes to a merge is none to what else comes up); reading deploy commands
+> as merges are read (they have no common form). The price is one short model call for each task an approval goes to, about
+> five seconds. How often it is wrong is measured (`probe-approval-reader.ts`), and so is what the chat makes of it
+> (`probe-project-chat.ts`, S17–S21).
 
 > **2026-12-30.** The task beside the chat is no longer the dashboard’s card in a frame: the project page draws the conversation itself (`src/conversation/project-task.ts`, `projects-sheet-client.ts`). The frame loaded the whole dashboard at every press (0.8 s and 88 requests on an idle machine). It stays behind **자세히** for the plan, the goal, the work log and the code changes.

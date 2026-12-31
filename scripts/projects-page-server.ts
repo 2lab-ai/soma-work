@@ -405,7 +405,7 @@ async function main() {
   const { createChatHost } = await import('../src/projects/chat/host');
   const { ProjectChats } = await import('../src/projects/chat/service');
   const { projectChatChanged, setProjectChats } = await import('../src/projects/chat/active');
-  const { callOf, leaveFor, tellProjectChat } = await import('../src/projects/chat/wire');
+  const { callOf, leaveFor, press, tellProjectChat } = await import('../src/projects/chat/wire');
   const { getArtifactStore } = await import('../src/conversation/artifacts');
   const { setOutsideSessions, takeIn, takeOut, tasksOutside } = await import('../src/projects/outside');
   setOutsideSessions(() => registry.getAllSessions());
@@ -475,7 +475,15 @@ async function main() {
   type Think = Parameters<Parameters<typeof createChatHost>[0]['think']>[0];
   const model = process.env.CHAT_MODEL;
   /** Without a model: enough to see the page move. */
-  async function scripted({ tools, content, onText }: Think) {
+  async function scripted({ tools, content, onText, server }: Think) {
+    if (server === 'reader') {
+      // The second reading of a person's words: a question orders nothing, anything else all that was named.
+      const { message, operations } = JSON.parse((content[0] as { text: string }).text);
+      const yes = !/\?|정리할 만한/.test(JSON.stringify(message));
+      const one = { why: yes ? 'they say so' : 'they only ask', yes, says: Object.keys(message).map(Number), if: null };
+      const found = Object.fromEntries(Object.keys(operations).map((at) => [at, one]));
+      return { end: 'done' as const, text: JSON.stringify(found) };
+    }
     const pause = () => new Promise((resolve) => setTimeout(resolve, 700));
     const use = async (name: string, args: Record<string, unknown>) => {
       await tools.find((tool) => tool.name === name)?.run(args);
@@ -500,6 +508,13 @@ async function main() {
       text = /"kind": "done"/.test(last)
         ? '**끝난 것**\n- 맡긴 작업이 끝났습니다. 아래에서 결과를 볼 수 있습니다.'
         : 'NOTHING_NEW';
+    } else if (/허용해|진행해/.test(last)) {
+      const said = await tools.find((tool) => tool.name === 'list_tasks')?.run({});
+      const waits: { id: string; permissions?: { id: string }[] }[] = JSON.parse(said?.text ?? '{}').tasks ?? [];
+      for (const { id, permissions } of waits.filter((each) => each.permissions?.length)) {
+        await use('pass_approval', { task: id, permissions: permissions?.map((each) => each.id) });
+      }
+      text = '허용했습니다. 작업이 이어서 합니다.';
     } else if (/모아서|추가해/.test(last)) {
       await act('take_in', await first('find_tasks_outside', { private_too: true }), '영수증도 결제 화면의 일입니다.');
       text = '프로젝트 밖에 있던 영수증 작업을 찾아 넣었습니다.\n<next>영수증 작업도 같은 말투로 고쳐 줘</next>';
@@ -526,6 +541,13 @@ async function main() {
     const session = registry.getSessionByTaskId(taskId);
     return session?.channelId ? registry.getSessionKey(session.channelId, session.threadTs) : undefined;
   };
+  const { loadPermissionPrompt } = await import('../src/permission-prompt-response');
+  const answered = async (approvalId: string) => {
+    const { sharedStore } = await import('somalib/permission/shared-store');
+    await sharedStore.deletePendingApproval(approvalId);
+    await dashboard.refreshPendingPermissions();
+    dashboard.broadcastSessionUpdate();
+  };
   const chats = new ProjectChats(
     createChatHost({
       board: (at) => boardsOnce()(at),
@@ -548,12 +570,11 @@ async function main() {
       },
       callOf,
       answerCall: async (_key, approvalId) => {
-        const { sharedStore } = await import('somalib/permission/shared-store');
-        await sharedStore.deletePendingApproval(approvalId);
-        await dashboard.refreshPendingPermissions();
-        dashboard.broadcastSessionUpdate();
+        await answered(approvalId);
         return { ok: true };
       },
+      prompt: loadPermissionPrompt,
+      press: { ...press, allow: async (_key, approvalId) => void (await answered(approvalId)) },
       sentFrom: (id) => getArtifactStore().list(id),
       goesOn: dashboard.cardGoesOn,
       taskAt: (key) => registry.getSessionByKey(key)?.taskId,

@@ -281,7 +281,7 @@ function chTaskOf(ref) {
 }
 function chChip(ref) {
   var t = chTaskOf(ref);
-  var how = { 'new': '새 작업', again: '이어서' }[ref.how];
+  var how = { 'new': '새 작업', again: '이어서', approved: '승인 전달', held: '앞 병합 뒤 전달' }[ref.how];
   var tag = how ? '<span class="ch-how">' + how + '</span>' : '';
   if (!t) return ref.how === 'new' ? '<li><span class="ch-chip"><span class="ui-spinner is-sm" aria-hidden="true"></span>' + tag + '<span class="ch-name">시작하는 중</span></span></li>' : '';
   var state = PP_NOTES[t.note] ? [PP_NOTES[t.note].label, PP_NOTES[t.note].tone] : CH_GROUPS[t.group] || ['', 'idle'];
@@ -420,6 +420,8 @@ var CH_DOING = {
   instruct_task: '작업에 시키는 중',
   pass_answer: '작업에 답을 전하는 중',
   answer_request: '작업의 요청에 답하는 중',
+  pass_approval: '승인을 전하는 중',
+  withdraw_approval: '승인을 거두는 중',
   show_results: '결과물을 고르는 중',
   act_on_tasks: '작업을 관리하는 중',
   read_task_part: '작업의 내용을 읽는 중',

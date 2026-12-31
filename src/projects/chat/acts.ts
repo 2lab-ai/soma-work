@@ -1,14 +1,12 @@
 /**
- * What a person can do with a task, for its project's chat to do for them (.prd/50 O25). Each act is one request to the
+ * What a person can do with a task, for its project's chat to do for them (.prd/50 O30). Each act is one request to the
  * route the task's own screen uses, asked as that person (`ChatHost.ask`): the same checks and the same refusals, and
  * nothing they could not do themselves.
  *
- * An act that ends work, loses something or goes on without them needs their word (`deeds`): they ordered it, in this
+ * An act that ends work, loses something or goes on without them needs their word (`needsWord`): they ordered it, in this
  * message or before, or they press the button it is offered with. The others are done when the person who speaks wants
  * them. Nobody speaks: everything needs a word.
  */
-
-import type { Deed } from './leave';
 
 type Json = Record<string, unknown>;
 export interface Ask {
@@ -54,7 +52,9 @@ export interface Act {
   /** For the model: what it does, and what it takes. */
   about: string;
   /** What a person has to have said; none: it is done when whoever speaks wants it. */
-  deeds?: Deed[];
+  needsWord?: true;
+  /** The same for whoever looks whether the words say it (`reader.ts`); none: `about`, up to its first `;`. */
+  reads?: string;
   /** For the page: what was done, and the question it is offered with. */
   name: string;
   offer: string;
@@ -172,7 +172,7 @@ export const ACTS = {
   },
   stop: {
     about: 'stop what it does now, and its goal with it; it can take more afterwards',
-    deeds: ['stop'],
+    needsWord: true,
     name: '하던 일 멈춤',
     offer: '하던 일을 멈출까요?',
     ask: ({ taskId, turn, goals }) => {
@@ -186,14 +186,14 @@ export const ACTS = {
   },
   close: {
     about: 'end the task by force and close its card; it can be opened again',
-    deeds: ['close'],
+    needsWord: true,
     name: '작업 종료',
     offer: '작업을 종료할까요?',
     ask: () => post('/close'),
   },
   trash: {
     about: 'put it in the bin',
-    deeds: ['close'],
+    needsWord: true,
     name: '휴지통으로 이동',
     offer: '휴지통으로 옮길까요?',
     ask: () => post('/trash'),
@@ -206,7 +206,7 @@ export const ACTS = {
   },
   rollback: {
     about: 'take its conversation back to just before an input; id: the number of the point (`part: rollback`)',
-    deeds: ['rewind'],
+    needsWord: true,
     name: '대화 되돌리기',
     offer: '대화를 되돌릴까요?',
     first: () => ({ method: 'GET', path: '/rollback-points' }),
@@ -283,7 +283,8 @@ export const ACTS = {
   },
   goal_pause: {
     about: 'pause its goal',
-    deeds: ['stop'],
+    needsWord: true,
+    reads: 'pause its goal',
     name: '목표 멈춤',
     offer: '목표를 멈출까요?',
     ask: goalAct('pause', 'active'),
@@ -296,7 +297,8 @@ export const ACTS = {
   },
   goal_delete: {
     about: 'drop a goal; id',
-    deeds: ['cancel'],
+    needsWord: true,
+    reads: 'drop one of its goals',
     name: '목표 삭제',
     offer: '목표를 지울까요?',
     ask: (now, { id }) => {
@@ -307,42 +309,48 @@ export const ACTS = {
   },
   goal_continue: {
     about: 'say yes when it asks whether its goal goes on',
-    deeds: ['go-on'],
+    needsWord: true,
+    reads: 'let its goal go on',
     name: '목표 계속',
     offer: '목표를 계속할까요?',
     ask: decide('continue'),
   },
   goal_give_up: {
     about: 'say no to that',
-    deeds: ['cancel'],
+    needsWord: true,
+    reads: 'give up its goal',
     name: '목표 그만두기',
     offer: '목표를 그만둘까요?',
     ask: decide('cancel'),
   },
   plan_start: {
     about: 'let its plan start',
-    deeds: ['start'],
+    needsWord: true,
+    reads: 'let its plan start',
     name: '계획대로 시작',
     offer: '계획대로 시작할까요?',
     ask: planAct('start'),
   },
   plan_cancel: {
     about: 'turn its plan down',
-    deeds: ['cancel'],
+    needsWord: true,
+    reads: 'turn its plan down',
     name: '계획 취소',
     offer: '계획을 취소할까요?',
     ask: planAct('cancel'),
   },
   by_hand_done: {
     about: 'what it asked its person to do by hand is done, as they said; id',
-    deeds: ['hand-done'],
+    needsWord: true,
+    reads: 'tell it that the person has done what it asked them to do by hand',
     name: '직접 할 일 완료',
     offer: '직접 할 일을 마쳤나요?',
     ask: byHand('done'),
   },
   by_hand_failed: {
     about: '… or did not work, as they said; id',
-    deeds: ['hand-done'],
+    needsWord: true,
+    reads: 'tell it that what it asked the person to do by hand did not work',
     name: '직접 할 일 안 됨',
     offer: '직접 할 일이 안 됐나요?',
     ask: byHand('failed'),
@@ -362,14 +370,16 @@ export const ACTS = {
   },
   queue_cancel: {
     about: 'take a waiting message out; id',
-    deeds: ['cancel'],
+    needsWord: true,
+    reads: 'take out a message that waits in it',
     name: '대기 중인 말 취소',
     offer: '기다리는 말을 뺄까요?',
     ask: queueAct('cancel'),
   },
   line_first: {
     about: 'let it go first in its person’s own line',
-    deeds: ['start'],
+    needsWord: true,
+    reads: 'let it go before the person’s other tasks',
     name: '먼저 진행',
     offer: '먼저 진행할까요?',
     ask: ({ line }) =>
@@ -377,7 +387,8 @@ export const ACTS = {
   },
   line_cancel: {
     about: 'take it out of that line: it does not start',
-    deeds: ['cancel'],
+    needsWord: true,
+    reads: 'not start it: take it out of the line it waits in',
     name: '대기 취소',
     offer: '대기를 취소할까요?',
     ask: ({ line }) =>
@@ -385,21 +396,23 @@ export const ACTS = {
   },
   let_in: {
     about: 'let in an instruction somebody else sent it; id',
-    deeds: ['let-in'],
+    needsWord: true,
+    reads: 'let in what somebody else told it to do',
     name: '다른 사람의 지시 허락',
     offer: '다른 사람의 지시를 허락할까요?',
     ask: letIn('approve'),
   },
   turn_away: {
     about: 'turn it down; id',
-    deeds: ['cancel'],
+    needsWord: true,
+    reads: 'turn down what somebody else told it to do',
     name: '다른 사람의 지시 거절',
     offer: '다른 사람의 지시를 거절할까요?',
     ask: letIn('deny'),
   },
   process_pause: {
     about: 'pause a process it runs; id: the pid',
-    deeds: ['stop'],
+    needsWord: true,
     name: '프로세스 일시중지',
     offer: '프로세스를 멈출까요?',
     first: () => ({ method: 'GET', path: '/processes' }),
@@ -414,7 +427,7 @@ export const ACTS = {
   },
   start_over: {
     about: 'empty its conversation, which it then goes on without; value: `renew` keeps a summary, `new` nothing',
-    deeds: ['start-over'],
+    needsWord: true,
     name: '대화 비우고 새로 시작',
     offer: '대화를 비우고 새로 시작할까요?',
     ask: ({ taskId }, { value }) =>
@@ -438,31 +451,39 @@ export type TaskActName = keyof typeof ACTS;
 export const LIST_ACTS = {
   take_in: {
     about: 'take tasks into this project; their ids: `find_tasks_outside`',
-    deeds: ['take-in'],
+    needsWord: true,
     name: '프로젝트에 추가',
     offer: '이 작업을 프로젝트에 추가할까요?',
   },
   take_out: {
     about: 'take them out of it; they go on as ordinary tasks of their person',
-    deeds: ['take-out'],
+    needsWord: true,
     name: '프로젝트에서 빼기',
     offer: '이 작업을 프로젝트에서 뺄까요?',
   },
-} satisfies Record<string, Pick<Act, 'about' | 'deeds' | 'name' | 'offer'>>;
+} satisfies Record<string, Pick<Act, 'about' | 'needsWord' | 'reads' | 'name' | 'offer'>>;
 export type ListActName = keyof typeof LIST_ACTS;
 
 export type ActName = TaskActName | ListActName;
-const ALL: Record<ActName, Pick<Act, 'about' | 'deeds' | 'name' | 'offer' | 'tells'>> = { ...ACTS, ...LIST_ACTS };
+const ALL: Record<ActName, Pick<Act, 'about' | 'needsWord' | 'reads' | 'name' | 'offer' | 'tells'>> = {
+  ...ACTS,
+  ...LIST_ACTS,
+};
 export const ACT_NAMES = Object.keys(ALL) as [ActName, ...ActName[]];
+export const isAct = (name: string): name is ActName => name in ALL;
 export const isListAct = (name: ActName): name is ListActName => name in LIST_ACTS;
-export const actOf = (name: ActName): Pick<Act, 'about' | 'deeds' | 'name' | 'offer' | 'tells'> => ALL[name];
+export const actOf = (name: ActName): Pick<Act, 'about' | 'needsWord' | 'reads' | 'name' | 'offer' | 'tells'> =>
+  ALL[name];
 export const taskActOf = (name: TaskActName): Act => ACTS[name];
 /** For the page; one that a later version of the bot does not know is its number. */
 export const actWords = (name: string): { name: string; offer?: string } => {
-  if (!(name in ALL)) return { name };
-  const { name: done, offer } = ALL[name as ActName];
+  if (!isAct(name)) return { name };
+  const { name: done, offer } = ALL[name];
   return { name: done, offer };
 };
+/** What is done, in words that say all of it. */
+export const actReads = (name: ActName, { value }: ActArgs): string =>
+  [ALL[name].reads ?? ALL[name].about.split(/[;:]/)[0].trim(), value].filter(Boolean).join(': ');
 /** Every act with what it takes, for the model. */
 export const actsText = (): string => ACT_NAMES.map((name) => `${name}: ${ALL[name].about}`).join('\n');
 

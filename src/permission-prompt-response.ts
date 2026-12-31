@@ -73,15 +73,19 @@ export interface AnswerPermissionPromptArgs {
    */
   adminMode?: boolean;
   /**
-   * The project's chat answers for the requester (.prd/50 O13): on words of theirs, or by itself what the chat's grades
-   * leave to it. The task and the work log are told so. Never for a call the AI advised against.
+   * The project's chat answers for the requester by itself (.prd/50 O13), what its grades leave to it. The task and the
+   * work log are told so. Never for a call the AI advised against.
    */
-  byProject?: { said?: string };
+  byProject?: true;
+  /** The words of `actor` in the project's chat that gave it, when it was no press on a card: they go on record. */
+  said?: string;
+  /** Whether that yes still holds, asked last, with nothing between it and the answer. */
+  stands?: () => boolean;
 }
 
 export type PermissionPromptAnswer =
   | { ok: true; pending: PendingApproval; disabledRuleIds: string[] }
-  | { ok: false; reason: 'not_found' | 'already_answered' }
+  | { ok: false; reason: 'not_found' | 'already_answered' | 'taken_back' }
   | { ok: false; reason: 'not_requester'; requester?: string }
   /** The project's chat may not say this one: its person answers. */
   | { ok: false; reason: 'needs_person' }
@@ -148,10 +152,6 @@ export function promptBelongsToThread(
   return pending.channel === thread.channel && (pending.thread_ts ?? '') === (thread.threadTs ?? '');
 }
 
-/** With the AI's yes the project may allow it by itself, else only on the person's words. */
-const projectMay = (decision: PermissionPromptDecision, advice: string | undefined, said: boolean): boolean =>
-  decision === 'deny' || (decision === 'approve' && (advice === 'approve' || said));
-
 /** The session whose dangerous rules an approve-and-disable silences, if any. */
 function ruleScopeKey(pending: PendingApproval, sessions: DangerousRuleSessions): string | undefined {
   return pending.channel ? sessions.getSessionKey(pending.channel, pending.thread_ts) : undefined;
@@ -168,11 +168,14 @@ export async function answerPermissionPrompt(args: AnswerPermissionPromptArgs): 
   if (!actor || (!requester && !adminForRequester)) {
     return { ok: false, reason: 'not_requester', requester: pending.user };
   }
-  if (args.byProject && !projectMay(decision, pending.advice?.recommendation, !!args.byProject.said)) {
+  // By itself the project may turn a call down, and allow what the bot's own look at it finds right.
+  const itsOwn = decision === 'deny' || (decision === 'approve' && pending.advice?.recommendation === 'approve');
+  if (args.byProject && !itsOwn) {
     return { ok: false, reason: 'needs_person' };
   }
   // Before the claim: the prompt stays open for the confirmed answer.
-  if (!args.byProject && pending.advice && needsSecondConfirmation(pending, decision, approvalId, actor)) {
+  // Of a yes said in the project's chat it was looked whether the words are about this very call, which was shown there.
+  if (!args.said && pending.advice && needsSecondConfirmation(pending, decision, approvalId, actor)) {
     const now = Date.now();
     pruneFirstAsks(now);
     firstAsks.set(firstAskKey(approvalId, actor), { actor, at: now });
@@ -186,9 +189,15 @@ export async function answerPermissionPrompt(args: AnswerPermissionPromptArgs): 
   // claim stays, so nobody else answers it either.
   if (!(await sharedStore.getPendingApproval(approvalId))) return { ok: false, reason: 'not_found' };
 
+  // Taken back meanwhile: the prompt stays open for a person.
+  if (args.stands && !args.stands()) {
+    await sharedStore.releasePermissionClaim(approvalId);
+    return { ok: false, reason: 'taken_back' };
+  }
+
   const { response, disabledRuleIds } = responseFor(decision, pending, sessions);
   if (args.byProject) {
-    response.message = `${decision === 'approve' ? 'Approved' : 'Denied'} by the project for the user${args.byProject.said ? ', on what they wrote in its chat' : ''}`;
+    response.message = `${decision === 'approve' ? 'Approved' : 'Denied'} by the project for the user`;
   }
   try {
     await sharedStore.storePermissionResponse(approvalId, response);
@@ -205,7 +214,8 @@ export async function answerPermissionPrompt(args: AnswerPermissionPromptArgs): 
     decision === 'approve_disable_rule' && disabledRuleIds.length === 0 ? 'approve' : decision,
     actor,
     sessions,
-    !!args.byProject,
+    args.said,
+    args.byProject,
   );
   // Only the winner, and only once its answer is stored: silence the rules.
   if (sessions && disabledRuleIds.length > 0) {
@@ -254,7 +264,8 @@ function recordAnswer(
   decision: PermissionPromptDecision,
   actor: string,
   sessions: DangerousRuleSessions | undefined,
-  byProject: boolean,
+  said: string | undefined,
+  byProject: true | undefined,
 ): void {
   try {
     const session = pending.channel ? sessions?.getSession?.(pending.channel, pending.thread_ts) : undefined;
@@ -264,9 +275,8 @@ function recordAnswer(
     const tool = String(pending.tool_name ?? '');
     const ai = pending.advice?.recommendation;
     const call = callSummary(pending.input);
-    const text = [line.head, tool, call, ai ? ADVICE_WORDS[ai] : '', byProject ? '프로젝트가 대신 답함' : '']
-      .filter(Boolean)
-      .join(' · ');
+    const chat = said ? `프로젝트 채팅에서 “${said}”` : byProject ? '프로젝트가 대신 답함' : '';
+    const text = [line.head, tool, call, ai ? ADVICE_WORDS[ai] : '', chat].filter(Boolean).join(' · ');
     recordConversationWorkLog(
       conversationId,
       {

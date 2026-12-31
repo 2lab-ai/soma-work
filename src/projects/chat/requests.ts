@@ -1,8 +1,9 @@
 /**
  * A task's request for an answer or a permission, seen by its project first (.prd/50 O13). The project answers what is
- * ordinary by itself, and the rest only on words by which its person has said it already; what is left is shown to that
- * person, with the buttons the task itself has. Which of them a request is, and whether the words are there, the host
- * finds out (`leave.ts`): the model says what it would answer and why, and copies the words.
+ * ordinary by itself, and the rest only on words by which its person has said it already, to this task or in the
+ * project's instructions; words of the message that is answered now go another way (`pass_approval`). What is left is
+ * shown to that person, with the buttons the task itself has. Which of them a request is the host finds out
+ * (`grades.ts`), and whether the words say it a second reading does (`reader.ts`): the chat's model only names them.
  *
  * An answer is written down before it goes, with its ground, and the post of the turn shows it.
  */
@@ -10,11 +11,13 @@
 import type { ProjectTaskView } from '../board';
 import { type Project, projectVault } from '../vault';
 import { doAct } from './act-desk';
-import { type Deed, deedsOfQuestion, gradeOfCall, leaveIn, saysAll } from './leave';
+import { cannotBeUndone, isOrdinaryCall } from './grades';
+import { type Ground, INSTRUCTIONS } from './ground';
 import type { OrderDesk } from './orders';
 import type { ChatHost, TaskWait } from './port';
-import { type ChatDecision, type ChatStore, isSaid, isWait, waitId } from './store';
-import { partOf, saidPrivate } from './words';
+import type { Operation } from './reader';
+import { type ChatDecision, type ChatStore, isWait, waitId } from './store';
+import { saidPrivate } from './words';
 
 /** A starting point, not a measurement: how many it answers by itself until a person writes again. */
 export const OWN_DECISIONS_MAX = 40;
@@ -45,8 +48,8 @@ type Whose = 'project' | 'words' | 'press';
 
 /** What yes and no to a wait that is no call of a tool are done with. */
 const YES_TO = {
-  goal: { deed: 'go-on', yes: 'goal_continue', no: 'goal_give_up' },
-  plan: { deed: 'start', yes: 'plan_start', no: 'plan_cancel' },
+  goal: { yes: 'goal_continue', no: 'goal_give_up' },
+  plan: { yes: 'plan_start', no: 'plan_cancel' },
 } as const;
 
 interface Request {
@@ -54,7 +57,6 @@ interface Request {
   /** Who is asked. */
   asked: string;
   whose: Whose;
-  deeds: Deed[];
   call?: NonNullable<Awaited<ReturnType<ChatHost['callOf']>>>;
 }
 
@@ -76,25 +78,23 @@ export async function requestOf(scope: RequestScope, task: ProjectTaskView): Pro
   const wait = host.waitsFor(task.taskId);
   if (!wait) return undefined;
   const asked = wait.by ?? task.ownerId ?? project.ownerId;
-  const press = { wait, asked, whose: 'press' as const, deeds: ['other' as const] };
-  if (wait.card) {
-    return speaksFor(scope, task, asked) ? { wait, asked, whose: 'words', deeds: [YES_TO[wait.card].deed] } : press;
-  }
+  const press = { wait, asked, whose: 'press' as const };
+  if (wait.card) return speaksFor(scope, task, asked) ? { wait, asked, whose: 'words' } : press;
   if (wait.kind === 'question') {
     if (!speaksFor(scope, task, asked)) return press;
-    const deeds = deedsOfQuestion(wait.text, wait.reversible);
-    return { wait, asked, deeds, whose: deeds.length ? 'words' : 'project' };
+    return { wait, asked, whose: cannotBeUndone(wait.all ?? wait.text, wait.reversible) ? 'words' : 'project' };
   }
   // What it would run is told to nobody else, and it runs on their account.
   const call = asked === userId ? await host.callOf(task.taskId, wait.id, userId) : undefined;
-  if (!call) return press;
-  const { deeds, never } = gradeOfCall(call);
-  return { wait, asked, deeds, call, whose: never ? 'press' : deeds.length ? 'words' : 'project' };
+  // Of one that was not read whole nobody here can say what it does.
+  if (!call || call.truncated) return press;
+  return { wait, asked, call, whose: isOrdinaryCall(call) ? 'project' : 'words' };
 }
 
 const WHOSE: Record<Whose, string> = {
   project: 'yours to answer: use answer_request',
-  words: 'its person’s: answer_request only with words of theirs that say it already, else leave it',
+  words:
+    'its person’s: pass_approval when this message says it, answer_request when they said it before or the instructions do, else leave it',
   press: 'its person’s alone: leave it',
 };
 
@@ -115,69 +115,6 @@ export async function requestText(scope: RequestScope, task: ProjectTaskView) {
   };
 }
 
-/** How many requests wait for this person in the project: a plain "yes" is for the one there is. */
-function waitingFor({ host, project }: RequestScope, userId: string): number {
-  return host.board(project).tasks.filter((task) => {
-    const wait = host.waitsFor(task.taskId);
-    return !!wait && (wait.by ?? task.ownerId ?? project.ownerId) === userId;
-  }).length;
-}
-
-/** Where the words stand when they are in the project's instructions, not in a post. */
-export const INSTRUCTIONS = 'instructions';
-
-/** What holds for every task: what the owner wrote in the instructions, and what a person said of all there is. */
-function standingWords({ project, chat }: RequestScope, speaker: string, copied: string) {
-  const rules = speaker === project.ownerId && project.instructions.trim();
-  const said = saysAll(copied)
-    ? chat.read().posts.filter((post) => post.by === 'person' && post.userId === speaker && isSaid(post))
-    : [];
-  return [
-    ...[...said].reverse().map(({ id, text, at }) => ({ postId: id, words: text, at, toThis: false })),
-    ...(rules ? [{ postId: INSTRUCTIONS, words: rules, at: project.updatedAt, toThis: false }] : []),
-  ];
-}
-
-/** Whether what is said now can be a short yes to the request: it was there before, and it is the only one. */
-export function isAnswerTo(scope: RequestScope, task: ProjectTaskView, wait: TaskWait, asked: string): boolean {
-  const { chat, said } = scope;
-  const askedAt = wait.at ?? chat.read().events.find((event) => event.id === waitId(task.taskId, wait))?.at;
-  return !!said && askedAt !== undefined && askedAt < said.at && waitingFor(scope, asked) === 1;
-}
-
-/** The words of a person that want the deeds, or why there are none. `toThis`: a short yes will do. */
-export function groundOf(
-  scope: RequestScope,
-  /** None: it is of no task the project has. */
-  task: ProjectTaskView | undefined,
-  { asked, deeds, toThis }: { asked: string; deeds: readonly Deed[]; toThis: boolean },
-  copied: string,
-): NonNullable<ChatDecision['said']> | { why: string } {
-  const { chat, said, userId } = scope;
-  // Who speaks now answers with their own words; a report has only what the one who is asked wrote before.
-  const speaker = said ? userId : asked;
-  const sources = [
-    ...(said ? [{ postId: said.postIds[0], words: said.words, at: said.at, toThis }] : []),
-    ...(task ? chat.saidTo(task, speaker) : []).map((each) => ({ ...each, toThis: false })),
-    ...standingWords(scope, speaker, copied),
-  ];
-  let why = 'The person has written nothing here that went to this task, or was said of all of them.';
-  for (const { postId, words, at, toThis: now } of sources) {
-    if (!deeds.length) {
-      const part = partOf(words, copied);
-      if (part && part !== 'cut') return { postId, words: part.text, at };
-      why = 'Nothing they said to this task has these words. Leave `their_words` out if it is your own judgment.';
-      continue;
-    }
-    // The rules of the project change as a whole: what was said since is in them.
-    const since = postId === INSTRUCTIONS ? [] : chat.saidSince(speaker, at);
-    const found = leaveIn({ words, toThis: now, since }, copied, deeds);
-    if ('text' in found) return { postId, words: found.text, at };
-    why = found.why;
-  }
-  return { why };
-}
-
 export interface Answered {
   ok: boolean;
   why?: string;
@@ -189,32 +126,37 @@ export interface Answered {
 
 const LEFT = 'It stays with its person: the page shows it to them with its buttons, so you need not describe it.';
 
-/** Answer what a task waits for, for its person. */
+/** What the second reading is asked: whether the person told to do this. */
+function operationOf({ wait }: Request, answer: string): Pick<Operation, 'kind' | 'what'> {
+  if (wait.kind === 'question') return { kind: 'answer', what: `${wait.text}\n→ ${answer}` };
+  if (answer === 'approve') return { kind: 'permission', what: wait.text };
+  return { kind: 'other', what: wait.card === 'plan' ? 'turn its plan down' : 'give up its goal' };
+}
+
+/** Answer what a task waits for, for its person. `ground`: looks whether these words of theirs say it. */
 export async function answerRequest(
   scope: RequestScope,
   task: ProjectTaskView,
   about: readonly string[],
   given: { answer: string; because: string; theirWords?: string },
+  ground: (speaker: string, copied: string, operation: Pick<Operation, 'kind' | 'what'>) => Promise<Ground>,
 ): Promise<Answered> {
   const { project, chat, host, desk, runId } = scope;
   const no = (why: string): Answered => ({ ok: false, why });
   const request = await requestOf(scope, task);
   if (!request) return no('It asks nothing now.');
-  const { wait, asked, deeds, whose, call } = request;
+  const { wait, asked, whose, call } = request;
   if (whose === 'press') return no(LEFT);
   const answer = given.answer.trim().slice(0, ANSWER_MAX);
   const decision = answer === 'approve' || answer === 'deny' ? answer : undefined;
   if (wait.kind === 'permission' && !decision) return no('Answer a permission with `approve` or `deny`.');
   if (!answer) return no('Say what the answer is.');
   // To say no to a call undoes nothing; a goal or a plan is given up with it.
-  const free = whose === 'project' || (wait.kind === 'permission' && decision === 'deny' && !wait.card);
-  const wanted = wait.card && decision === 'deny' ? (['cancel'] as const) : deeds;
+  const free = whose === 'project' || (decision === 'deny' && !wait.card);
   const copied = given.theirWords?.trim();
   if (!free && !copied) return no(`Copy in \`their_words\` where they said it. ${LEFT}`);
-  const found = copied
-    ? groundOf(scope, task, { asked, deeds: free ? [] : wanted, toThis: isAnswerTo(scope, task, wait, asked) }, copied)
-    : undefined;
-  if (found && 'why' in found) return no(free ? found.why : `${found.why} ${LEFT}`);
+  const found = !free && copied ? await ground(asked, copied, operationOf(request, answer)) : undefined;
+  if (found && 'why' in found) return no(`${found.why} ${LEFT}`);
   // They are quoted in the task, where others may read them.
   if (found && saidPrivate(found.words)) return no(`These words say themselves that something is private. ${LEFT}`);
   if (!found && chat.ownDecisions() >= OWN_DECISIONS_MAX) {
@@ -224,6 +166,8 @@ export async function answerRequest(
     };
   }
   if (wait.kind === 'question' && !projectVault().mayInstruct(project, asked, task.taskId)) return no(LEFT);
+  // The reading took a moment: somebody may have answered.
+  if (host.waitsFor(task.taskId)?.id !== wait.id) return no('It does not wait for this any more.');
 
   const eventId = waitId(task.taskId, wait);
   const now = chat.now();
@@ -237,7 +181,7 @@ export async function answerRequest(
     at: now,
     state: 'begun',
   };
-  const event = { id: eventId, taskId: task.taskId, kind: wait.kind, at: now, detail: wait.text, by: asked };
+  const event = { id: eventId, taskId: task.taskId, kind: wait.kind, at: now, detail: wait.text };
   chat.decide(event, decided);
   const settle = (state: 'done' | 'lost', why?: string): Answered => {
     chat.decide(event, { ...decided, state });
@@ -247,7 +191,7 @@ export async function answerRequest(
     const done = await doAct(host, project, asked, YES_TO[wait.card][decision === 'approve' ? 'yes' : 'no'], task);
     return done.ok ? settle('done') : settle('lost', done.message);
   }
-  if (decision && wait.kind === 'permission') {
+  if (decision) {
     const done = await host.answerCall(task.taskId, wait.id, asked, decision, found?.words);
     return done.ok ? settle('done') : settle('lost', done.message);
   }
@@ -261,7 +205,7 @@ export async function answerRequest(
     task,
     answers: wait.id,
     decided: true,
-    ...(found && deeds.length ? { leave: found.words } : {}),
+    ...(found ? { leave: found.words } : {}),
   });
   return sent.state === 'refused' ? settle('lost', sent.message) : settle('done');
 }

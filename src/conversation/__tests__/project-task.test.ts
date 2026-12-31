@@ -132,6 +132,8 @@ describe('a task of a project, read beside its chat', () => {
     const { orderText } = await import('../../projects/chat/words');
     ask('a', { rawContent: orderText('Fix it\n\n---\nboth', 'Only the page.', 'ko'), clientRef: 'o-1' });
     say('b', { rawContent: 'Done.\n\nTwo files.' });
+    const approval = { quote: 'Merge it', at: 1, merge: ['https://github.com/example/shop/pull/12'] };
+    ask('y', { rawContent: orderText('Merge it', undefined, 'en', approval), clientRef: 'o-2' });
     // A request that a person copied into the task is what they wrote there.
     ask('p', { rawContent: `${orderText('Old', 'x', 'en')}\nDoes this still apply?`, clientRef: 'pj-1' });
     ask('c', { rawContent: '# Go on\nwith the goal', origin: { by: 'system' }, userId: undefined });
@@ -153,13 +155,16 @@ describe('a task of a project, read beside its chat', () => {
         ref: 'o-1',
       }),
       expect.objectContaining({ id: 'b', by: 'task', text: 'Done.\n\nTwo files.' }),
+      expect.objectContaining({ id: 'y', text: 'Merge it', approved: expect.stringContaining('/pull/12') }),
       expect.objectContaining({ id: 'p', text: expect.stringMatching(/^\[From the project chat\][\s\S]*apply\?$/) }),
       expect.objectContaining({ id: 'c', by: 'host', text: 'Go on' }),
       expect.objectContaining({ id: 'f', by: 'host', compact: 'stopped', ref: 'pj-9' }),
       expect.not.objectContaining({ ref: 'pj-8' }),
     ]);
     Object.assign(session as object, { activityState: 'working' });
-    expect((await read()).body.posts.pop()).toMatchObject({ compact: 'running' });
+    const again = (await read()).body.posts;
+    expect(again.pop()).toMatchObject({ compact: 'running' });
+    expect(again[0]).not.toHaveProperty('approved');
   });
 
   it('the newest page; the ones before one; what is new since one, or the newest page when that is not known', async () => {

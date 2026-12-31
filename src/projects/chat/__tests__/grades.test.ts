@@ -1,0 +1,36 @@
+import { describe, expect, it } from 'vitest';
+import { cannotBeUndone, isOrdinaryCall } from '../grades';
+
+describe('whose it is to answer', () => {
+  it.each([
+    'PR #12를 머지할까요?',
+    '지금 배포할까요?',
+    'Delete the old table?',
+    'main에 강제로 올릴까요?',
+    '환불 메일을 보낼까요?',
+    'Restart production now?',
+  ])('“%s” is its person’s', (question) => expect(cannotBeUndone(question)).toBe(true));
+
+  it.each([
+    '버튼을 파란색으로 할까요?',
+    'Which name fits better, Cart or Basket?',
+    '테스트를 먼저 쓸까요?',
+  ])('“%s” is the project’s', (question) => {
+    expect(cannotBeUndone(question)).toBe(false);
+    // The task says itself that there is no way back.
+    expect(cannotBeUndone(question, false)).toBe(true);
+  });
+
+  it('a task that calls a merge harmless does not make it so', () => {
+    expect(cannotBeUndone('Merge it?', true)).toBe(true);
+  });
+
+  it('a call only when all of it was read, it can be undone, and the bot’s own look finds it right', () => {
+    const call = { input: 'npm ci', advice: 'approve' as const };
+    expect(isOrdinaryCall(call)).toBe(true);
+    expect(isOrdinaryCall({ ...call, truncated: true })).toBe(false);
+    expect(isOrdinaryCall({ ...call, irreversible: 'pr-merge' })).toBe(false);
+    expect(isOrdinaryCall({ input: 'npm ci' })).toBe(false);
+    expect(isOrdinaryCall({ input: 'x', advice: 'deny' })).toBe(false);
+  });
+});

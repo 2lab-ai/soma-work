@@ -9,7 +9,7 @@ import type { ProjectBoard, ProjectTaskView } from '../board';
 import type { OutsideTask } from '../outside';
 import type { Project } from '../vault';
 import type { Ask, TaskNow } from './acts';
-import type { PermissionCall } from './leave';
+import type { PermissionCall } from './grades';
 import type { ChatFile, ChatOrder, ChatPost, ChatResult } from './store';
 
 /** What became of an order. `unknown`: no answer in time; it may still arrive, so it is not given again. */
@@ -34,8 +34,12 @@ export interface TaskWait {
   told?: true;
   /** A question whose answer the task itself says can, or cannot, be taken back. */
   reversible?: boolean;
-  /** No call of a tool: whether the task's goal goes on, or its plan may start. */
+  /** The answers a question offers. */
+  choices?: string[];
+  /** A permission for no call of its: that its goal goes on, or that its plan starts. */
   card?: 'goal' | 'plan';
+  /** Other permissions it waits for as well. */
+  more?: { id: string; text: string }[];
 }
 
 /** What came of the project's answer to a permission. */
@@ -43,6 +47,12 @@ export type PermissionAnswered = { ok: true } | { ok: false; gone?: true; messag
 
 /** What a route said. `message`: why not, in the words of the page. */
 export type Asked = { ok: true; body: Record<string, unknown> } | { ok: false; message: string };
+
+/**
+ * Whoever is at the page answers there: only what waits longer than this is told in Slack, and shown on the page though
+ * the project has not looked at it.
+ */
+export const REMIND_AFTER_MS = 60_000;
 
 /** A task that waits for a person, as they are told of it. A permission's own words are read where it is given. */
 export interface Reminder {
@@ -52,9 +62,34 @@ export interface Reminder {
   text?: string;
 }
 
-/** Whether an order is what the task waits for: the answer to this very question, or work when it asks nothing. */
+/** One thing a task waits to be permitted, as far as the host has to know it to hold a person's words against it. */
+export interface TaskPermit extends Pick<TaskWait, 'id' | 'text' | 'at' | 'card'> {
+  /** The one person who may, where it is one. */
+  by?: string;
+  /** What it would do cannot be undone. */
+  irreversible?: true;
+  /** The bot's own look at the call says no: it runs only when that is read in the task, and answered twice. */
+  advisedAgainst?: true;
+  /** The call, whole. It may hold a secret: it is compared, and neither the model nor a page gets it. */
+  call?: { tool: string; input: unknown };
+}
+
+/** Who said yes, in which words (for the task's record), and whether it still holds: asked again right before it counts. */
+export interface SpokenYes {
+  userId: string;
+  quote: string;
+  stands(): boolean;
+}
+
+/**
+ * Whether an order is what the task waits for: the answer to this very question, or work when it asks nothing. A task
+ * that waits for a permission is in the middle of a turn: work goes in, and is read once that goes on.
+ */
 export const fitsWait = ({ answers }: Pick<ChatOrder, 'answers'>, wait: TaskWait | undefined): boolean =>
-  wait ? wait.kind === 'question' && wait.id === answers : answers === undefined;
+  wait?.kind === 'question' ? wait.id === answers : answers === undefined && !wait?.card;
+
+/** The effort of `ChatHost.ask`. */
+export const ASK_EFFORT = 'low';
 
 export interface ChatFileData extends ChatFile {
   data: Buffer;
@@ -88,6 +123,13 @@ export interface ChatHost {
   madeBy(taskId: string): ChatResult[];
   /** All it waits with; the first is the one that is answered first. */
   waitsOf(taskId: string): TaskWait[];
+  /** All it waits to be permitted now, the oldest first. */
+  permitsOf(taskId: string): Promise<TaskPermit[]>;
+  /**
+   * A person's yes to one of them: what a press on the task's card does, with everything that is asked there. The answer
+   * is why not.
+   */
+  permit(taskId: string, permit: TaskPermit, yes: SpokenYes): Promise<string | undefined>;
   /** The task's last whole answer. Throws when it cannot be read. */
   lastAnswer(taskId: string): Promise<{ text: string; clipped: boolean } | undefined>;
   /** What was last said to it, by whom, the newest last. Throws when it cannot be read. */
@@ -101,7 +143,13 @@ export interface ChatHost {
     files: readonly ChatFileData[],
     goes: (channelId: string) => string | undefined,
   ): Promise<OrderSent>;
-  sendToTask(project: Project, order: ChatOrder, files: readonly ChatFileData[]): Promise<OrderSent>;
+  /** `stands`: asked again right before it goes in; no, and it does not. */
+  sendToTask(
+    project: Project,
+    order: ChatOrder,
+    files: readonly ChatFileData[],
+    stands: () => boolean,
+  ): Promise<OrderSent>;
   /** Whether an order the bot died over arrived. */
   findOrder(project: Project, order: ChatOrder): Promise<{ taskId?: string; threadKey?: string } | undefined>;
   /** Bring a closed task back, with its conversation. */
@@ -125,6 +173,12 @@ export interface ChatHost {
   reads(project: Project, userId: string, task: ProjectTaskView): boolean;
   /** Tell a person in Slack, in one message, what waits for them. Asked once for each wait, whatever comes of it. */
   remind(project: Project, userId: string, waits: readonly Reminder[]): Promise<void>;
+  /** A question of a few lines to the project's model, with no tool and nothing the chat has read. A person waits for it. */
+  ask(
+    project: Project,
+    userId: string,
+    question: Pick<HostToolTurnInput, 'systemPrompt' | 'signal'> & { text: string },
+  ): Promise<HostToolTurnResult>;
   /** Something a page shows of the chat changed. */
   changed(projectId: string): void;
   /** The reply that is being written grew. */
