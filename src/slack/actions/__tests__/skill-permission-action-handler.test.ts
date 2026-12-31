@@ -80,9 +80,13 @@ describe('SkillPermissionActionHandler', () => {
   });
 
   it("allow-skill: a dashboard send's replay carries its ref (#785)", async () => {
-    h.getReq.mockReturnValue({ ...invokeReq, dashboardClientRef: 'optimistic-1-ab' });
+    h.getReq.mockReturnValue({ ...invokeReq, dashboardClientRef: 'optimistic-1-ab', meantFor: { task: 't1' } });
     await handler.handleAction(body(VALUE_KIND_PERM_ALLOW_SKILL), respond);
-    expect(messageHandler.mock.calls[0][0]).toMatchObject({ user: 'U0A', dashboardClientRef: 'optimistic-1-ab' });
+    expect(messageHandler.mock.calls[0][0]).toMatchObject({
+      user: 'U0A',
+      dashboardClientRef: 'optimistic-1-ab',
+      meantFor: { task: 't1' },
+    });
   });
 
   it('allow-all: persists all-skills grant', async () => {

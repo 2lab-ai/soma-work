@@ -231,6 +231,8 @@ export function projectView(viewer: ProjectViewer, seen: SeenProject, boardOf: B
   return {
     project: projectJson(project, seen),
     owner: { id: project.ownerId, name: ownerNameOf(project.ownerId) },
+    /** Whose view it is: what is written on the page is theirs. */
+    ...(viewer.userId ? { me: viewer.userId } : {}),
     can: {
       own: isOwner,
       inside,

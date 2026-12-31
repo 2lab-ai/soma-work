@@ -238,12 +238,66 @@ describe('SlackHandler — a project’s task', () => {
     });
   });
 
+  describe('an answer that was held for the owner’s word', () => {
+    const open = () => ({
+      waitingForChoice: true,
+      pendingQuestion: { type: 'user_choice', question: 'Which?' },
+      pendingChoice: { kind: 'single', turnId: 'turn-1', createdAt: 1 },
+    });
+    const answer = (text: string, ts: string) => message({ ts, text, meantFor: { question: 'turn-1:1' } });
+
+    it('is the answer whatever it says, and the first one let in is the one', async () => {
+      session.actionPanel = open();
+      const held = heldTurn();
+      const both = ['help', '2'].map((text, n) => handler.handleMessage(answer(text, `900.02${n}`), say));
+      await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(1));
+      expect(turn.mock.calls[0][0]).toContain('help');
+      expect(inner.inputProcessor.routeCommand).not.toHaveBeenCalled();
+      expect(session.actionPanel.pendingQuestion).toBeUndefined();
+      expect(told()).toEqual([expect.stringContaining('전하지 않았습니다')]);
+      expect([steerTurn.mock.calls.length, queued().length]).toEqual([0, 0]);
+      held.finish();
+      await Promise.all(both);
+      expect(turn).toHaveBeenCalledTimes(1);
+    });
+
+    it('that nothing kept leaves its question open', async () => {
+      session.actionPanel = open();
+      vi.spyOn(inner.followupDispatcher, 'runInitial').mockReturnValue({ status: 'failed', detail: 'disk' });
+      await expect(handler.handleMessage(answer('1', '900.021'), say)).rejects.toThrow();
+      expect(session.actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
+    });
+  });
+
+  it('a next step gives way to a question that was asked since, and is not put aside at a shutdown', async () => {
+    vi.spyOn(turnsLeft, 'isLastSaid').mockResolvedValue(true);
+    const step = () => message({ meantFor: { task: TASK, after: 'turn-1' } });
+    session.actionPanel = { pendingQuestion: { type: 'user_choice', question: 'Which?' } };
+    await handler.handleMessage(step(), say);
+    expect([turn.mock.calls.length, told().length]).toEqual([0, 1]);
+    session.actionPanel = undefined;
+    inner.followupShutdownPreparing = true;
+    await handler.handleMessage(step(), say);
+    expect([queued().length, told().length]).toEqual([0, 2]);
+    inner.followupShutdownPreparing = false;
+  });
+
+  it('a command that fails is not called answered', async () => {
+    resetInstructionProgressForTests();
+    inner.inputProcessor.routeCommand.mockResolvedValueOnce({ handled: true, error: 'Slack said no' });
+    await handler.handleMessage(message({ text: 'help', dashboardClientRef: 'pj-0a1b2f' }), say).catch(() => {});
+    expect(instructionProgressOf(KEY)).toMatchObject({ stage: 'not-delivered' });
+    expect(session.answeredSends).toBeUndefined();
+  });
+
   it('a command that takes a message whole leaves no word of a turn that never came', async () => {
     resetInstructionProgressForTests();
     inner.inputProcessor.routeCommand.mockResolvedValueOnce({ handled: true });
     await handler.handleMessage(message({ text: '/compact', dashboardClientRef: 'pj-0a1b2d' }), say);
     expect(turn).not.toHaveBeenCalled();
     expect(instructionProgressOf(KEY)).toMatchObject({ stage: 'answered' });
+    // Kept with the session: sent again after a restart, it would run twice.
+    expect(session.answeredSends).toEqual([{ ref: 'pj-0a1b2d', by: OWNER }]);
   });
 
   it('a skill that waits for its owner’s word is asked for: what asked for it did not fail', async () => {

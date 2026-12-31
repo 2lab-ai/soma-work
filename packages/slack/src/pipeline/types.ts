@@ -395,6 +395,8 @@ export interface SessionInitResult {
   abortController: AbortController;
   /** Set to true when channel routing advisory was shown. Caller should halt. */
   halted?: boolean;
+  /** Halted because the task the message was written to (`meantFor.task`) is gone: nothing was made or changed. */
+  outdated?: true;
   /**
    * The dispatcher's work size estimate for this new session's first input (`small` = one task or
    * less, about 10 minutes). Present only when this call ran the dispatch and the model gave one.

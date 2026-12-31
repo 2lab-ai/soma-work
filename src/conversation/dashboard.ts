@@ -264,6 +264,7 @@ import type {
   SessionProcessDetail,
   SessionProcessUsage,
 } from '../process-monitor/types';
+import { hasAnswered } from '../session/answered-sends';
 
 const logger = new Logger('Dashboard');
 
@@ -2288,14 +2289,18 @@ async function sentAlready(
   if (held?.state === 'approved' && Date.now() - (held.decidedAt ?? 0) < LET_IN_MS) {
     return { ok: true, pendingApproval: true };
   }
+  const line = getActiveUserTaskQueue()?.queue;
+  if (line?.tookOut(key, ref)) throw new InstructionRefusedError(409, '대기열에서 뺀 지시라 다시 보내지 않았습니다');
   // Its turn is on the way: it has left the line, and the conversation does not have it yet.
   const stage = instructionStagesOf(key).find((each) => each.ref === ref)?.stage;
-  if (stage === 'answered') return { ok: true, answer: 'thread' };
-  if (stage && ON_ITS_WAY.has(stage)) return { ok: true };
+  if (stage === 'answered' || hasAnswered(session, { ref, by: sender })) return { ok: true, answer: 'thread' };
+  // The model never had it, though it is on record: it goes again.
+  if (stage === 'not-delivered') return undefined;
+  if (stage && ON_ITS_WAY.has(stage) && (stage !== 'queued' || line?.waitsAs(key, ref) !== false)) return { ok: true };
   const waits = _followupHandler?.view(key)?.items ?? [];
   const item = waits.find((each) => each.message.dashboardClientRef === ref);
   if (item?.state === 'cancelled') throw new InstructionRefusedError(409, '대기열에서 뺀 지시라 다시 보내지 않았습니다');
-  if (item || getActiveUserTaskQueue()?.queue.waitsAs(key, ref)) return { ok: true };
+  if (item || line?.waitsAs(key, ref)) return { ok: true };
   const id = session.conversationId;
   const turns = id ? (await getConversation(id))?.turns : undefined;
   // Not to be told from one that is new: it is kept where it was written, to be sent again.
@@ -4038,6 +4043,11 @@ export function liveTaskOf(sessionKey: string): ConversationSession | undefined 
   return session && !session.terminated ? session : undefined;
 }
 
+/** The number of the turn that runs in the session, or ran last. */
+export function turnOf(sessionKey: string): number | undefined {
+  return _followupHandler?.view(sessionKey)?.turnEpoch;
+}
+
 /** What `userId` sent to the session that waits, or waited, for its owner's word, by the number the page gave it. */
 export function heldSendsOf(
   sessionKey: string,
@@ -4048,8 +4058,9 @@ export function heldSendsOf(
   // Let in, and then nothing kept it, or a command took it and answered in the thread.
   const stages = new Map(instructionStagesOf(sessionKey).map(({ ref, stage }) => [ref, stage]));
   const cameTo = { refused: 'lost', answered: 'answered' } as const;
+  const session = getAllSessions().get(sessionKey);
   return held.map((each) => {
-    const stage = stages.get(each.ref);
+    const stage = hasAnswered(session, { ref: each.ref, by: userId }) ? 'answered' : stages.get(each.ref);
     return each.state === 'approved' && (stage === 'refused' || stage === 'answered')
       ? { ...each, state: cameTo[stage] }
       : each;
@@ -6066,7 +6077,7 @@ export async function registerDashboardRoutes(
     },
   );
 
-  server.post<{ Params: { key: string }; Body: { pauseGoalId?: unknown; task?: unknown } | undefined }>(
+  server.post<{ Params: { key: string }; Body: { pauseGoalId?: unknown; task?: unknown; turn?: unknown } | undefined }>(
     '/api/dashboard/session/:key/stop',
     { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
     async (request, reply) => {
@@ -6085,6 +6096,12 @@ export async function registerDashboardRoutes(
       const task = _getSessionsFn?.()?.get(originalKey);
       if (request.body?.task !== undefined && request.body.task !== task?.taskId) {
         reply.status(409).send({ error: '그사이 이 스레드에서 다른 작업이 시작되어 멈추지 않았습니다' });
+        return;
+      }
+      // What was running when it was pressed has ended, and something else runs: that is not what is stopped.
+      const { turn } = request.body ?? {};
+      if (turn !== undefined && turn !== turnOf(originalKey)) {
+        reply.status(409).send({ error: '그사이 하던 일이 끝나고 다른 일이 시작되어 멈추지 않았습니다' });
         return;
       }
       // A plain stop while a goal runs would not hold (the goal starts its next turn): a card that did not ask (its
@@ -6390,8 +6407,8 @@ export async function registerDashboardRoutes(
         if (stage === 'refused') {
           throw new InstructionRefusedError(409, '이 작업의 대기열에 넣지 못했습니다. 하던 일이 끝난 뒤 다시 보내 주세요');
         }
-        // It ended before the model had it, and the conversation has nothing of it either.
-        if (ref && stage === 'not-delivered' && !(await sentAlready(originalKey, session, ref, sender))) {
+        // It ended before the model had it.
+        if (stage === 'not-delivered') {
           throw new InstructionRefusedError(409, '작업이 이 지시를 받기 전에 멈췄습니다. Slack 스레드에서 이유를 확인하고 다시 보내 주세요');
         }
         if (stage === 'same-work') return { ok: true, sameWork: true };
