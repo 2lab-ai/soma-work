@@ -13,6 +13,7 @@
  *   DASHBOARD_JWT_SECRET=secret npx tsx scripts/projects-page-server.ts
  */
 
+import { randomUUID } from 'node:crypto';
 import { useScratchFolder } from './scratch-folder';
 
 const OWNER = 'U0PROJECTS';
@@ -147,7 +148,7 @@ async function main() {
     s.activityState = 'working';
   });
   const { PERMISSION_PROMPT_KIND, sharedStore } = await import('somalib/permission/shared-store');
-  await sharedStore.storePendingApproval('example-permission', {
+  await sharedStore.storePendingApproval('approval_example', {
     kind: PERMISSION_PROMPT_KIND,
     tool_name: 'Bash',
     input: { command: 'npm publish --dry-run' },
@@ -338,9 +339,9 @@ async function main() {
     restore: (archived) => registry.restoreArchivedSession(archived, `/tmp/${OWNER}/session_1`),
     taskIdAt: (key) => registry.getSessionByKey(key)?.taskId,
   });
-  dashboard.setDashboardCommandHandler(async (key, message) => {
+  dashboard.setDashboardCommandHandler(async (key, message, _files, _by, clientRef) => {
     console.log(`COMMAND ${JSON.stringify({ key, message })}`);
-    await works(key, message);
+    await works(key, message, clientRef);
   });
   const newTasks = {
     context: async () => ({
@@ -427,6 +428,8 @@ async function main() {
       : '1. 주문 취소가 두 번 눌리면 환불이 두 번 나갑니다 (refund.ts).\n2. 주문 목록의 페이지 크기에 상한이 없습니다.';
     return `리뷰를 마쳤습니다. 코드는 바꾸지 않았습니다. 찾은 것:\n${found}`;
   };
+  /** The answers on their way, by the session: a stop calls them off. */
+  const answers = new Map<string, NodeJS.Timeout>();
   /** A stand-in for the agent in a thread: it takes the message, works for a while and answers. */
   async function works(key: string, text: string, clientRef?: string): Promise<void> {
     const session = registry.getSessionByKey(key);
@@ -445,7 +448,8 @@ async function main() {
     session.lastActivity = new Date();
     recordProjectTask(session, key);
     dashboard.broadcastSessionUpdate();
-    setTimeout(() => {
+    clearTimeout(answers.get(key));
+    const answer = setTimeout(() => {
       const said = saidOf(session.title ?? '', text);
       finals.set(conversationId, said);
       recorder.recordAssistantTurn(conversationId, said);
@@ -455,7 +459,8 @@ async function main() {
       recordProjectTask(session, key);
       dashboard.broadcastSessionUpdate();
       tellProjectChat(session, { outcome: 'completed' });
-    }, TASK_MS).unref();
+    }, TASK_MS);
+    answers.set(key, answer.unref());
   }
 
   type Think = Parameters<Parameters<typeof createChatHost>[0]['think']>[0];
@@ -531,6 +536,57 @@ async function main() {
       due = undefined;
       chats.look();
     }, 500);
+  });
+
+  // What was said in the tasks: from one short exchange to a long conversation with a table and code in it.
+  recorder.setOnTurnRecordedCallback(dashboard.broadcastConversationUpdate);
+  const { orderText } = await import('../src/projects/chat/words');
+  const stepOf = (step: number) =>
+    `${step}단계를 마쳤습니다.\n\n- \`src/checkout/step-${step}.tsx\`에서 주소와 수단을 한 화면으로 옮겼습니다.\n- 테스트 ${step * 3}개를 더했고 모두 통과합니다.\n\n| 화면 | 전 | 후 |\n|---|---|---|\n| 이탈률 | 41% | ${41 - step}% |\n| 단계 | 3 | 1 |\n\n\`\`\`ts\nexport const step = ${step};\n\`\`\`\n\n다음은 ${step + 1}단계입니다.`;
+  for (const record of vault.tasks(project.id)) {
+    const session = registry.getSessionByTaskId(record.taskId);
+    if (!session || session.conversationId) continue;
+    session.conversationId = recorder.createConversation(
+      session.channelId,
+      session.threadTs ?? '',
+      OWNER,
+      names[OWNER],
+      session.title,
+    );
+    const id = session.conversationId;
+    const first = orderText(session.initialInstruction ?? '', '다른 작업과 파일이 겹치지 않습니다.');
+    // Put there as they are: an answer that is recorded is summarised by a model, and these are only an example.
+    const turns = (await recorder.getConversation(id))?.turns ?? [];
+    const put = (role: 'user' | 'assistant', rawContent: string) =>
+      void turns.push({
+        id: randomUUID(),
+        role,
+        timestamp: Date.now(),
+        rawContent,
+        ...(role === 'user' ? { userName: names[OWNER], userId: OWNER } : { summarized: true }),
+      });
+    put('user', first);
+    const long = record.title === '카드사별 할부 규칙 조사' ? 30 : 1;
+    for (let step = 1; step <= long; step += 1) {
+      if (step > 1) put('user', `${step}단계도 이어서 해 줘`);
+      put('assistant', stepOf(step));
+    }
+    recordProjectTask(session, keyOf(record.taskId) as string);
+  }
+  dashboard.setDashboardChoiceAnswerHandler(async (key, _id, label) => void (await works(key, label)));
+  dashboard.setDashboardPermissionAnswerHandler(async ({ approvalId }) => {
+    const { sharedStore } = await import('somalib/permission/shared-store');
+    const pending = await sharedStore.getPendingApproval(approvalId);
+    if (!pending) return { ok: false, reason: 'not_found' };
+    await sharedStore.deletePendingApproval(approvalId);
+    await dashboard.refreshPendingPermissions();
+    dashboard.broadcastSessionUpdate();
+    return { ok: true, pending, disabledRuleIds: [] };
+  });
+  dashboard.setDashboardStopHandler(async (key) => {
+    clearTimeout(answers.get(key));
+    const session = registry.getSessionByKey(key);
+    if (session) session.activityState = 'idle';
   });
 
   // What was said before, unless the folder has it already.

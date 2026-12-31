@@ -12,6 +12,8 @@ vi.mock('../slack/autoskill-fire', () => ({ buildAutoskillFire: vi.fn(() => null
 
 import type { FollowupQueueSnapshot } from '@soma/slack/followup-queue';
 import { resetAdminUsersCache } from '../admin-utils';
+import { instructionProgressOf, resetInstructionProgressForTests } from '../conversation/instruction-progress';
+import * as turnsLeft from '../conversation/turns-left';
 import { InstructionApprovals } from '../instruction-approval';
 import { getMetricsEmitter } from '../metrics/event-emitter';
 import { archiveProject, setTaskSessions } from '../projects/lifecycle';
@@ -197,6 +199,126 @@ describe('SlackHandler — a project’s task', () => {
     await handler.handleMessage(message(), say);
     expect(turn).toHaveBeenCalledTimes(1);
     expect(told()).toEqual([]);
+  });
+
+  describe('what a message was written to is asked again when it is taken', () => {
+    const asked = (turnId: string) => ({ pendingChoice: { turnId, createdAt: 1 } });
+
+    it('the same task and the same question: it goes in', async () => {
+      session.actionPanel = asked('turn-1');
+      await handler.handleMessage(message({ meantFor: { task: TASK, question: 'turn-1:1' } }), say);
+      expect(turn).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['another task has the thread', { task: 'task_b' }],
+      ['another question is asked', { question: 'turn-0:1' }],
+      ['the answer it goes on from is not the last', { after: 'turn-9' }],
+      ['its question was answered', { question: 'turn-5:' }],
+    ])('%s: it does not, and the thread says so', async (_name, meantFor) => {
+      resetInstructionProgressForTests();
+      // The turn that asked keeps its number after the answer.
+      session.actionPanel =
+        'question' in meantFor && meantFor.question === 'turn-5:' ? { questionTurnId: 'turn-5' } : asked('turn-1');
+      await handler.handleMessage(message({ meantFor, dashboardClientRef: 'pj-0a1b2c' }), say);
+      expect(turn).not.toHaveBeenCalled();
+      expect(told()).toEqual([expect.stringContaining('전하지 않았습니다')]);
+      expect(instructionProgressOf(KEY)).toMatchObject({ stage: 'refused' });
+    });
+
+    it('also into a turn that runs', async () => {
+      const { end } = await startTurn();
+      await handler.handleMessage(message({ ts: '900.012', meantFor: { task: 'task_b' } }), say);
+      // Nor a next step: what runs there is newer than the answer that offered it.
+      vi.spyOn(turnsLeft, 'isLastSaid').mockResolvedValue(true);
+      await handler.handleMessage(message({ ts: '900.013', meantFor: { task: TASK, after: 'turn-1' } }), say);
+      expect([steerTurn.mock.calls.length, queued().length]).toEqual([0, 0]);
+      await end();
+      expect(turn).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('an answer that was held for the owner’s word', () => {
+    const open = () => ({
+      waitingForChoice: true,
+      pendingQuestion: { type: 'user_choice', question: 'Which?' },
+      pendingChoice: { kind: 'single', turnId: 'turn-1', createdAt: 1 },
+    });
+    const answer = (text: string, ts: string) => message({ ts, text, meantFor: { question: 'turn-1:1' } });
+
+    it('is the answer whatever it says, and the first one let in is the one', async () => {
+      session.actionPanel = open();
+      const held = heldTurn();
+      const both = ['help', '2'].map((text, n) => handler.handleMessage(answer(text, `900.02${n}`), say));
+      await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(1));
+      expect(turn.mock.calls[0][0]).toContain('help');
+      expect(inner.inputProcessor.routeCommand).not.toHaveBeenCalled();
+      expect(session.actionPanel.pendingQuestion).toBeUndefined();
+      expect(told()).toEqual([expect.stringContaining('전하지 않았습니다')]);
+      expect([steerTurn.mock.calls.length, queued().length]).toEqual([0, 0]);
+      held.finish();
+      await Promise.all(both);
+      expect(turn).toHaveBeenCalledTimes(1);
+    });
+
+    it('that nothing kept leaves its question open', async () => {
+      session.actionPanel = open();
+      vi.spyOn(inner.followupDispatcher, 'runInitial').mockReturnValue({ status: 'failed', detail: 'disk' });
+      await expect(handler.handleMessage(answer('1', '900.021'), say)).rejects.toThrow();
+      expect(session.actionPanel).toMatchObject({ waitingForChoice: true, pendingQuestion: { question: 'Which?' } });
+    });
+  });
+
+  it('a next step gives way to a question that was asked since, and is not put aside at a shutdown', async () => {
+    vi.spyOn(turnsLeft, 'isLastSaid').mockResolvedValue(true);
+    const step = () => message({ meantFor: { task: TASK, after: 'turn-1' } });
+    session.actionPanel = { pendingQuestion: { type: 'user_choice', question: 'Which?' } };
+    await handler.handleMessage(step(), say);
+    expect([turn.mock.calls.length, told().length]).toEqual([0, 1]);
+    session.actionPanel = undefined;
+    inner.followupShutdownPreparing = true;
+    await handler.handleMessage(step(), say);
+    expect([queued().length, told().length]).toEqual([0, 2]);
+    inner.followupShutdownPreparing = false;
+  });
+
+  it('a command that fails is not called answered', async () => {
+    resetInstructionProgressForTests();
+    inner.inputProcessor.routeCommand.mockResolvedValueOnce({ handled: true, error: 'Slack said no' });
+    await handler.handleMessage(message({ text: 'help', dashboardClientRef: 'pj-0a1b2f' }), say).catch(() => {});
+    expect(instructionProgressOf(KEY)).toMatchObject({ stage: 'not-delivered' });
+    expect(session.answeredSends).toBeUndefined();
+  });
+
+  it('a command that takes a message whole leaves no word of a turn that never came', async () => {
+    resetInstructionProgressForTests();
+    inner.inputProcessor.routeCommand.mockResolvedValueOnce({ handled: true });
+    await handler.handleMessage(message({ text: '/compact', dashboardClientRef: 'pj-0a1b2d' }), say);
+    expect(turn).not.toHaveBeenCalled();
+    expect(instructionProgressOf(KEY)).toMatchObject({ stage: 'answered' });
+    // Kept with the session: sent again after a restart, it would run twice.
+    expect(session.answeredSends).toEqual([{ ref: 'pj-0a1b2d', by: OWNER }]);
+  });
+
+  it('a skill that waits for its owner’s word is asked for: what asked for it did not fail', async () => {
+    resetInstructionProgressForTests();
+    inner.inputProcessor.routeCommand.mockResolvedValueOnce({ handled: true, awaitingPermission: true });
+    await handler.handleMessage(message({ text: '$other:skill', dashboardClientRef: 'pj-0a1b2e' }), say);
+    expect(instructionProgressOf(KEY)).toMatchObject({ stage: 'answered' });
+  });
+
+  it('messages let in together keep their order', async () => {
+    const held = heldTurn();
+    steerTurn.mockReturnValue(false);
+    const both = [
+      handler.handleMessage(message({ ts: '900.011', text: 'first', meantFor: { task: TASK } }), say),
+      handler.handleMessage(message({ ts: '900.012', text: 'second' }), say),
+    ];
+    await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(1));
+    expect(turn.mock.calls[0][0]).toContain('first');
+    held.finish();
+    await Promise.all(both);
+    expect(turn.mock.calls[1][0]).toContain('second');
   });
 
   describe('what the disk knows of a turn that runs', () => {

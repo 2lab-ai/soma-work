@@ -488,6 +488,30 @@ describe('UserTaskQueue.cancel and reads', () => {
     expect(h.queue.usersWaiting()).toEqual(['U1']);
   });
 
+  it('waitsAs: any of the messages that wait for a thread is found by its page’s number', () => {
+    const h = harness();
+    h.running.set('U1', [taskA]);
+    for (const n of [1, 2]) {
+      h.queue.gate(
+        input({ message: { user: 'U1', channel: 'C1', ts: `2.${n}`, text: `${n}`, dashboardClientRef: `pj-${n}` } }),
+      );
+    }
+    expect(['pj-1', 'pj-2', 'pj-3'].map((ref) => h.queue.waitsAs('C1:2.0', ref))).toEqual([true, true, false]);
+    expect(h.queue.waitsAs('C1:3.0', 'pj-1')).toBe(false);
+  });
+
+  it('tookOut: a message that was cancelled is known by its number, also after a restart, until it stands in line again', () => {
+    const h = harness();
+    h.running.set('U1', [taskA]);
+    const sent = { message: { user: 'U1', channel: 'C1', ts: '2.1', text: 'a', dashboardClientRef: 'pj-1' } };
+    h.queue.gate(input(sent));
+    expect(h.queue.waitingFor('C1:2.0', 'U1').map(({ id }) => id)).toEqual(['t1']);
+    expect([h.queue.waitingFor('C1:2.0', 'U2'), h.queue.tookOut('C1:2.0', 'pj-1')]).toEqual([[], false]);
+    h.queue.cancel('t1', 'U1');
+    expect([h.queue.tookOut('C1:2.0', 'pj-1'), h.queue.tookOut('C1:3.0', 'pj-1')]).toEqual([true, false]);
+    expect(h.queue.snapshot().records?.pop()).toMatchObject({ end: 'cancelled', ref: 'pj-1' });
+  });
+
   it('setNotice remembers where the Slack notice is', () => {
     const h = harness();
     h.running.set('U1', [taskA]);

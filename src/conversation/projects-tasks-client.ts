@@ -70,6 +70,7 @@ function ppPaint() {
   crPaint();
   usPaint();
   pjMeasureClamps();
+  tsWarmRows();
 }
 
 // ── The projects beside it ──
@@ -207,6 +208,8 @@ PJ_ACTS.ppReopen = async function (btn) {
   await pjRefresh();
   pjToast({ title: '작업을 다시 열었습니다', description: '하던 대화가 이어집니다. 작업 폴더의 파일은 되돌아오지 않습니다', tone: 'success', duration: 6000 });
   tsOpen(String(r.data.taskId || id));
+  // Under the number it had it was open already, as a closed one.
+  tsRead();
 };
 
 // ── Settings, archiving and deleting ──
@@ -291,22 +294,39 @@ function ppStep(by) {
   var at = 0;
   for (var i = 0; i < tabs.length; i++) if (tabs[i].getAttribute('aria-selected') === 'true') at = i;
   var next = tabs[(at + by + tabs.length) % tabs.length];
-  if (next) ppTab(next.getAttribute('data-tab'), true);
+  if (!next) return;
+  ppGo(next.getAttribute('data-tab'), true);
+}
+// Another tab, by a press or by its keys: it leaves the task that is open, and the address says so.
+function ppGo(id, focus) {
+  var to = id === 'chat' || (id === 'tasks' && PP_WIDE.matches) ? '' : id;
+  // Back to where the task was opened from: its step is undone, not followed by another of the same.
+  var back = !!_ts.id && _ts.from === to;
+  if (_ts.id) tsHide();
+  ppTab(id, focus);
+  if (back) history.back();
+  else ppHash(to);
 }
 PJ_ACTS.ppTab = function (el) {
   var id = el.getAttribute('data-tab');
-  // The tab again goes back from the task that is open to the list.
-  if (id === 'tasks' && _ts.id) tsClose();
-  ppTab(id);
-  ppHash(id === 'chat' || (id === 'tasks' && PP_WIDE.matches) ? '' : id);
+  // The tab again goes back from the task that is open to the list, as its own way back does. Any other leaves it.
+  if (_ts.id && id === 'tasks') { tsClose(); return; }
+  ppGo(id);
 };
-function ppHash(what) {
-  try { history.replaceState(null, '', location.pathname + (what ? '#' + what : '')); } catch (_e) {}
+// step: the browser's own way back leads to what was there before.
+// from: where a step of its own leads back to; the browser keeps it with the step, also for its way forward.
+function ppHash(what, step, from) {
+  try { history[step ? 'pushState' : 'replaceState'](step || (what.indexOf('task=') === 0 && typeof from === 'string') ? { from: from } : what === location.hash.slice(1) ? history.state : null, '', location.pathname + (what ? '#' + what : '')); } catch (_e) {}
 }
 // The address says what stands beside the chat: a tab, or a task (#task=<its number>).
 function ppFromHash() {
   var at = location.hash.slice(1);
-  if (at.indexOf('task=') === 0) { tsOpen(decodeURIComponent(at.slice(5))); return; }
+  if (at.indexOf('task=') === 0) {
+    var id = decodeURIComponent(at.slice(5));
+    if (id !== _ts.id) tsOpen(id);
+    return;
+  }
+  if (_ts.id) tsLeave();
   // What the instructions and the memory were under before.
   if (at === 'memory') at = 'context';
   ppTab(PP_TABS.indexOf(at) >= 0 ? at : 'chat');
@@ -335,8 +355,9 @@ function ppInit() {
     url: pjUrl(_pp.id),
     ws: '/ws/projects?id=' + encodeURIComponent(_pp.id),
     onView: ppOnView,
-    onMessage: chMessage,
-    onRead: chRead,
+    onMessage: function (m) { chMessage(m); tsMessage(m); },
+    onRead: function () { chRead(); if (_ts.told) tsLoad(_ts.told); },
+    onSocket: function () { tsTell(); if (_ts.told) tsLoad(_ts.told); },
     onGone: function () {
       if (_pp.left) return;
       _pp.left = true;

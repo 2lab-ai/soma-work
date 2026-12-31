@@ -3819,7 +3819,12 @@ describe('SlackHandler — follow-up queue host', () => {
       const first = scoped.handleMessage(message(), say());
       await tick();
       await scoped.handleMessage(message({ ts: '333.111', text: '첫 대기' }), say());
-      await scoped.handleMessage(message({ ts: '333.222', text: '넘치는 대기' }), say());
+      const ref = 'pj-00000000';
+      await scoped.handleMessage(message({ ts: '333.222', text: '넘치는 대기', dashboardClientRef: ref }), say());
+      // The page that sent it reads that nothing kept it.
+      const { instructionStagesOf } = await import('../conversation/instruction-progress');
+      const stages = instructionStagesOf(claudeHandler.getSessionKey('C1', '1'));
+      expect(stages.find((each) => each.ref === ref)?.stage).toBe('refused');
 
       const rejects = opsFor('reject');
       expect(rejects.some((metric: any) => metric.reason === 'capacity')).toBe(true);
@@ -4379,7 +4384,13 @@ describe('SlackHandler — follow-up queue host', () => {
       addReaction.mockRejectedValueOnce(new Error('reaction refused'));
       postSystemMessage.mockRejectedValueOnce(new Error('post refused'));
 
-      await handler.handleMessage(message({ ts: '555.999', text: '저장도 안 되는 지시' }), say());
+      const dashboardClientRef = 'pj-0099';
+      await handler.handleMessage(message({ ts: '555.999', text: '저장도 안 되는 지시', dashboardClientRef }), say());
+      // The page it was written on does not call it sent.
+      const { instructionStagesOf } = await import('../conversation/instruction-progress');
+      expect(instructionStagesOf(SESSION_KEY)).toContainEqual(
+        expect.objectContaining({ ref: dashboardClientRef, stage: 'refused' }),
+      );
 
       // Nothing durable, and both best-effort writes failed too — the only
       // trace left is the log, so it has to carry all three facts.

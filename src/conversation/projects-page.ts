@@ -219,6 +219,7 @@ body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; 
 .ch-text pre code { padding: 0; background: none; }
 .ch-text blockquote { padding-left: 12px; color: var(--text-secondary); box-shadow: inset 1px 0 0 var(--border-focus); }
 .ch-text .md-table { overflow-x: auto; }
+.ch-text table { border-collapse: collapse; }
 .ch-text :is(th, td) { padding: 6px 10px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
 .ch-plain { white-space: pre-wrap; }
 .ch-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12.5px; color: var(--ib-muted); }
@@ -277,11 +278,45 @@ span.ch-chip { padding-right: 12px; cursor: default; }
 /* ── A task beside the chat: it takes the pane whole ── */
 .pp.is-reading[data-tab="tasks"] .pp-side { padding: 0; overflow: hidden; }
 .ts:not([hidden]) { display: flex; flex-direction: column; height: 100%; }
-#ts-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--bg); }
-#ts-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-#ts-out { flex: none; margin-left: auto; }
+#ts-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 12px 8px 8px; border-bottom: 1px solid var(--border); background: var(--bg); }
+#ts-head > * { flex: none; }
+#ts-head #ts-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14.5px; font-weight: 650; }
+#ts-meta { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding-left: 36px; font-size: 12.5px; color: var(--ib-muted); font-variant-numeric: tabular-nums; }
+#ts-meta a { color: var(--text-secondary); }
+#ts-meta:empty, #ts-trouble:empty, #ts-about:empty, #ts-note:empty { display: none; }
 #ts-none { margin: 16px; }
-#ts-body { flex: 1; min-height: 0; }
+#ts-talk:not([hidden]) { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.ts-scroll { flex: 1; min-height: 0; padding: 16px; display: grid; align-content: start; grid-template-columns: minmax(0, 1fr); gap: 16px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--ib-card-border) transparent; outline-offset: -2px; }
+#ts-more { justify-self: center; }
+#ts-loading:not([hidden]) { display: grid; gap: 12px; }
+#ts-posts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+#ts-posts :is(.ch-say, .ch-text) { font-size: 14px; }
+.ts-host { font-size: 12.5px; color: var(--ib-muted); }
+.ts-added { max-width: min(100%, 60ch); font-size: 12.5px; color: var(--text-secondary); }
+.ts-added summary { cursor: pointer; color: var(--ib-muted); }
+.ts-added p { margin-top: 4px; white-space: pre-wrap; }
+.ts-next { display: flex; flex-wrap: wrap; gap: 6px; }
+.ts-next .ui-btn { max-width: 100%; height: auto; min-height: 30px; white-space: normal; text-align: left; }
+#ts-ask:not([hidden]) { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--tint-wait-fg); border-radius: 12px; background: var(--ib-card); font-size: 13.5px; }
+#ts-ask h3, #ts-ask legend { font-size: 14px; font-weight: 650; white-space: pre-wrap; }
+#ts-ask p { color: var(--text-secondary); white-space: pre-wrap; }
+#ts-ask p[data-tone="fail"] { color: var(--tint-fail-fg); }
+#ts-ask p[data-tone="wait"] { color: var(--tint-wait-fg); }
+#ts-ask pre { max-height: 240px; padding: 10px 12px; overflow: auto; border-radius: 8px; background: var(--ib-pill); font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+#ts-ask fieldset { display: grid; gap: 6px; border: 0; }
+#ts-ask fieldset + fieldset { margin-top: 8px; }
+#confirm-body { white-space: pre-line; }
+.ts-choices { display: grid; gap: 6px; }
+.ts-choice { display: grid; gap: 2px; width: 100%; min-height: 40px; padding: 9px 12px; border: 1px solid var(--ib-card-border); border-radius: 10px; background: var(--ib-card); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.ts-choice strong { font-weight: 600; }
+.ts-choice span:not(.ui-chip) { color: var(--text-secondary); }
+label.ts-choice { grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 10px; }
+label.ts-choice > span { display: grid; gap: 2px; }
+.ts-choice[aria-busy="true"] { opacity: 0.6; }
+.ts-foot { position: relative; padding: 0 12px 12px; display: grid; gap: 8px; }
+#ts-down { position: absolute; top: -40px; left: 50%; transform: translateX(-50%); box-shadow: var(--ib-shadow); }
+#ts-about { font-size: 12.5px; color: var(--text-secondary); }
+#ts-body:not([hidden]) { flex: 1; min-height: 0; }
 #ts-body iframe { display: block; width: 100%; height: 100%; border: 0; }
 /* ── Usage: the four kinds of token have a colour each, the numbers beside them the text's ── */
 .pp-usage { --us-input: #257de0; --us-output: #f47230; --us-cache-write: #00b894; --us-cache-read: #f2a600; }
@@ -451,7 +486,7 @@ span.ch-chip { padding-right: 12px; cursor: default; }
 .ask-diff dd { --lines: 6; white-space: pre-wrap; }
 @media (hover: hover) and (pointer: fine) {
   .pp-rail-row:hover { background: var(--ib-pill); }
-  button.ch-chip:hover { border-color: var(--ib-muted); }
+  button.ch-chip:hover, .ts-choice:hover { border-color: var(--ib-muted); }
   .pp-back:hover { color: var(--text); text-decoration: underline; }
   .pt-title:is(a):hover, .mm-tidy-row:hover span { text-decoration: underline; text-underline-offset: 2px; }
 }
@@ -474,6 +509,7 @@ span.ch-chip { padding-right: 12px; cursor: default; }
   .pp[data-tab="chat"] .pp-side, .pp:not([data-tab="chat"]) .ch { display: none; }
   .ch-in { padding: 14px 12px 8px; }
   .ch-foot { padding: 0 12px max(10px, env(safe-area-inset-bottom)); }
+  .ts-foot { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 }
 @media (pointer: coarse) {
   .mm-tidy-row { min-height: 44px; align-items: center; }
@@ -677,9 +713,31 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
   </div>
   <aside class="pp-side" id="pp-side" aria-label="작업과 설정">
     <section class="ts" id="ts" aria-labelledby="ts-name" hidden>
-      <header id="ts-head"><button type="button" class="ui-btn is-sm" id="ts-back" data-act="tsClose"><i data-ui-icon="chevron-left"></i>작업 목록</button><strong id="ts-name"></strong><a class="ui-btn is-sm" id="ts-out" href="#" target="_blank" rel="noopener">새 탭에서 열기</a></header>
+      <header id="ts-head">
+        <button type="button" class="ui-icon-btn is-sm" id="ts-back" data-act="tsClose" aria-label="작업 목록" title="작업 목록"><i data-ui-icon="chevron-left"></i></button>
+        <strong id="ts-name"></strong>
+        <button type="button" class="ui-btn is-sm" id="ts-stop" data-act="tsStop" hidden>멈추기</button>
+        <button type="button" class="ui-btn is-sm" id="ts-card" data-act="tsCard" aria-pressed="false" title="작업 계획, 작업 로그, 변경점, 산출물" hidden>자세히</button>
+        <a class="ui-icon-btn is-sm" id="ts-out" href="#" target="_blank" rel="noopener" aria-label="새 탭에서 열기" title="새 탭에서 열기"><i data-ui-icon="external"></i></a>
+        <div id="ts-meta"></div>
+      </header>
       <p class="pp-none" id="ts-none" hidden></p>
-      <div id="ts-body"></div>
+      <div id="ts-talk" hidden>
+        <div class="ts-scroll" id="ts-scroll" tabindex="0" aria-label="작업 대화">
+          <button type="button" class="ui-btn is-sm" id="ts-more" data-act="tsMore" hidden>앞의 대화 보기</button>
+          <div id="ts-loading" role="status" hidden><span class="ui-sr-only">불러오는 중…</span><div class="ui-skeleton is-block"></div><div class="ui-skeleton is-block"></div></div>
+          <div id="ts-trouble"></div>
+          <ul id="ts-posts" role="log" aria-live="polite" aria-relevant="additions"></ul>
+          <section id="ts-ask" aria-label="작업이 묻는 것" hidden></section>
+        </div>
+        <div class="ts-foot">
+          <button type="button" class="ui-btn is-sm" id="ts-down" data-act="tsDown" hidden>새 글 보기</button>
+          <div id="ts-note" role="status"></div>
+          <div id="ts-about"></div>
+          <div class="ui-tok"><ui-composer id="ts-composer" lang="ko"></ui-composer></div>
+        </div>
+      </div>
+      <div id="ts-body" hidden></div>
     </section>
     <section class="pp-tasks" id="pp-tasks" aria-label="작업">
       <section class="ui-card pa" id="pa" aria-labelledby="pa-h" hidden>
