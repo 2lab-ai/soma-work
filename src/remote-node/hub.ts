@@ -1208,6 +1208,8 @@ export class RemoteNodeHub {
    * ended included; rejects when the token expires unused, the control generation ends, or the node is deleted.
    */
   openChannel(nodeId: string, request: ChannelRequest): Promise<FrameChannel> {
+    // First: a turn that was stopped is not one whose node is offline (that one may run on the main host instead).
+    if (request.unwanted?.aborted) return Promise.reject(new HubRefusedError(TURN_STOPPED_REASON));
     const state = this.nodes.get(nodeId);
     const control = state?.control;
     if (!state || !control?.hello || control.socket.readyState !== control.socket.OPEN) {
@@ -1249,7 +1251,6 @@ export class RemoteNodeHub {
         new HubRefusedError(`node ${nodeId} holds too many turns it has not confirmed ended — it takes no new one`),
       );
     }
-    if (request.unwanted?.aborted) return Promise.reject(new HubRefusedError(TURN_STOPPED_REASON));
     const channelId = `ch_${randomBytes(12).toString('hex')}`;
     const token = randomBytes(32).toString('base64url');
     // RN-10b — an agent that resumes gets the turn's secret (only once, here); this side keeps its hash.
@@ -1476,6 +1477,8 @@ export class RemoteNodeHub {
       } else if (linkState === 'finished') {
         if (state.resumables.get(key) === entry) state.resumables.delete(key);
         turn.attached -= 1;
+        // Stopped or lost before the first exchange: no spawn went out on it, as with a token nobody used.
+        if (link.neverOpened) this.forgetTurn(state, claim.sessionKey, claim.turnId);
         if (turn.confirmed && turn.attached <= 0 && state.turns.get(key) === turn) state.turns.delete(key);
         this.tellTurnLink(claim.nodeId, entry, 'ended');
         // RN-10a × RN-10b — a resumable turn is over when its link is: a deferred update may go now.

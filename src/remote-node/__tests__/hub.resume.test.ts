@@ -35,6 +35,7 @@ import { RemoteClaudeProcess } from '../../agent-runtime/remote/remote-claude-pr
 import { setNodeTurnLinkListener } from '../../remote-node-dispatch';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import { REMOTE_NODE_AUDIT_FILE } from '../audit';
+import { MAX_UNCONFIRMED_TURNS_PER_SESSION } from '../hub';
 import { deferredChannel } from '../turn-channel';
 
 const WINDOW_MS = 1_500;
@@ -587,6 +588,11 @@ describe('a turn stopped between the node’s dial and its first message', () =>
     if (socket.readyState === WebSocket.OPEN) socket.send('{"type":"resume","lastSeenSeq":0}');
     await waitFor(() => socket.readyState === WebSocket.CLOSED);
     expect(received).toEqual(['{"type":"resume","lastSeenSeq":0}']);
+    // Before the node says anything of it: the session has all its places again.
+    for (let i = 0; i < MAX_UNCONFIRMED_TURNS_PER_SESSION; i += 1) {
+      main.services.hub.openChannel(node.id, { ...TURN, turnId: `later-${i}` }).catch(() => undefined);
+      await peer.next('open-channel');
+    }
   });
 });
 

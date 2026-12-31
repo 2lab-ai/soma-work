@@ -397,6 +397,21 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     expect(DEFAULT_AGENT_TIMING.earlierTurnWaitMs).toBeLessThanOrEqual(CHANNEL_TOKEN_TTL_MS - 10_000);
   });
 
+  it('… nor does it when the earlier one ended, but the look that sees it comes too late', async () => {
+    await mainWithTokensFor(5_000);
+    await startNode(60_000, { earlierTurnWaitMs: 1_000, earlierTurnLookMs: 2_000 });
+    const first = await startEchoTurn('first', 'thread');
+    first.input('line-1');
+    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    const second = await startEchoTurn('second', 'thread');
+    await new Promise((r) => setTimeout(r, 300)); // it waits
+    first.channel.send({ type: 'stdin-end' });
+    await waitFor(() => second.closes.length === 1, 15_000, 'the second turn over');
+    expect(second.closes[0]).toMatchObject({ lost: true, neverOpened: true });
+    expect(first.exits).toMatchObject([{ cleared: true }]);
+    expect(cliPid('second')).toBeUndefined();
+  });
+
   it('a turn stopped while it waits for the earlier one starts nothing when its time comes', async () => {
     await startNode(60_000);
     const first = await startEchoTurn('first', 'thread');
@@ -469,18 +484,32 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
 
   it('a stop while the connection of a running CLI is gone goes to the node, as before', async () => {
     await startNode(60_000);
-    const turn = await startEchoTurn('running');
-    turn.input('line-1');
-    await waitFor(() => turn.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    const ref = { sessionKey: 'work:C1676:running', sdkVersion: SDK_VERSION, cliVersion: CLI_VERSION };
+    const cwd = path.join(credentials.workRoot, 'running');
+    fs.mkdirSync(cwd, { recursive: true });
+    const running = new RemoteClaudeProcess({
+      channel: deferredChannel(main.services.hub.openChannel(credentials.nodeId, { ...ref, turnId: 'running' })),
+      spawn: { cwd, args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'running' },
+    });
+    const exits: unknown[] = [];
+    running.on('exit', (...args) => exits.push(args));
+    let out = '';
+    running.stdout.on('data', (chunk) => {
+      out += chunk;
+    });
+    running.stdin.write('line-1\n');
+    await waitFor(() => out.includes('line-1\n'), 15_000, 'the first line echoed');
     proxy.block(true);
     proxy.cut('data');
     await waitFor(() => agentLog.some((l) => l.includes('its connection was lost')), 5_000, 'its connection gone');
     await new Promise((r) => setTimeout(r, 200)); // on the main side too
-    expect(turn.channel.neverOpened).toBe(false);
-    turn.channel.send({ type: 'kill', signal: 'SIGKILL' });
+    expect(running.kill('SIGKILL')).toBe(true);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(exits).toEqual([]); // it may still run there
     proxy.block(false);
-    await waitFor(() => turn.exits.length === 1, 15_000, 'the exit');
-    expect(turn.exits[0]).toMatchObject({ signal: 'SIGKILL' });
+    await waitFor(() => exits.length === 1, 15_000, 'the exit');
+    expect(exits).toEqual([[null, 'SIGKILL']]);
+    expect(running.exitConfirmed).toBe(true);
   });
 
   it.each([

@@ -478,6 +478,9 @@ describe('channel tokens (C2 · C3)', () => {
     }
     const late = main.services.hub.openChannel(node.id, { ...TURN, unwanted: AbortSignal.abort() });
     await expect(late).rejects.toThrow(/stopped/);
+    // Nor is it one whose node is offline (such a turn may run on the main host).
+    const away = main.services.hub.openChannel('nd_away', { ...TURN, unwanted: AbortSignal.abort() });
+    await expect(away).rejects.toMatchObject({ message: expect.stringMatching(/stopped/), offline: false });
     await new Promise((r) => setTimeout(r, 100));
     expect(peer.frames.filter((f) => f.type === 'open-channel')).toHaveLength(MAX_UNCONFIRMED_TURNS_PER_SESSION + 1);
   });
