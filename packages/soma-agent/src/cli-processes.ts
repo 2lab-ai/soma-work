@@ -216,6 +216,7 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
         return { unreadable: runDir, reason: (error as Error).message };
       }
+      let cli = false;
       let unreadable: UnreadableRecord | undefined;
       for (const name of names) {
         const match = name.match(RECORD);
@@ -224,7 +225,7 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
         let reason = 'it is not a turn record';
         try {
           const record = parseRecord(JSON.parse(fs.readFileSync(full, 'utf8')), match[1]);
-          if (record?.state === 'spawned' && record.sessionKey === sessionKey) return 'cli';
+          if (record?.state === 'spawned' && record.sessionKey === sessionKey) cli = true;
           if (record) continue;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; // Gone meanwhile.
@@ -232,7 +233,8 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
         }
         unreadable ??= { unreadable: full, reason };
       }
-      return unreadable;
+      // The unreadable one first: the session's own CLI ends by itself, that one is there until somebody removes it.
+      return unreadable ?? (cli ? 'cli' : undefined);
     },
   };
 }

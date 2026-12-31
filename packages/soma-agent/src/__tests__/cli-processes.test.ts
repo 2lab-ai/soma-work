@@ -239,10 +239,13 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       if (content === undefined) fs.mkdirSync(file);
       else fs.writeFileSync(file, content);
       expect(ledger.leftFor('a')).toEqual({ unreadable: file, reason: expect.stringMatching(reason) });
+      // Also beside the session's own record, and when that one is gone.
       ledger.record(spawned(2, 'a'));
-      expect(ledger.leftFor('a')).toBe('cli');
+      expect(ledger.leftFor('a')).toMatchObject({ unreadable: file });
+      ledger.remove(run(2));
+      expect(ledger.leftFor('a')).toMatchObject({ unreadable: file });
       fs.rmSync(file, { recursive: true });
-      expect(ledger.leftFor('b')).toBeUndefined();
+      expect(ledger.leftFor('a')).toBeUndefined();
     });
 
     it('no folder: nothing. One that cannot be looked into counts for every session', () => {
