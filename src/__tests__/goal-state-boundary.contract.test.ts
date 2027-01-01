@@ -316,6 +316,8 @@ describe('goal state boundary (.prd/40 §6)', () => {
         "the recovery record's own disk value, for a record from before shouldAutoResume",
       'src/slack-handler.ts#notifyCrashRecovery':
         "the recovery record's disk value: the legacy auto-resume fallback and the notice text",
+      'src/slack-handler.ts#cutTurns':
+        "the recovery record's disk value: whether the boot tells the end of that turn — not goal state",
       'src/slack-handler.ts#markIdleIfWaiting': 'a refused turn puts back the working it set — not goal state',
       'src/slack-handler.ts#releaseRecovered': 'writes the display idle — reads it only to report a change',
       'src/slack-handler.ts#releaseStoppedPreparation':
