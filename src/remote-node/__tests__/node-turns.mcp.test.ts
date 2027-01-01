@@ -55,11 +55,15 @@ function mcpServers(): Record<string, unknown> {
       env: { GITHUB_PERSONAL_ACCESS_TOKEN: SERVER_SECRETS.github },
     },
     // The main side's own, as its builder makes them: the session may upload from one folder there.
-    'slack-mcp': createInternalMcpServer('slack-mcp', {
-      SLACK_BOT_TOKEN: SERVER_SECRETS.slack,
-      SLACK_MCP_CONTEXT: SERVER_SECRETS.context,
-      SOMA_UPLOAD_ROOTS: JSON.stringify([path.join(dataDir, 'uploads')]),
-    }),
+    'slack-mcp': createInternalMcpServer(
+      'slack-mcp',
+      {
+        SLACK_BOT_TOKEN: SERVER_SECRETS.slack,
+        SLACK_MCP_CONTEXT: SERVER_SECRETS.context,
+        SOMA_UPLOAD_ROOTS: JSON.stringify([path.join(dataDir, 'uploads')]),
+      },
+      { jobOutput: () => ({ id: 'j1', job: 'report', owner: 'U0OWNER', channels: ['C0TEAM'] }) },
+    ),
     'remote-api': {
       type: 'http',
       url: 'https://mcp.example.test/mcp',
@@ -448,6 +452,25 @@ describe('a node turn’s relay and file bridge on the data connection (V4b.1 ·
     turn.node.close('done');
     await waitFor(() => !clearance.alive, 'the turn end');
     await waitFor(() => !fs.existsSync(roots[1]), 'the copies removed');
+  });
+
+  it('a cron job’s message takes its text from the node’s file, over the same connection', async () => {
+    const { prepared, turn, spawn, clearance } = await startTurn();
+    const nodeFile = `${PLACEMENT.workDir}/out/feed.txt`;
+    const args = { channel: 'C0TEAM', text_file: nodeFile };
+    clearance.clear('mcp__slack-mcp__post_channel_message', args);
+    serveFile(turn, nodeFile, spawn.turnToken);
+    const { side, instance } = await slackSide(prepared);
+    const posted: unknown[] = [];
+    // The parts of its two clients, as `slackSide` does: the gate gives the server itself no other fields.
+    const { slack, poster } = instance as unknown as Record<'slack' | 'poster', Record<string, unknown>>;
+    slack.users = { info: async () => ({ user: {} }) };
+    slack.conversations = { info: async () => ({ channel: { is_private: false } }) };
+    slack.chat = { getPermalink: async () => ({}) };
+    poster.chat = { postMessage: async (message: unknown) => ({ ts: String(posted.push(message)) }) };
+    const answer = await side.call('post_channel_message', args);
+    expect(answer, JSON.stringify(answer)).not.toMatchObject({ isError: true });
+    expect(posted).toEqual([expect.objectContaining({ channel: 'C0TEAM', text: 'hello' })]);
   });
 
   it('an upload whose turn ends while the node’s file comes over sends nothing', async () => {

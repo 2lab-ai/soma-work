@@ -1,24 +1,32 @@
+import { tr } from '@soma/common/i18n';
 import * as path from 'path';
 import {
   type CronJob,
   type CronJobPatch,
   CronStorage,
+  isOutputId,
+  isPersonId,
   isRunAllowed,
   isValidCronExpression,
   isValidCronName,
   MAX_OUTPUT_CHANNELS,
+  outputChannelsOf,
 } from 'somalib/cron/cron-storage';
 import { isAdminUser } from '../../admin-utils';
 import { getActiveCronScheduler } from '../../cron-scheduler';
 import { DATA_DIR } from '../../env-paths';
+import { Logger } from '../../logger';
+import { waitsInProject } from '../../projects/crons';
 import { userSettingsStore } from '../../user-settings-store';
-import { buildCronCard } from '../cron-blocks';
+import { buildCronCard, outputMentions } from '../cron-blocks';
 import {
   type CronRunPermissionSlackApi,
   describeDelivery,
   requestCronRunPermission,
 } from '../cron-run-permission-request';
 import type { CommandContext, CommandHandler, CommandResult } from './types';
+
+const logger = new Logger('CronCommand');
 
 /**
  * CronCommandHandler — `cron` / `schedule` as a first-class user command.
@@ -36,7 +44,7 @@ import type { CommandContext, CommandHandler, CommandResult } from './types';
  * - `cron list`                                        → same as bare
  * - `cron model <name> <default|opus|fable|fast|모델|별칭> [<@owner>]`
  * - `cron target <name> <channel|dm|thread> [threadTs] [<@owner>]`
- * - `cron output <name> <#channel> [<#channel> …] | none` → where its turn may post beside its thread (#1584)
+ * - `cron output <name> <#channel | @person> … | none` → where its turn may post beside its thread (#1584)
  * - `cron run <name> [<@owner>]`                       → fire now (see below)
  * - `cron allow|revoke <name> <@user> [<@owner>]`      → run allowlist
  * - `cron delete <name> [<@owner>]`
@@ -256,7 +264,7 @@ export class CronCommandHandler implements CommandHandler {
       desc = keep ? `channel — 스레드(ts:${keep}) 세션에서 실행` : 'channel — 채널에 새 메시지';
     } else if (value === 'dm') {
       patch = { target: 'dm', threadTs: null };
-      desc = 'dm — 잡 오너에게 DM';
+      desc = 'dm — 프롬프트 글만 오너에게 DM (모델은 실행하지 않음)';
     } else {
       // thread: explicit ts arg > existing job ts > the thread this command ran in
       const explicitTs = rest[1];
@@ -272,7 +280,7 @@ export class CronCommandHandler implements CommandHandler {
       if (!explicitTs && !resolved.job.threadTs) {
         patch.channel = ctx.channel;
       }
-      desc = `thread(ts:${ts}) — 해당 스레드에 답글`;
+      desc = tr`thread(ts:${ts}) — 프롬프트 글만 그 스레드에 답글 (모델은 실행하지 않음)`;
     }
 
     const updated = this.storage().updateJob(resolved.owner, name, patch, editorOf(ctx));
@@ -395,8 +403,9 @@ export class CronCommandHandler implements CommandHandler {
   }
 
   /**
-   * `cron output <name> <#channel> … | none` (#1584) — the whole list, each time. A person's word only: the model's cron
-   * tools cannot say it, so an instruction it read somewhere cannot send a job's output to another channel.
+   * `cron output <name> <#channel | @person> … | none` (#1584) — the whole list, each time; a person is their DM with
+   * the bot. A person's word only: the model's cron tools cannot say it, so an instruction it read somewhere cannot
+   * send a job's output elsewhere.
    */
   private async changeOutputChannels(ctx: CommandContext, args: string[]): Promise<void> {
     // It widens where a job may read and post: the words of a person the host knows, not of whoever holds the
@@ -408,12 +417,15 @@ export class CronCommandHandler implements CommandHandler {
       });
       return;
     }
-    const { name, rest, owner } = splitOwnerArg(args);
-    const clear = rest.length === 1 && ['none', '없음'].includes(rest[0].toLowerCase());
-    const channels = clear ? [] : [...new Set(rest.map(channelIdOf))];
-    if (!name || (!clear && (channels.length === 0 || !channels.every((c) => /^[CG][A-Z0-9_]+$/.test(c))))) {
+    // A person at the end is one who gets the output, not the job's owner as in the other commands: it is one's own job.
+    const [name, ...rest] = args;
+    // `none` may still name the owner after it, as the other commands do: it can mean nobody else.
+    const toSelf = rest.length === 2 && parseUserRef(rest[1]) === ctx.user;
+    const clear = (rest.length === 1 || toSelf) && ['none', '없음'].includes(rest[0].toLowerCase());
+    const channels = clear ? [] : [...new Set(rest.map(outputIdOf))];
+    if (!name || !channels.every(isOutputId) || (!clear && channels.length === 0)) {
       await ctx.say({
-        text: '사용법: `cron output <name> <#채널> [<#채널> …]` (또는 채널 ID) · 비우기: `cron output <name> none`',
+        text: '사용법: `cron output <name> <#채널 | @사람> …` (사람은 봇의 DM, `/z` 에서는 채널도 사람도 ID로) · 비우기: `cron output <name> none`',
         thread_ts: ctx.threadTs,
       });
       return;
@@ -423,14 +435,10 @@ export class CronCommandHandler implements CommandHandler {
       return;
     }
     // One's own job, also when another has one of that name.
-    const resolved = this.resolveJob(ctx, name, owner ?? ctx.user);
+    // Its turns read and post as far as the job's owner sees: nobody else says where, an admin neither.
+    const resolved = this.resolveJob(ctx, name, ctx.user);
     if ('error' in resolved) {
       await ctx.say({ text: resolved.error, thread_ts: ctx.threadTs });
-      return;
-    }
-    // Its turns read and post as far as the job's owner sees: nobody else says where, an admin neither.
-    if (resolved.owner !== ctx.user) {
-      await ctx.say({ text: '❌ 게시 채널은 잡의 오너만 정할 수 있습니다.', thread_ts: ctx.threadTs });
       return;
     }
     const updated = this.storage().updateJob(
@@ -439,13 +447,21 @@ export class CronCommandHandler implements CommandHandler {
       { outputChannels: clear ? null : channels },
       ctx.user,
     );
+    // Its project's owner let in a job that posted elsewhere: it waits for their word again. They are asked before the
+    // answer here, which may not reach anyone: the change is saved, and the same list again would be no change.
+    const waits = updated !== null && waitsInProject(updated);
+    const list = (job: CronJob) => JSON.stringify(outputChannelsOf(job.outputChannels) ?? []);
+    if (waits && list(resolved.job) !== list(updated)) await askProjectOwner(updated);
     const now = clear
       ? '없음 (자기 스레드에만 씁니다)'
-      : `${channels.map((c) => `<#${c}>`).join(', ')} — 이 잡의 턴이 이 채널을 읽고 봇으로 게시할 수 있습니다`;
+      : `${outputMentions(channels)} — 이 잡의 턴이 여기에 봇으로 게시할 수 있습니다 (채널은 읽기도, 사람의 DM은 자기 글만)`;
     await ctx.say({
-      text: updated
-        ? `✅ *${name}* 게시 채널 → ${now}${ownerSuffix(ctx, resolved.owner)}`
-        : `❌ 크론잡 \`${name}\` 을 찾을 수 없습니다.`,
+      text: updated ? `✅ *${name}* 게시 채널 → ${now}` : `❌ 크론잡 \`${name}\` 을 찾을 수 없습니다.`,
+      thread_ts: ctx.threadTs,
+    });
+    if (!waits) return;
+    await ctx.say({
+      text: '⚠️ 이 잡은 프로젝트를 만든 사람이 다시 허락할 때까지 실행하지 않습니다.',
       thread_ts: ctx.threadTs,
     });
   }
@@ -669,6 +685,16 @@ export class CronCommandHandler implements CommandHandler {
 
 // --- helpers ---
 
+/** Ask the owner of the job's project to let it in again. The project page shows it too, when this fails. */
+async function askProjectOwner(job: CronJob): Promise<void> {
+  try {
+    // Loaded here: it brings the dashboard with it.
+    (await import('../../conversation/project-crons')).askAboutCron(job);
+  } catch (error) {
+    logger.warn('The owner of a project was not asked about a cron job that waits', { name: job.name, error });
+  }
+}
+
 /** Whose words a change to a job has: nobody's for a send nobody signed, though it runs as the card's owner. */
 const editorOf = (ctx: CommandContext): string | undefined => (ctx.unsigned ? undefined : ctx.user);
 
@@ -679,6 +705,17 @@ function ownerSuffix(ctx: CommandContext, owner: string): string {
 /** `<#C123|name>` / `<#C123>` as the id; anything else as it is (a bare C…/G…/D… id — G = private channel). */
 function channelIdOf(token: string): string {
   return token.match(/^<#([CDG][A-Z0-9_]+)(\|[^>]*)?>$/)?.[1] ?? token;
+}
+
+/**
+ * Where `cron output` may send: a channel, or a person by mention, or by an id as long as Slack's and with a digit in
+ * it (a word in capitals would replace a list that works; an id without one is given as a mention).
+ */
+function outputIdOf(token: string): string | undefined {
+  const bare = /^(?=.*\d)[UW][A-Z0-9]{8,}$/;
+  const person = token.match(/^<@([UW][A-Z0-9_]+)(\|[^>]*)?>$/)?.[1] ?? token.match(bare)?.[0];
+  const id = person ?? channelIdOf(token);
+  return isOutputId(id) && (person || !isPersonId(id)) ? id : undefined;
 }
 
 /** Parse `<@U123>` / `<@U123|name>` / bare `U123...` as a user id. */
@@ -702,14 +739,14 @@ function usageText(): string {
   return [
     '수정 명령 (카드 버튼/드롭다운 또는 텍스트):',
     '• `cron model <name> <default|opus|fable|fast|모델>` — 모델 (default = 만든 사람의 현재 모델, opus/fable = 실행 시점 최신)',
-    '• `cron target <name> <channel|dm|thread>` — 출력 대상',
+    '• `cron target <name> <channel|dm|thread>` — 출력 대상 (`dm` · `thread` 는 프롬프트 글만 보내고 실행하지 않음)',
     '• `cron mode <name> <default|fastlane>` — 실행 모드',
     '• `cron channel <name> <#채널>` · `cron schedule <name> <5-field cron>` · `cron prompt <name> <텍스트>` · `cron rename <name> <새이름>`',
-    '• `cron output <name> <#채널> [<#채널> …]` — 자기 스레드 말고 리포트를 올릴 채널 (읽기 · 게시, 비우기: `none`)',
+    '• `cron output <name> <#채널 | @사람> …` — 자기 스레드 말고 리포트를 올릴 채널, 또는 봇이 DM으로 보낼 사람 (비우기: `none`)',
     '• `cron run <name>` — 지금 즉시 실행 (실제 크론 경로)',
     '• `cron allow <name> <@user>` / `cron revoke <name> <@user>` — 다른 유저의 즉시 실행 허용/회수',
     '• `cron delete <name>` — 삭제',
     '_다른 유저의 잡에 `cron run` 을 치면 오너에게 DM으로 승인 요청이 갑니다. 승인되면 오너 권한으로 실행되고, "항상 허용" 시 다음부터는 바로 실행됩니다._',
-    '_admin은 명령 끝에 `<@owner>` 를 붙여 다른 유저 잡을 수정합니다._',
+    '_admin은 명령 끝에 `<@owner>` 를 붙여 다른 유저 잡을 수정합니다 (`cron output` 은 자기 잡만 — 거기서 사람은 받는 사람입니다)._',
   ].join('\n');
 }

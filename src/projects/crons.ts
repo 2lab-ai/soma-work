@@ -19,6 +19,18 @@ export function waitsForOwner(job: Pick<CronJob, 'owner' | 'letIn'>, project: Pr
   return !job.letIn && !projectVault().mayInstruct(project, job.owner);
 }
 
+/** Whether the project's owner has a job before them to let in, as its page shows it: whatever else keeps it from running. */
+export function waitsInProject(job: Pick<CronJob, 'owner' | 'letIn' | 'projectId'>): boolean {
+  if (job.projectId === undefined) return false;
+  try {
+    const project = projectVault().get(job.projectId);
+    return project !== undefined && project.status !== 'archived' && waitsForOwner(job, project);
+  } catch (error) {
+    logger.error('The project vault cannot be read — whether its cron job waits is not known', error);
+    return false;
+  }
+}
+
 /** Why the job may not run in its project now, for its history; undefined: it may, or it is of no project. */
 export function projectStopOf(
   job: Pick<CronJob, 'owner' | 'letIn' | 'projectId' | 'editedByOther'>,

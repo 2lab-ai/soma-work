@@ -1112,5 +1112,51 @@ describe('output channels are not the model’s to set', () => {
     expect(handleUpdate(more, owner, storage).isError).toBe(false);
     expect(storage.getAll()[0]).toMatchObject({ prompt: 'q', outputChannels: list });
     expect(handleList(owner, storage).text).toContain('posts-to:C0TEAM');
+    // A person: by the id a post takes, and that it is a DM.
+    storage.updateJob('U_OWNER', 'report', { outputChannels: ['U0ANN', ...list] }, 'U_OWNER');
+    expect(handleList(owner, storage).text).toContain('posts-to:C0TEAM,U0ANN(DM) ');
+    storage.updateJob('U_OWNER', 'report', { outputChannels: list }, 'U_OWNER');
+  });
+});
+
+describe('a job whose target only posts its prompt', () => {
+  it('is listed as one that nothing runs: its history says success all the same', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cron-mcp-dm-'));
+    const storage = new CronStorage(path.join(dir, 'cron-jobs.json'));
+    const owner = { user: 'U_OWNER', channel: 'C_DEFAULT' };
+    const args = { expression: '0 0 * * *', prompt: 'p' };
+    handleCreate({ ...args, name: 'runs' }, owner, storage);
+    handleCreate({ ...args, name: 'only-dm', target: 'dm' }, owner, storage);
+    handleCreate({ ...args, name: 'only-thread', target: 'thread', threadTs: '1.1' }, owner, storage);
+    const line = (name: string) =>
+      handleList(owner, storage)
+        .text.split('\n')
+        .find((l) => l.includes(`**${name}**`));
+    expect(line('runs')).not.toContain('nothing runs it');
+    expect(line('only-dm')).toContain('target:dm (posts the prompt text only, nothing runs it)');
+    expect(line('only-thread')).toContain('target:thread(ts:1.1) (posts the prompt text only, nothing runs it)');
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('cron_update', () => {
+  it('says what becomes of the thread when a thread job is made to run: it is kept until it is cleared', () => {
+    const tool = advertised().find((t) => t.name === 'cron_update');
+    for (const said of [tool.description, tool.inputSchema.properties.target.description]) {
+      expect(said).toContain('clear_threadTs');
+      expect(said).not.toContain('clears thread anchor');
+      // fastlane never goes on in a session that is there.
+      expect(said).toContain('fastlane');
+    }
+  });
+
+  it('says of a job made a reminder that a fire which already waits still runs', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cron-mcp-queued-'));
+    const storage = new CronStorage(path.join(dir, 'cron-jobs.json'));
+    const owner = { user: 'U_OWNER', channel: 'C_DEFAULT' };
+    handleCreate({ name: 'daily', expression: '0 0 * * *', prompt: 'p' }, owner, storage);
+    expect(handleUpdate({ name: 'daily', target: 'dm' }, owner, storage).text).toContain('already waits');
+    expect(handleUpdate({ name: 'daily', target: 'channel' }, owner, storage).text).not.toContain('already waits');
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

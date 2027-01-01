@@ -7,8 +7,17 @@ import * as os from 'os';
 import * as path from 'path';
 import { pipeline } from 'stream/promises';
 
+/** How large a file may be, and what is said of a larger one. */
+export interface SizeLimit {
+  bytes: number;
+  refusal: (size: number) => string;
+}
+
 /** Maximum file size for uploads: 1 GB */
-const MAX_FILE_SIZE = 1_073_741_824;
+const UPLOAD_LIMIT: SizeLimit = {
+  bytes: 1_073_741_824,
+  refusal: (size) => `File too large: ${size} bytes. Maximum: ${UPLOAD_LIMIT.bytes} bytes (1GB)`,
+};
 
 /** Allowlisted root directories for file uploads */
 const ALLOWED_UPLOAD_ROOTS = ['/tmp', '/private/tmp'];
@@ -81,12 +90,13 @@ export function getMediaType(ext: string): 'image' | 'audio' | 'video' | null {
  *   4. Symlink rejection
  *   5. Regular-file check, then — for a non-admin — the real path inside the session's own roots
  *   6. Readability check
- *   7. Size cap (1 GB)
+ *   7. Size cap (1 GB, or what the caller can use): before anything of the file is copied
  */
 export async function validateFilePath(
   filePath: string,
   ownRoots: readonly string[] = [],
   extraRoots: readonly string[] = [],
+  limit: SizeLimit = UPLOAD_LIMIT,
 ): Promise<{ resolvedPath: string; size: number; cleanup?: () => Promise<void> }> {
   if (!filePath) {
     throw new Error('file_path is required');
@@ -132,10 +142,8 @@ export async function validateFilePath(
   // directory included): its reads stop there too (src/sandbox/tenant-read-boundary.ts). The bytes come from a
   // snapshot of the file that was checked, so swapping the path afterwards uploads nothing else.
   if (ownRoots.length > 0) {
-    if (lstatResult.size > MAX_FILE_SIZE) {
-      throw new Error(`File too large: ${lstatResult.size} bytes. Maximum: ${MAX_FILE_SIZE} bytes (1GB)`);
-    }
-    return snapshotInsideRoots(resolvedPath, ownRoots);
+    if (lstatResult.size > limit.bytes) throw new Error(limit.refusal(lstatResult.size));
+    return snapshotInsideRoots(resolvedPath, ownRoots, limit);
   }
 
   try {
@@ -144,9 +152,7 @@ export async function validateFilePath(
     throw new Error(`File not found or not readable: ${resolvedPath}`);
   }
 
-  if (lstatResult.size > MAX_FILE_SIZE) {
-    throw new Error(`File too large: ${lstatResult.size} bytes. Maximum: ${MAX_FILE_SIZE} bytes (1GB)`);
-  }
+  if (lstatResult.size > limit.bytes) throw new Error(limit.refusal(lstatResult.size));
 
   return { resolvedPath, size: lstatResult.size };
 }
@@ -182,6 +188,7 @@ async function insideRoots(real: string, roots: readonly string[]): Promise<bool
 async function snapshotInsideRoots(
   resolvedPath: string,
   roots: readonly string[],
+  limit: SizeLimit,
 ): Promise<{ resolvedPath: string; size: number; cleanup: () => Promise<void> }> {
   const refuse = () =>
     new Error(`Upload restricted to your own folder (${roots.join(', ')}). Rejected: ${resolvedPath}`);
@@ -191,9 +198,7 @@ async function snapshotInsideRoots(
   try {
     const opened = await handle.stat();
     if (!opened.isFile()) throw new Error(`Not a regular file: ${resolvedPath}`);
-    if (opened.size > MAX_FILE_SIZE) {
-      throw new Error(`File too large: ${opened.size} bytes. Maximum: ${MAX_FILE_SIZE} bytes (1GB)`);
-    }
+    if (opened.size > limit.bytes) throw new Error(limit.refusal(opened.size));
     const real = await fs.realpath(resolvedPath).catch(() => '');
     if (!real || !(await insideRoots(real, roots))) throw refuse();
     const atReal = await fs.lstat(real);
@@ -203,7 +208,8 @@ async function snapshotInsideRoots(
     const copy = path.join(dir, path.basename(resolvedPath));
     try {
       await pipeline(
-        handle.createReadStream({ autoClose: false }),
+        // A file that grows meanwhile is not followed: one byte over the limit says that it is too long.
+        handle.createReadStream({ autoClose: false, end: limit.bytes }),
         createWriteStream(copy, { flags: 'wx', mode: 0o600 }),
       );
     } catch (error) {

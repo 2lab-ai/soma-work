@@ -12,7 +12,10 @@ export interface SlackMcpContext {
   sourceThreadTs?: string;
 }
 
-/** #1584 — a cron job whose work a turn does, and the channels its owner declared on it (may be none yet). */
+/**
+ * #1584 — a cron job whose work a turn does, and the channels its owner declared on it (may be none yet). A person's id
+ * (`U…`, `W…`) among them is their DM with the bot.
+ */
 export interface JobOutput {
   id: string;
   job: string;
