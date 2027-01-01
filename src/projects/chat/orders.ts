@@ -193,6 +193,8 @@ export class OrderDesk {
     const goes = (channelId: string): string | undefined => {
       if (this.chat.shuts !== shuts) return SHUT;
       const room = { channelId, ownerId: order.userId };
+      // One that was on its way to a private channel before a restart goes nowhere else.
+      if (order.hidden && order.channelId && order.channelId !== channelId) return OTHERS_READ;
       // Before a word of it is there: whatever becomes of it, what is said of it here is not for everyone.
       if (isPrivate(room)) this.chat.settleOrder(order.id, 'begun', { hidden: true, channelId });
       return this.mayRead(project, order.about, room) ? undefined : OTHERS_READ;

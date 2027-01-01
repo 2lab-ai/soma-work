@@ -14,7 +14,7 @@ import type { Project } from '../vault';
 import { projectVault } from '../vault';
 import { isAtHome, isPrivate, seesPost, seesTask } from './access';
 import { NEW_TASKS_PER_TURN, type OrderDesk, type OrderInput } from './orders';
-import type { ChatHost } from './port';
+import type { ChatHost, TaskWait } from './port';
 import {
   type ChatOrder,
   type ChatPost,
@@ -338,17 +338,18 @@ export class TurnTools {
     /** When the question it answers was asked. */
     askedAt?: number;
   }): Promise<Answer> {
-    const { project, chat, desk, host, runId, turnId, said } = this.scope;
+    const { project, chat, desk, host, runId, said } = this.scope;
     const { task, answers } = input;
     const root = this.root(input.afterTask);
     if (typeof root === 'string') return refuse(root);
-    if (task && said && !isPrivate(task)) {
-      // Of an earlier try of these words more may be known by now, or not yet where one of them goes.
-      const tried = chat.triedFor(turnId, runId, said.postIds);
-      for (const name of tried.flatMap((order) => this.readBy(order))) this.about.add(name);
-      if (tried.some(({ state, how, taskId, hidden }) => state === 'begun' && how === 'new' && !taskId && !hidden)) {
-        return refuse(ON_ITS_WAY);
-      }
+    let unsure = false;
+    if (said && !(task && isPrivate(task))) {
+      // Where these words have been, also by a press or by the project itself; of one it may not be known yet.
+      const been = chat.ordersWith(runId, said.postIds);
+      for (const name of been.flatMap((order) => this.readBy(order))) this.about.add(name);
+      for (const each of host.board(project).tasks)
+        if (isPrivate(each) && been.some((order) => isOrderOf(order, each))) this.about.add(each.taskId);
+      unsure = been.some(({ state, how, taskId, hidden }) => state === 'begun' && how === 'new' && !taskId && !hidden);
     }
     // The turn has read what not everyone there may know: nothing the model writes goes, only what the person wrote here.
     const read = [...this.about, ...this.unnamed, ...this.unmade];
@@ -371,6 +372,7 @@ export class TurnTools {
     }
     const before = input.otherWork || answers ? undefined : this.givenBefore(task);
     if (before) return refuse(before);
+    if (unsure) return refuse(ON_ITS_WAY);
     const given = await desk.give(project, {
       ...root,
       runId,
@@ -469,7 +471,8 @@ export class TurnTools {
     });
   }
 
-  private async passAnswer(number: string, words?: string, allOfIt?: boolean): Promise<Answer> {
+  /** `asked`: what it asked when the model gave the answer. Another question since then is not answered by it. */
+  private async passAnswer(number: string, words?: string, allOfIt?: boolean, asked?: TaskWait): Promise<Answer> {
     const { said, host, project } = this.scope;
     const task = this.task(number);
     if (!task) return refuse(NO_TASK);
@@ -482,7 +485,8 @@ export class TurnTools {
     if (wait.kind === 'permission' || CANNOT_BE_UNDONE.test(wait.all ?? wait.text)) {
       return refuse(`This is answered only in the task, by a person: ${link}. Nothing was sent.`);
     }
-    if (wait.at !== undefined && wait.at > said.at) {
+    const other = asked && (asked.id !== wait.id || asked.at !== wait.at || asked.text !== wait.text);
+    if (other || (wait.at !== undefined && wait.at > said.at)) {
       return refuse(ASKED_AFTER);
     }
     const own = { ...(words ? { words } : {}), ...(allOfIt ? { allOfIt } : {}), askedAt: wait.at };
@@ -634,7 +638,10 @@ export class TurnTools {
         'pass_answer',
         'Send what the person wrote here, word for word, as the answer to the question a task asks now.',
         { task: z.string(), words, all_of_it: allOfIt },
-        ({ task, words: part, all_of_it }) => this.inLine(() => this.passAnswer(task, part, all_of_it)),
+        ({ task, words: part, all_of_it }) => {
+          const asked = this.scope.host.waitsFor(task);
+          return this.inLine(() => this.passAnswer(task, part, all_of_it, asked));
+        },
       ),
       define(
         'suggest_tasks',

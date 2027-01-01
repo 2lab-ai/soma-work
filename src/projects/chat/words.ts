@@ -179,8 +179,14 @@ export function partOf(
     for (const { 0: text, index } of all.matchAll(new RegExp(pattern, 'g'))) {
       const before = all.slice(0, index);
       const after = all.slice(index + text.length);
-      if (endsHere(before, text) && endsHere(text, after)) {
-        return { text: original(index, index + text.length), whole: text === all.trim(), below: hasHeading(before) };
+      // A colon at its end says that what it is about comes after it.
+      const open = /[:：]\s*$/.test(text) && !!after.trim();
+      if (!open && endsHere(before, text) && endsHere(text, after)) {
+        return {
+          text: original(index, index + text.length),
+          whole: text === all.trim(),
+          below: hasHeading(before) || (text !== all.trim() && hasHeading(text)),
+        };
       }
       cut = true;
     }
@@ -190,14 +196,16 @@ export function partOf(
 
 /**
  * Whether a line of it says what the ones below are or whom they are for: “Private:”, “## Private”, “**Private**”, one
- * that is underlined, or “Private” and “Do not forward” alone. What that holds for, and where it ends, is not worked out:
+ * that is underlined, “Private” alone, or one that forbids to pass it on. What that holds for, and where it ends, is not worked out:
  * the host would be wrong too often.
  */
 const hasHeading = (text: string): boolean =>
-  text.split('\n').some((each) => {
+  text.split('\n').some((each, n, lines) => {
     const line = each.trim();
     if (/^#{1,6}\s|[:：][*_]*$|^\*\*.+\*\*$|^(=+|-{2,})$/.test(line)) return true;
-    return !/[.!?…。！？]$/.test(line) && (FORBIDS.test(line) || (saidPrivate(line) && line.split(/\s+/).length <= 2));
+    // What is said before it in its own line is no heading.
+    if (FORBIDS.test(line) && n < lines.length - 1) return true;
+    return !/[.!?…。！？]$/.test(line) && saidPrivate(line) && line.split(/\s+/).length <= 2;
   });
 
 /**

@@ -476,10 +476,6 @@ export class ChatStore {
     });
   }
 
-  /**
-   * The end of the running turn: its post, the posts it answered, the events it told and what it cost, in one write.
-   * False when it is not the turn that runs: of a late end only the cost counts.
-   */
   /** What a running turn has read of private tasks. Its end may never be written: the next try must know it. */
   noteReads(turnId: string, about: readonly string[]): void {
     const { turn } = this.read();
@@ -491,6 +487,10 @@ export class ChatStore {
     });
   }
 
+  /**
+   * The end of the running turn: its post, the posts it answered, the events it told and what it cost, in one write.
+   * False when it is not the turn that runs: of a late end only the cost counts.
+   */
   endTurn(turnId: string, end: TurnEnd): boolean {
     const runs = this.read().turn?.id === turnId;
     if (!runs && !end.usage) return false;
@@ -653,6 +653,13 @@ export class ChatStore {
     return this.triedFor(turnId, runId, postIds).filter(
       // A press on a suggestion is its presser's own, and its title may say what the writer of the post may not know.
       (order) => order.state !== 'refused' && !order.runId.startsWith('press:'),
+    );
+  }
+
+  /** Every order that took words of these posts anywhere, whoever gave it: where they have been. */
+  ordersWith(runId: string, postIds: readonly string[]): ChatOrder[] {
+    return this.read().orders.filter(
+      (order) => order.runId !== runId && (order.posts ?? [order.rootPostId]).some((id) => postIds.includes(id)),
     );
   }
 
