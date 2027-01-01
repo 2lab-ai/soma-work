@@ -104,6 +104,8 @@ describe('SessionRegistry — context rollback fields', () => {
     // `/new` while it waits: that conversation is left, and its rollback with it.
     s.rewindUnopened = before;
     writer.resetSessionContext('C1', '171.2');
+    s.sessionId = 'the-next-conversation';
+    expect(saved()).toMatchObject({ sessionId: 'the-next-conversation' });
     expect(saved()?.pendingRewind).toBeUndefined();
   });
 

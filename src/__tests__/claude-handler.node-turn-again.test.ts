@@ -109,7 +109,7 @@ function card(over: Partial<ConversationSession> = {}, ran = true): Conversation
 
 /** Each try does the next of these; `opens`: the CLI opens the turn and answers. */
 function tries(
-  ...plan: Array<NodeTurnNotStarted | 'offline' | 'opens' | 'is at work' | 'fails' | 'opens, then fails'>
+  ...plan: Array<NodeTurnNotStarted | 'offline' | 'opens' | 'is at work' | 'has opened' | 'fails' | 'opens, then fails'>
 ): void {
   queryMock.mockImplementation(({ prompt, options }: { prompt: AsyncIterable<any>; options: any }) => {
     const step = plan.shift();
@@ -130,6 +130,7 @@ function tries(
       yield { type: 'command_lifecycle', state: 'started', command_uuid: opening.uuid, session_id: SID };
       if (step === 'is at work') await new Promise(() => undefined);
       yield { type: 'system', subtype: 'init', session_id: SID, model: 'claude-test', tools: [] };
+      if (step === 'has opened') await new Promise(() => undefined);
       if (step === 'opens, then fails') {
         noteNodeTurnNotStarted(KEY, 'lost');
         throw new Error('it had begun');
@@ -435,25 +436,36 @@ describe('a turn that did not start on its node', () => {
   it('a rollback it was to apply is applied by the try that starts', async () => {
     tries('lost', 'opens');
     const session = card(rollback());
-    // What a restart would find, when each query is made and at each save after that.
-    const kept: unknown[] = [];
-    const query = queryMock.getMockImplementation() as (args: unknown) => unknown;
-    queryMock.mockImplementation((args: unknown) => {
-      kept.push(session.rewindUnopened);
-      vi.spyOn(handler.getSessionRegistry(), 'saveSessions').mockImplementation(() => {
-        kept.push(session.rewindUnopened);
-      });
-      return query(args);
-    });
     const turn = runTurn(session);
     await pass(3_000);
     expect(turn).toMatchObject({ over: true, error: undefined });
     expect(asked.map((one) => one.resumeSessionAt)).toEqual([U(3), U(3)]);
     expect(session.pendingRewind).toBeUndefined();
     expect(session.contextRewinds).toHaveLength(1);
-    expect(kept[0]).toEqual({ ...rollback(), compactionCount: undefined, contextRewinds: undefined });
-    expect(kept[1]).toEqual(kept[0]);
-    expect(kept[2]).toBeUndefined(); // saved as the CLI opened the turn: what it says is not rolled back any more
+  });
+
+  it('… and until then a restart would find it waiting, from then on not', async () => {
+    tries('lost', 'has opened');
+    const session = card(rollback());
+    const atQuery: unknown[] = [];
+    const saved: unknown[] = [];
+    const query = queryMock.getMockImplementation() as (args: unknown) => unknown;
+    queryMock.mockImplementation((args: unknown) => {
+      atQuery.push(session.rewindUnopened);
+      return query(args);
+    });
+    vi.spyOn(handler.getSessionRegistry(), 'saveSessions').mockImplementation(() => {
+      saved.push(session.rewindUnopened);
+    });
+    const { compactionCount: _not, ...before } = rollback();
+    const turn = runTurn(session);
+    await pass(3_000);
+    expect(atQuery).toEqual([before, before]);
+    expect(turn.over).toBe(false); // the CLI is at work: what it says is not rolled back any more, and that is on disk
+    expect(saved.length).toBeGreaterThan(0);
+    expect(saved[saved.length - 1]).toBeUndefined();
+    turn.leave();
+    await pass(10_000);
   });
 
   it('… is still owed when none starts, and not when the owner took it back meanwhile', async () => {
