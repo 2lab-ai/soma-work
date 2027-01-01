@@ -254,14 +254,17 @@ async function mainStartsAgain(): Promise<void> {
   proxy.block(false);
 }
 const gone: RoutesServer[] = [];
+/** For a test that fails before it has done it. */
+const stopLooking: Array<() => void> = [];
 
 /** Looks at the process list, again and again until it is stopped: the most CLIs of `card` there at one time. */
 function countClis(card: string): () => Promise<number> {
   let most = 0;
   let stopped = false;
+  stopLooking.push(() => (stopped = true));
   const look = () =>
     new Promise<void>((resolve) => {
-      execFile('ps', ['-axo', 'command='], { maxBuffer: 1 << 26 }, (_error, out) => {
+      execFile('ps', ['-axo', 'command='], { maxBuffer: 1 << 26, timeout: 10_000 }, (_error, out) => {
         const mine = out
           .split('\n')
           .filter((line) => line.startsWith(process.execPath) && line.endsWith(`${root} ${card}`));
@@ -304,6 +307,7 @@ beforeEach(async () => {
 }, 60_000);
 
 afterEach(async () => {
+  for (const stop of stopLooking.splice(0)) stop();
   await agent?.stop();
   await proxy?.close();
   await main?.close();
@@ -344,12 +348,15 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
   it('only the data connection cut: re-attached on the same control connection, nothing lost or twice', async () => {
     await startNode(30_000);
     const turn = await startEchoTurn('resume-data');
+    const asked: Frame[] = [];
+    turn.channel.onFrame((frame) => void (frame.type === 'stderr' && asked.push(frame)));
     for (const line of lines(10)) turn.input(line);
     await waitFor(() => turn.stdout().includes('line-5\n'), 15_000, 'the first lines echoed');
     proxy.cut('data');
     for (const line of lines(10, 11)) turn.input(line);
     await waitFor(() => turn.stdout().includes('line-20\n'), 20_000, 'every line echoed');
     expect(turn.stdout().trimEnd().split('\n')).toEqual(lines(20));
+    expect(asked).toEqual([]); // its CLI runs: a stop may come late
     expect(main.services.hub.isOnline(credentials.nodeId)).toBe(true);
     turn.channel.send({ type: 'stdin-end' });
     await waitFor(() => turn.exits.length === 1, 15_000, 'the exit');
@@ -434,7 +441,10 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     it('is over at once when it is stopped: nothing of it starts, and the next one goes on', async () => {
       await startNode(60_000);
       const first = await runningTurn('first', 'card');
-      const second = await startEchoTurn('second', 'card');
+      const cwd = path.join(credentials.workRoot, 'to-make');
+      const second = await startEchoTurn('second', 'card', { cwd, mirror: { held: [] } });
+      let sealed = false;
+      second.channel.onFrame((frame) => (sealed ||= 'ch' in frame && frame.ch === 'mirror'));
       const third = await startEchoTurn('third', 'card');
       third.input('line-3');
       await new Promise((r) => setTimeout(r, 300)); // they wait
@@ -442,6 +452,8 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
       await waitFor(() => second.exits.length === 1, 5_000, 'the second turn over');
       expect(second.exits).toMatchObject([{ cleared: true }]);
       expect([cliPid('second'), cliPid('third')]).toEqual([undefined, undefined]);
+      // The earlier CLI may still write into the conversation, and works in the card's folder.
+      expect([sealed, fs.existsSync(cwd)]).toEqual([false, false]);
       first.channel.send({ type: 'stdin-end' });
       await waitFor(() => third.stdout().includes('line-3\n'), 15_000, 'the third turn to answer');
       expect(cliPid('second')).toBeUndefined();
@@ -479,6 +491,21 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
         await waitFor(() => second.stdout().includes('line-2\n'), 15_000, 'the second turn to answer');
         expect(second.stdout()).toBe('line-2\n');
       }
+    });
+
+    // Bot review of #1768 at dc6ef0bb: a loss may begin and end between two looks.
+    it('each loss of its connection is asked about, whether a look sees it or not', async () => {
+      await startNode(60_000, { earlierTurnLookMs: 60_000 });
+      await runningTurn('first', 'card');
+      const second = await startEchoTurn('second', 'card');
+      const asked: Frame[] = [];
+      second.channel.onFrame((frame) => void (frame.type === 'stderr' && asked.push(frame)));
+      for (const losses of [1, 2]) {
+        await new Promise((r) => setTimeout(r, 300));
+        proxy.cut('data');
+        await waitFor(() => asked.length === losses, 10_000, `word of loss ${losses}`);
+      }
+      expect(asked).toEqual([1, 2].map(() => ({ type: 'stderr', data: '' })));
     });
 
     it('is gone within its link’s window when the connection stays away, its record too; the card goes on after', async () => {
@@ -546,7 +573,14 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
       let fetched: () => void = () => {};
       const fetching = new Promise<void>((resolve) => (fetched = resolve));
       cliFetched = () => fetching; // one download for all that need the same version, as the cache has it
-      await startEchoTurn('cut', 'card');
+      const cut = await startEchoTurn('cut', 'card');
+      await waitFor(() => cut.channel.neverOpened === false, 5_000, 'the turn open');
+      proxy.block(true);
+      proxy.cut();
+      // By the node itself, before any main host could refuse it.
+      await waitFor(() => agentLog.some((l) => l.includes('control: disconnected')), 5_000, 'the node to see it');
+      const run = agentPaths(path.join(root, 'node-home', '.soma-agent')).run;
+      expect(fs.readdirSync(run).filter((name) => /^turn-.*\.json$/.test(name))).toEqual([]);
       await mainStartsAgain();
       await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 10_000, 'the node online again');
       const resumed = await startEchoTurn('resumed', 'card');

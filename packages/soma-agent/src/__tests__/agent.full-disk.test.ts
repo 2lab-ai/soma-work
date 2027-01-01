@@ -3,6 +3,7 @@
  * record, and the agent may be restarted before the turn's end is confirmed. The record then does not count as whole:
  * this agent knows them still and ends them, a later one does not take the turn as over.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -11,6 +12,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 
 const disk = vi.hoisted(() => ({
   full: false,
+  /** How often a turn's record was written. */
+  writes: 0,
   /** What happens right before and right after a record with names is written. */
   at: undefined as ((when: 'before' | 'after') => void) | undefined,
 }));
@@ -24,6 +27,7 @@ vi.mock('../fs-util', async (original) => {
       if (disk.full && names) {
         throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
       }
+      if (/turn-[0-9a-f]{32}/.test(file)) disk.writes += 1;
       if (names) disk.at?.('before');
       real.writeFileAtomic(file, data, mode);
       if (names) disk.at?.('after');
@@ -144,6 +148,39 @@ it.each([
   60_000,
 );
 
+// Bot review of #1768 at dc6ef0bb: to write a record is to take its mark away first, and a full disk keeps it away.
+it.each([
+  ['a helper on record', 'helper'],
+  ['none', 'marker'],
+])(
+  'an end that adds nothing leaves the record as it is (%s): a later agent takes the turn for over',
+  async (_what, cli) => {
+    const findMarked = async () => [];
+    h.start({ timing: { ...FAST, orphanRetryMs: 600_000 }, processes: { findMarked } });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-full', turnId: 'full-5' });
+    // Its result finds no room either, so the record stays.
+    const digest = createHash('sha256').update('sess-full\0full-5').digest('hex').slice(0, 32);
+    fs.mkdirSync(path.join(h.paths.run, `ended-${digest}.json`));
+    const cwd = path.join(h.credentials.workRoot, 'full');
+    channel.send({ type: 'spawn', cwd, args: [cli], env: {}, cliVersion: CLI, turnId: 'full-5' });
+    await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
+    if (cli === 'helper') helper = (JSON.parse(turn.stdout()) as { child: number }).child;
+    const record = () =>
+      JSON.parse(fs.readFileSync(path.join(h.paths.run, files().find((name) => name.endsWith('.json')) ?? ''), 'utf8'));
+    const files = () => fs.readdirSync(h.paths.run).filter((name) => name.startsWith('turn-'));
+    const names = cli === 'helper' ? 1 : undefined;
+    await waitFor(() => files().length === 2 && record().noted?.length === names, 15_000, 'the record');
+    const before = disk.writes;
+    channel.send({ type: 'kill', signal: 'SIGKILL' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    expect(disk.writes).toBe(before);
+    for (const name of files()) fs.copyFileSync(path.join(h.paths.run, name), path.join(left, name));
+    expect(await sweepOrphanClis(left, { graceMs: 200, hooks: { findMarked } })).toMatchObject({ kept: [] });
+  },
+  60_000,
+);
+
 // The watch of #1768: a helper that could not be written down, and ends before the disk has room again.
 it('once the disk has room again the record lacks nothing, though that helper is gone', async () => {
   let confirm: () => void = () => undefined;
@@ -220,6 +257,7 @@ it('where not even that can be marked, the turn ends at once: this agent still k
   } finally {
     fs.rmdirSync(mark);
   }
+  await waitFor(() => turn.closed(), 5_000, 'the connection to close');
   const next = await h.turn({ sessionKey: 'sess-full', turnId: 'full-4' });
   const cwd = path.join(h.credentials.workRoot, 'full');
   next.channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI, turnId: 'full-4' });

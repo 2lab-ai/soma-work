@@ -274,6 +274,9 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
 
       expect(await sweep()).toEqual({ kept: [run(1)], cleared: 0, errors: [expect.stringContaining(record)] });
       expect(await sweep(() => undefined)).toMatchObject({ kept: [run(1)] });
+      fs.mkdirSync(path.join(dir, named)); // something else in its place says nothing
+      expect(await sweep()).toMatchObject({ kept: [run(1)] });
+      fs.rmdirSync(path.join(dir, named));
       expect(ledger.leftFor('a')).toBe('cli');
       expect(await sweep(() => knows([2 ** 22 + 4243, 'T9']))).toEqual({ kept: [], cleared: 1, errors: [] });
       expect(fs.readdirSync(dir)).toEqual([]);

@@ -731,6 +731,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
       readonly end: (reason: string) => void;
       /** The log has said that it cannot be written. */
       told?: true;
+      /** What its record names, while that counts as whole. */
+      written?: ReadonlyMap<number, string>;
+      /** Those that were gone at a look: nobody asks for them again. */
+      readonly gone: Map<number, string>;
     }
   >();
   /** The record may outlive its turn, and this process: a later agent knows only what stands there. */
@@ -742,10 +746,20 @@ export function startAgent(options: AgentOptions): RunningAgent {
       if (!run.told) log(`turn ${run.record.turnId}: cannot add what its CLI had started to its record: ${what}`);
       run.told = true;
     };
+    // Those that are there: a long turn has started thousands.
+    const there = new Map<number, string>();
+    for (const [pid, started] of run.noted) {
+      if (run.gone.get(pid) === started) continue;
+      (isThere(pid) ? there : run.gone).set(pid, started);
+    }
+    // Nothing new: the record stays as it is. To write it is to take its mark away first, and a full disk keeps it away.
+    const { written } = run;
+    if (written && [...there].every(([pid, started]) => written.get(pid) === started)) return;
+    run.written = undefined;
     try {
-      // Those that are there: a long turn has started thousands.
-      const failed = ledger.addNoted({ ...run.record, noted: [...run.noted].filter(([pid]) => isThere(pid)) });
+      const failed = ledger.addNoted({ ...run.record, noted: [...there] });
       if (failed) tell(failed.message);
+      else run.written = there;
     } catch (error) {
       // A later agent would take that record for whole. This one still knows what runs there.
       tell(`${(error as Error).message}; ending the turn`);
@@ -826,6 +840,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
     let inner: FrameChannel;
     if (frame.resume !== undefined) {
       const link = createTurnLink({ windowMs: timing.resumeWindowMs });
+      // No CLI starts while its connection is gone (`materialize` below): a stop may stand on the main side, which sends it
+      // once the connection is back. So an empty word is said at each loss. It is acknowledged behind all that stood
+      // there, and until it is the link counts as waiting.
+      link.onState((state) => {
+        if (state === 'detached' && turn.pid === undefined) link.send({ type: 'stderr', data: '' });
+      });
       link.attach(webSocketMessageChannel(socket, decodeLinkMessage));
       resumer.add(ref, frame.resume, link);
       resumeBytes.set(turnKey(ref), countBytes);
@@ -1026,22 +1046,17 @@ export function startAgent(options: AgentOptions): RunningAgent {
     // back resumes the session at once, and has the cut turn ended only now (its `resume-turn` is answered
     // `resume-refused`). Or a turn ended without a sign that its processes are gone: the next sweep comes now, for all that
     // wait. What the main side sends meanwhile waits as it did while the CLI was fetched; a stop in it ends the wait.
-    // Nothing starts while the connection is gone either: a stop may stand on the main side, which sends it once it is
-    // back. An empty word is said meanwhile: it is acknowledged behind all that stood there, and until it is the link counts
-    // as waiting. (Without a spawn nothing can start: the executor takes over as it always did.)
     const before = earlierTurns(turn);
+    const stopped = () => waiting.some((held) => held.type === 'kill');
+    let left = before.left();
     turn.waits = turn.resumable;
-    while (usable() && !refused && !waiting.some((held) => held.type === 'kill')) {
-      const left = before.left();
-      // Asked first: a look that comes late (this process was held up) starts nothing either.
+    while (left && usable() && !refused && !stopped()) {
+      await before.pause();
+      left = before.left();
+      // A look that comes late (this process was held up) starts nothing either.
       if (before.waited() >= timing.earlierTurnWaitMs) {
         refuseInput('an earlier turn of its session has not ended here in time');
-        break;
       }
-      const away = spawnSeen && inner.waiting === true;
-      if (away) inner.send({ type: 'stderr', data: '' });
-      else if (!left) break;
-      await before.pause();
     }
     turn.waits = false;
     // From here to the executor nothing is awaited: what was true at the last look still is.
@@ -1049,6 +1064,15 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // Closed, refused, or its control lost while the CLI was fetched: what waited is dropped, and nothing starts.
       waiting.length = 0;
       if (!inner.isClosed) inner.close(turn.noSpawn ? 'control connection lost' : 'the connection is no longer usable');
+      return;
+    }
+    if (left) {
+      // Stopped while it waited. It is over here, with no folder made and no seal: what is left of the earlier turn may
+      // still write into the conversation.
+      waiting.length = 0;
+      inner.send({ type: 'error', message: 'the main side ended the turn while it waited for an earlier one' });
+      executorChannel.send({ type: 'exit', code: null, signal: null, cleared: true });
+      inner.close('stopped');
       return;
     }
 
@@ -1079,7 +1103,14 @@ export function startAgent(options: AgentOptions): RunningAgent {
               signalGroup(event.pid, 'SIGKILL');
               signalPids([event.pid], 'SIGKILL');
             };
-            cliRuns.set(runId, { record, noted: event.noted, looking: event.looking, end });
+            cliRuns.set(runId, {
+              record,
+              noted: event.noted,
+              looking: event.looking,
+              end,
+              written: new Map(),
+              gone: new Map(),
+            });
           } catch (error) {
             const reason = (error as Error).message;
             log(`channel ${frame.channelId}: could not record CLI pid ${event.pid} (${reason}); not starting it`);
@@ -1205,6 +1236,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
           log: (line) => log(`channel ${frame.channelId}: ${line}`),
         });
         releaseProfile = made.release;
+        // The last step before the CLI starts: not while the connection is gone. A stop that comes ends the turn here.
+        while (inner.waiting === true) await new Promise((resolve) => setTimeout(resolve, 50));
         if (inner.isClosed) made.release();
         return made.args;
       },

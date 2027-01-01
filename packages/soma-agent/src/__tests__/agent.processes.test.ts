@@ -406,7 +406,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     let look: () => void = () => undefined;
     const looked = new Promise<void>((resolve) => (look = resolve));
     let held = false;
-    let looks = 0;
+    let lastLook = 0;
     const seesHelper = (rows: ReadonlyArray<{ pid: number; ppid: number }>) =>
       rows.some((row) => rows.some((parent) => parent.pid === row.ppid && parent.ppid === process.pid));
     const agent = h.start({
@@ -418,7 +418,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
         },
         table: async () => {
           const rows = await processTableAsync();
-          looks += 1;
+          lastLook = performance.now();
           if (!held && seesHelper(rows)) {
             held = true;
             await looked;
@@ -434,13 +434,16 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     await waitFor(() => held, 15_000, 'a look that saw the helper');
     process.kill(pid, 'SIGKILL'); // not through the channel: that would look first
     await waitFor(() => !isProcessAlive(pid), 5_000, 'the CLI to end');
-    const before = looks;
+    const revoked = performance.now();
     h.main.revoke(h.credentials.nodeId);
-    // One whole pass of the sweep: it reads the list once for the pid, and three times to be sure that nothing is left.
-    await waitFor(() => looks - before >= 4, 30_000, 'the sweep to have seen nothing');
-    await new Promise((r) => setTimeout(r, 1_500));
-    expect([left, isProcessAlive(child)]).toEqual([false, true]);
-    look();
+    try {
+      // The sweep goes through once, however many looks that takes, and waits then: none comes any more.
+      const waits = () => lastLook > revoked && performance.now() - lastLook > 1_500;
+      await waitFor(waits, 30_000, 'the sweep to have seen nothing');
+      expect([left, isProcessAlive(child)]).toEqual([false, true]);
+    } finally {
+      look();
+    }
     expect(await agent.done).toBe(EXIT_REVOKED);
     expect(isProcessAlive(child)).toBe(false);
   });

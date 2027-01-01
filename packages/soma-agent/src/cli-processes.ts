@@ -112,6 +112,14 @@ const RECORD = /^turn-([0-9a-f]{32})\.json$/;
 /** See {@link CliProcessRecord.named}. */
 const NAMED = /^turn-([0-9a-f]{32})\.named$/;
 const namedFile = (runDir: string, runId: string) => path.join(runDir, `turn-${runId}.named`);
+/** That file, not something else in its place. */
+const isNamed = (runDir: string, runId: string): boolean => {
+  try {
+    return fs.lstatSync(namedFile(runDir, runId)).isFile();
+  } catch {
+    return false;
+  }
+};
 
 function isNoted(value: unknown): value is Array<[number, string]> {
   return (
@@ -531,7 +539,7 @@ export async function sweepOrphanClis(
       result.kept.push(runId);
       continue;
     }
-    const lacksNames = record.state === 'spawned' && record.named === true && !fs.existsSync(namedFile(runDir, runId));
+    const lacksNames = record.state === 'spawned' && record.named === true && !isNamed(runDir, runId);
     if (lacksNames && !options.seen?.(runId)) {
       options.onError?.(
         `${full}: what this CLI had started could not be written down, so nobody can tell that it is over: kept. Remove the file once nothing of it runs`,
