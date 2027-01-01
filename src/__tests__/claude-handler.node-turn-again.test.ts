@@ -315,12 +315,13 @@ describe('a turn that did not start on its node', () => {
     const session = card({ nodeUploads: UPLOADS });
     const turn = runTurn(session);
     await pass(100);
-    look = goneAtTheGate;
-    // Each round costs the hour its pause, also where the node is back at every look.
+    online = false;
+    await pass(59 * 60_000);
+    look = goneAtTheGate; // it is back for the last minute, at every look; each round costs the hour its pause
     let seconds = 0;
-    for (; seconds < 4_000 && !turn.over; seconds++) await pass(1_000);
-    expect(seconds).toBeGreaterThan(3_500);
-    expect(seconds).toBeLessThan(3_700);
+    for (; seconds < 200 && !turn.over; seconds++) await pass(1_000);
+    expect(gates).toBeGreaterThan(100); // two questions at each gate, one gate a second
+    expect(gates).toBeLessThan(140);
     expect(turn.error).toBeInstanceOf(NodeTurnUnavailableError);
     expect(turn.error?.message).toContain('오프라인');
     expect(asked).toHaveLength(1);
