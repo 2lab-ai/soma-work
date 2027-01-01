@@ -732,8 +732,9 @@ export function cardNodeState(
 
 /**
  * A new card's first message that may not run on a node: an epic's child (its epic's folder), a placed folder, an
- * incident, and a project's task (its memory is kept apart by this host's sandbox) — one started in a project, or one
- * its owner starts again in the thread of an earlier task of it.
+ * incident, a copy of a task (the conversation it goes on with is on this host), and a project's task (its memory is kept
+ * apart by this host's sandbox) — one started in a project, or one its owner starts again in the thread of an earlier task
+ * of it.
  */
 export function mainOnlyMessage(
   message: PlanEvent | Record<string, unknown> | undefined,
@@ -743,13 +744,14 @@ export function mainOnlyMessage(
     | {
         epicChild?: unknown;
         workingDirectoryOverride?: unknown;
+        forkFrom?: unknown;
         projectId?: unknown;
         routeContext?: { incidentRequest?: unknown };
       }
     | undefined;
   if (!m) return false;
   if (m.epicChild !== undefined || !!m.workingDirectoryOverride || !!m.routeContext?.incidentRequest) return true;
-  return m.projectId !== undefined || goesOnInProject(card.sessionKey, card.userId);
+  return m.forkFrom !== undefined || m.projectId !== undefined || goesOnInProject(card.sessionKey, card.userId);
 }
 
 /** The parts of a message the plan reads (`MessageEvent`). */

@@ -261,6 +261,8 @@ describe('TreeSampler', () => {
     const gap = await sampler.sample([], 'n1');
     expect(gap.sessions.find((s) => s.sessionKey === 'A')?.processes.map((p) => p.pid) ?? []).not.toContain(300);
     expect(sampler.rememberedAnywhere(300, 'Mon Nov 23 10:00:00 2026')).toBe(true);
+    // Whoever asks whether nothing is left of it may not take this one for a whole answer.
+    expect(gap.partial).toBe(true);
     hide = false;
     now += 5_000;
     const back = await sampler.sample([], 'n1');

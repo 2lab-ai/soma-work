@@ -13,6 +13,7 @@ vi.mock('../env-paths', () => ({
 }));
 
 import { encodeContextAnchor } from '@soma/slack/context-anchor';
+import { displayTitle } from '../format/display-title';
 import { SessionRegistry } from '../session-registry';
 
 const TEST_DATA_DIR = path.join(process.env.TMPDIR ?? os.tmpdir(), 'soma-work-session-registry-rollback');
@@ -27,6 +28,36 @@ describe('SessionRegistry — context rollback fields', () => {
   });
   afterEach(() => {
     if (fs.existsSync(TEST_DATA_DIR)) fs.rmSync(TEST_DATA_DIR, { recursive: true });
+  });
+
+  it('what a copy was to be made of goes with the conversation that was turned down', () => {
+    const registry = new SessionRegistry();
+    const s = registry.createSession('U1', 'Tester', 'C1', '171.1');
+    s.forkFrom = { sessionId: SID, until: 9, opening: 'Try it' };
+    registry.saveSessions();
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    expect(reader.getSession('C1', '171.1')?.forkFrom).toEqual({ sessionId: SID, until: 9, opening: 'Try it' });
+    registry.clearSessionId('C1', '171.1');
+    expect(s.forkFrom).toBeUndefined();
+  });
+
+  it('a title a person gave is shown before those that are made of the work, also after a restart', () => {
+    const registry = new SessionRegistry();
+    const s = registry.createSession('U1', 'Tester', 'C1', '171.1');
+    s.sessionId = SID;
+    s.summaryTitle = 'What it did last';
+    s.links = { issue: { url: 'https://github.com/o/r/issues/1', title: 'An issue' } } as never;
+    registry.renameSessionByKey(registry.getSessionKey('C1', '171.1'), 'Rocket');
+    s.summaryTitle = 'What it did since';
+    registry.saveSessions();
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    const again = reader.getSession('C1', '171.1') as typeof s;
+    expect(displayTitle(again)).toBe('Rocket');
+    // A conversation that is emptied is about something else.
+    reader.resetSessionContext('C1', '171.1');
+    expect(again.givenTitle).toBeUndefined();
   });
 
   it('saves and restores the anchor and a waiting rollback', () => {
@@ -137,5 +168,14 @@ describe('SessionRegistry — context rollback fields', () => {
     // The spans are times, not SDK cut points: the chat keeps leaving those turns out after new/renew.
     expect(s.contextRewinds).toEqual([{ from: 1, to: 3, label: 'x', at: 3 }]);
     expect(s.rewindRedo).toBeUndefined();
+  });
+
+  it('a copy whose first turn never opened can be started over, and is then made of nothing', () => {
+    const reg = new SessionRegistry();
+    const s = reg.createSession('U1', 'Tester', 'C1', '171.4');
+    s.forkFrom = { sessionId: SID };
+    expect(reg.resetSessionContext('C1', '171.4')).toBe(true);
+    expect(s.forkFrom).toBeUndefined();
+    expect(reg.resetSessionContext('C1', '171.4')).toBe(false);
   });
 });

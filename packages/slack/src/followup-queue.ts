@@ -761,6 +761,18 @@ export class FollowupQueue {
   }
 
   /**
+   * The running item started nothing after all: whoever sent it under a ref does not find it here by that any more. No
+   * state change, so the epoch does not move ({@link markDelivered}).
+   */
+  dropRef(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult {
+    return this.mutate(sessionKey, itemId, expectedEpoch, (item) => {
+      if (item.state !== 'dispatched') return 'invalid-state';
+      delete item.message.dashboardClientRef;
+      return undefined;
+    });
+  }
+
+  /**
    * `uncertain → dispatched`: the run that resumes the conversation after a
    * restart takes over an item whose own turn the restart cut.
    *
@@ -921,6 +933,8 @@ export class FollowupQueue {
      */
     opts: {
       adminModeInstruction?: boolean;
+      /** A host wrote it, and looks for it by its ref: with other words it is that message no more. */
+      dropRef?: boolean;
       /** #1584 — who signed the new words (`MessageEvent.saidBy`); nobody when absent, whoever signed the old ones. */
       saidBy?: string;
     } = {},
@@ -930,6 +944,7 @@ export class FollowupQueue {
       const { saidBy: _old, ...message } = item.message;
       const edited = { ...message, text, ...(opts.saidBy ? { saidBy: opts.saidBy } : {}) };
       item.message = withoutAdmittedReplay(withEditAdminMode(edited, opts.adminModeInstruction === true));
+      if (opts.dropRef) delete item.message.dashboardClientRef;
       this.enter(item, 'queued', '편집됨');
       return undefined;
     });

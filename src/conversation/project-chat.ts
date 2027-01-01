@@ -7,24 +7,30 @@
  *   POST   /api/projects/:id/chat/stop                { turn }   stop that reply, while it is being written
  *   POST   /api/projects/:id/chat/posts/:post/again   answer one's own post whose answer failed
  *   POST   /api/projects/:id/chat/suggestions/:suggestion   start what the project suggests
+ *   POST   /api/projects/:id/chat/acts/:act          { yes }   answer what the project offers to do
  *   GET    /api/projects/:id/chat/files/:file         a file someone attached
  *
  * Over the page's socket (projects-routes.ts) it comes as `{ type: 'chat', chat }`, and the reply that is being written
  * as `{ type: 'reply', reply }`.
  */
 
+import { t } from '@soma/common/i18n';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { saidInVoiceNote } from '../a2t/voice-note';
 import type { ProjectViewer, SeenProject } from '../projects/access';
 import { newTaskRefusal } from '../projects/access';
 import { byNumber, type ProjectTaskView } from '../projects/board';
 import { seesPost, seesTask } from '../projects/chat/access';
 import { getProjectChats } from '../projects/chat/active';
+import { actWords } from '../projects/chat/acts';
+import { INSTRUCTIONS } from '../projects/chat/ground';
 import type { ProjectChats } from '../projects/chat/service';
-import type { ChatPost, ChatTaskRef } from '../projects/chat/store';
+import { type ChatPost, type ChatState, type ChatStore, type ChatTaskRef, isFromPosts } from '../projects/chat/store';
 import { type Project, projectVault } from '../projects/vault';
 import { adminModeOpts, ownerNameOf } from './dashboard';
 import { NEW_TASK_BODY_LIMIT, NEW_TASK_LIMITS, parseAttachments } from './new-task';
 import { isRequestId } from './once-per-request';
+import { askOfTask } from './project-task';
 import { type BoardOf, boardsOnce } from './project-views';
 import type { OnProject, RunOnProject } from './projects-routes';
 
@@ -38,13 +44,15 @@ type OnProjectRoute = (
 const PAGE = 60;
 
 interface Seeing {
+  /** They read the project's instructions too. */
+  inside: boolean;
   viewer: ProjectViewer;
   project: Project;
   tasks: ReadonlyMap<string, ProjectTaskView>;
 }
 
-function seeing(viewer: ProjectViewer, project: Project, boardOf: BoardOf): Seeing {
-  return { viewer, project, tasks: byNumber(boardOf(project)) };
+function seeing(viewer: ProjectViewer, { project, inside }: SeenProject, boardOf: BoardOf): Seeing {
+  return { viewer, project, inside, tasks: byNumber(boardOf(project)) };
 }
 
 /** A task under a post, for someone who may see it. One without a number is known by its thread. */
@@ -54,9 +62,23 @@ function refSeen({ viewer, project, tasks }: Seeing, ref: Pick<ChatTaskRef, 'tas
 }
 
 /** `old`: of an older file. It is only read there: nobody asks it again or starts its suggestions. */
-function postJson(see: Seeing, post: ChatPost, old: boolean) {
-  const { userId, state, error, files, cut, answers } = post;
-  const tasks = post.tasks?.filter((ref) => refSeen(see, ref));
+function postJson(see: Seeing, state: Readonly<ChatState>, post: ChatPost, old: boolean) {
+  const { userId, error, files, cut, answers } = post;
+  const decided = decidedSeen(see, state, post.decided);
+  const results = resultsSeen(see, post.results);
+  const acts = actsSeen(see, state, post.acts, old);
+  // That a task has an approval may be known only later than the post: then it says so.
+  const arrived = ({ taskId, threadKey }: ChatTaskRef) =>
+    state.orders.some(
+      (order) =>
+        !!order.approval &&
+        order.state === 'sent' &&
+        isFromPosts(order, answers ?? []) &&
+        (taskId ? order.taskId === taskId : order.threadKey === threadKey),
+    );
+  const tasks = post.tasks
+    ?.filter((ref) => refSeen(see, ref))
+    .map((ref) => (ref.how === 'passing' && arrived(ref) ? { ...ref, how: 'approved' as const } : ref));
   const suggestions = post.suggestions?.filter(({ taskId }) => !taskId || refSeen(see, { taskId }));
   return {
     id: post.id,
@@ -64,15 +86,19 @@ function postJson(see: Seeing, post: ChatPost, old: boolean) {
     by: post.by,
     text: post.text,
     ...(old ? { old: true as const } : {}),
-    ...(post.by === 'person' ? { name: ownerNameOf(userId), state } : {}),
+    ...(post.by === 'person' ? { name: ownerNameOf(userId), state: post.state } : {}),
     ...(post.by === 'person' && userId === see.viewer.userId ? { mine: true as const } : {}),
     // The page's own copy of what it sent goes when this comes.
     ...(post.requestId && userId === see.viewer.userId ? { requestId: post.requestId } : {}),
     ...(error ? { error } : {}),
+    ...(post.holdsUp && !old && getProjectChats()?.holds(see.project, post) ? { holdsUp: true as const } : {}),
     ...(files?.length ? { files } : {}),
     ...(answers?.length ? { answers } : {}),
     ...(cut ? { cut } : {}),
     ...(tasks?.length ? { tasks } : {}),
+    ...(decided?.length ? { decided } : {}),
+    ...(results?.length ? { results } : {}),
+    ...(acts?.length ? { acts } : {}),
     ...(suggestions?.length
       ? {
           suggestions: suggestions.map((each) => {
@@ -90,6 +116,92 @@ function postJson(see: Seeing, post: ChatPost, old: boolean) {
   };
 }
 
+const ON_PERMISSION = '권한 확인을 받은 사람만 이유를 볼 수 있습니다';
+/** What the project answered, for whoever sees the task; the person's words only for who sees where they wrote them. */
+function decidedSeen(see: Seeing, { posts }: Readonly<ChatState>, decided: ChatPost['decided']) {
+  return decided
+    ?.filter(({ taskId }) => refSeen(see, { taskId }))
+    .map(({ said, asked, because, ...each }) => ({
+      ...each,
+      because: each.kind === 'question' || asked === see.viewer.userId ? because : t(ON_PERMISSION),
+      ...wordsSeen(see, posts, said),
+    }));
+}
+
+function wordsSeen(
+  see: Seeing,
+  posts: readonly ChatPost[],
+  said: { postId: string; words: string; at: number } | undefined,
+) {
+  if (!said) return {};
+  const post = posts.find(({ id }) => id === said.postId);
+  const open = said.postId === INSTRUCTIONS ? see.inside : !!post && seesPost(see.viewer, see.project, post, see.tasks);
+  return { said: { at: said.at, ...(open ? { words: said.words } : {}) } };
+}
+
+const inTheirLanguage = ({ name, offer }: ReturnType<typeof actWords>) => ({
+  name: t(name),
+  ...(offer ? { offer: t(offer) } : {}),
+});
+
+/** What it did with tasks and offers to do. One that is out of the project now is no link; its name stays. */
+const actsSeen = (see: Seeing, { posts }: Readonly<ChatState>, acts: ChatPost['acts'], old: boolean) =>
+  // One that is here and that they may not see any more is not told of, nor what was to be done with it.
+  acts
+    ?.filter(({ tasks }) => tasks.every(({ taskId }) => !see.tasks.has(taskId) || refSeen(see, { taskId })))
+    .map(({ id, act, tasks, value, because, said, state, by, error }) => ({
+      id,
+      act,
+      ...inTheirLanguage(actWords(act)),
+      tasks: tasks.map(({ taskId, title, shown }) => ({
+        title,
+        ...(shown ? { shown } : {}),
+        ...(refSeen(see, { taskId }) ? { taskId } : {}),
+      })),
+      ...(value ? { value } : {}),
+      because,
+      ...wordsSeen(see, posts, said),
+      state,
+      ...(by ? { by: ownerNameOf(by) } : {}),
+      ...(error ? { error: t(error) } : {}),
+      // An offer is there for whoever may instruct the project, once.
+      ...(state === 'open' && !old && projectVault().mayInstruct(see.project, see.viewer.userId)
+        ? { may: true as const }
+        : {}),
+    }));
+
+/** What tasks made, with how a pull request stands now. */
+const resultsSeen = (see: Seeing, results: ChatPost['results']) =>
+  results
+    ?.filter(({ taskId }) => refSeen(see, { taskId }))
+    .map((each) => {
+      const state = see.tasks.get(each.taskId)?.links.find(({ url }) => url === each.url)?.state;
+      return { ...each, ...(state ? { state } : {}) };
+    });
+
+/**
+ * The requests this viewer can answer now, each as its task shows it: those the project has left to its person, and
+ * what a person has to do with their own hands, which no project does for them.
+ */
+function requestsSeen(chats: ProjectChats, { viewer, project, tasks }: Seeing) {
+  if (project.status !== 'active') return [];
+  const open = new Set([...chats.requests(project.id).keys()].map((name) => tasks.get(name)?.taskId ?? name));
+  return [...new Set(tasks.values())].flatMap((task) => {
+    if (task.group !== 'answer' || !seesTask(viewer, project, task)) return [];
+    const asked = askOfTask(viewer, project, task.taskId);
+    if (!asked) return [];
+    const { ask } = asked;
+    const byHand = ask.kind === 'card' && ask.what === 'user-action';
+    const may =
+      ask.kind === 'permission'
+        ? ask.mine === true || viewer.isAdmin === true
+        : ask.kind === 'card' && ask.what !== 'user-action'
+          ? ask.may === true
+          : projectVault().mayInstruct(project, viewer.userId, task.taskId);
+    return may && (byHand || open.has(task.taskId)) ? [{ taskId: task.taskId, ...asked }] : [];
+  });
+}
+
 const NOTHING_YET = { posts: [], more: false };
 
 /** The last posts the viewer sees, or those before one of them. None: the bot's chats are not up yet. */
@@ -99,9 +211,10 @@ export function chatView(viewer: ProjectViewer, seen: SeenProject, boardOf: Boar
   if (!chats) return undefined;
   const chat = chats.chat(project.id);
   if (!chat.exists()) return NOTHING_YET;
-  const see = seeing(viewer, project, boardOf);
+  const see = seeing(viewer, seen, boardOf);
   const visible = (post: ChatPost) => seesPost(viewer, project, post, see.tasks);
-  const { turn, rolled, posts } = chat.read();
+  const state = chat.read();
+  const { turn, rolled, posts } = state;
   const endIn = (all: readonly ChatPost[]) =>
     before === undefined ? all.length : all.findIndex((post) => post.id === before);
   let all = posts.filter(visible);
@@ -109,9 +222,16 @@ export function chatView(viewer: ProjectViewer, seen: SeenProject, boardOf: Boar
   let left = rolled;
   for (; left > 0 && endIn(all) <= PAGE; left -= 1) all = [...chat.olderFile(left).filter(visible), ...all];
   const end = Math.max(endIn(all), 0);
+  const requests = before === undefined ? requestsSeen(chats, see) : [];
+  const newest = all[all.length - 1];
   return {
-    posts: all.slice(Math.max(end - PAGE, 0), end).map((post) => postJson(see, post, !posts.includes(post))),
+    posts: all.slice(Math.max(end - PAGE, 0), end).map((post) => postJson(see, state, post, !posts.includes(post))),
     more: end > PAGE || left > 0,
+    // Of the last word only, and for who may speak here.
+    ...(before === undefined && newest?.next && projectVault().mayInstruct(project, viewer.userId)
+      ? { next: newest.next }
+      : {}),
+    ...(requests.length ? { requests } : {}),
     ...(turn
       ? { busy: { turn: turn.id, kind: turn.kind, at: turn.at, stops: mayStop(viewer, project, turn.userId) } }
       : {}),
@@ -134,6 +254,28 @@ const headerWord = (name: string): string =>
 
 const NO_CHAT = '프로젝트 채팅이 아직 준비되지 않았습니다. 잠시 뒤에 다시 시도해 주세요';
 const PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+/** The last words of each person that are on their way into each chat. */
+const arriving = new WeakMap<ChatStore, Map<string, Promise<void>>>();
+
+/** Words are sent and not written down yet: nothing goes on by earlier ones until they are (`ChatStore.awaits`). */
+function arrives(chat: ChatStore, userId: string): { before: Promise<void> | undefined; done(): void } {
+  const people = arriving.get(chat) ?? new Map<string, Promise<void>>();
+  arriving.set(chat, people);
+  const before = people.get(userId);
+  const there = chat.awaits(userId);
+  let over = () => {};
+  const mine = Promise.all([before, new Promise<void>((resolve) => (over = resolve))]).then(() => {});
+  people.set(userId, mine);
+  return {
+    before,
+    done: () => {
+      there();
+      over();
+      if (people.get(userId) === mine) people.delete(userId);
+    },
+  };
+}
 
 export function registerProjectChatRoutes(
   server: FastifyInstance,
@@ -165,7 +307,7 @@ export function registerProjectChatRoutes(
   server.post<OnProject>(
     '/api/projects/:id/chat',
     { ...write, bodyLimit: NEW_TASK_BODY_LIMIT },
-    onChat((chats, project, request, reply, viewer) => {
+    onChat(async (chats, project, request, reply, viewer) => {
       const { requestId, text, attachments } = request.body ?? {};
       const refuse = (status: number, error: string) => void reply.status(status).send({ error });
       if (!isRequestId(requestId) || typeof text !== 'string') return refuse(400, '잘못된 요청입니다');
@@ -182,14 +324,36 @@ export function registerProjectChatRoutes(
       if (!text.trim() && !files.value.length) return refuse(400, '보낼 내용을 적어 주세요');
       const refused = newTaskRefusal(viewer, project.id, {});
       if (refused) return refuse(refused.status, refused.message);
-      const may = projectVault().mayInstruct(project, viewer.userId);
-      const said = chats.say(project, {
-        userId: viewer.userId,
-        text: text.trim(),
-        requestId,
-        files: files.value,
-        ...(may ? {} : adminModeOpts(request) ? { letInBy: viewer.userId } : { held: true }),
-      });
+      // What they said aloud on this page is theirs as what they write: the project reads it, and it counts as their word.
+      // Of any other recording nobody knows who speaks: the project reads that as what they quote (`ownWords`).
+      const arrived = arrives(chats.chat(project.id), viewer.userId);
+      let said: ReturnType<ProjectChats['say']>;
+      try {
+        const spoken = await Promise.all(
+          files.value.map(async (file, at) => {
+            if (!file.mimetype.startsWith('audio/')) return undefined;
+            const words = await saidInVoiceNote(file);
+            if (!words || (attachments as { spoken?: unknown }[])[at].spoken === true) return words;
+            return [file.name, ...words.split('\n')].map((line) => `> ${line}`).join('\n');
+          }),
+        );
+        // What they sent before this is written down before it: of two words on one thing the later one counts.
+        await arrived.before;
+        // That took its time: they may have been taken out of the project meanwhile.
+        const late = newTaskRefusal(viewer, project.id, {});
+        const now = projectVault().get(project.id);
+        if (late || !now) return refuse(late?.status ?? 404, late?.message ?? NO_CHAT);
+        const may = projectVault().mayInstruct(now, viewer.userId);
+        said = chats.say(project, {
+          userId: viewer.userId,
+          text: [text.trim(), ...spoken].filter(Boolean).join('\n\n'),
+          requestId,
+          files: files.value,
+          ...(may ? {} : adminModeOpts(request) ? { letInBy: viewer.userId } : { held: true }),
+        });
+      } finally {
+        arrived.done();
+      }
       if (!said) return refuse(409, NO_CHAT);
       taken(said.post);
     }),
@@ -247,12 +411,24 @@ export function registerProjectChatRoutes(
     }),
   );
 
+  server.post<OnProject>(
+    '/api/projects/:id/chat/acts/:act',
+    write,
+    onChat(async (chats, project, request, reply, viewer) => {
+      const { yes } = request.body ?? {};
+      if (typeof yes !== 'boolean') return void reply.status(400).send({ error: '잘못된 요청입니다' });
+      const done = await chats.answerAct(project, request.params.act, viewer.userId, yes);
+      if (!done.ok) return void reply.status(409).send({ error: done.message });
+      reply.send({ ok: true, ...(done.act.error ? { error: done.act.error } : {}) });
+    }),
+  );
+
   server.get<OnProject>(
     '/api/projects/:id/chat/files/:file',
     read,
-    onChat((chats, project, request, reply, viewer) => {
+    onChat((chats, project, request, reply, viewer, seen) => {
       const chat = chats.chat(project.id);
-      const see = seeing(viewer, project, boardsOnce());
+      const see = seeing(viewer, seen, boardsOnce());
       const has = (post: ChatPost) => post.files?.some((file) => file.id === request.params.file);
       const post = chat.exists() ? (chat.read().posts.find(has) ?? chat.older().find(has)) : undefined;
       const file = post?.files?.find(({ id }) => id === request.params.file);

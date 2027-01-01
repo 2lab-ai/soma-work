@@ -30,9 +30,10 @@ the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) �
 
 ## Decision
 
-1. **Membership is the name of a record file, and it is never removed.** `tasks/<taskId>.json` in a project's folder says
+1. **Membership is the name of a record file.** `tasks/<taskId>.json` in a project's folder says
    that the task is the project's. The content may be damaged: that costs the record's text, not the membership. A task is
-   put into one project once, and cannot be moved or taken out. A new task id for the same work (`carryProjectTask`: a
+   in one project at a time. Taking it out moves the record to `left/` and nothing else ends a membership (changed on
+   2026-12-31, see below). A new task id for the same work (`carryProjectTask`: a
    session restored from the archive or from disk) gets a record in the same project before it may run. A deleted project
    keeps its folder with a mark and empty records, so its tasks stay a deleted project's and do not come loose as ordinary
    ones.
@@ -141,3 +142,10 @@ the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) �
 - Cron jobs: `src/projects/crons.ts`, `src/conversation/project-crons.ts`, `src/cron-scheduler.ts`.
 - Tests: `src/projects/__tests__/`, `packages/process-shared/src/projects/`,
   `src/agent-runtime/__tests__/build-stream-options.project-task.test.ts`.
+
+> **2026-12-31. A task can be taken out of its project.** It could not before, so that a task's memory would never change
+> under it. The owner asked that the project's chat takes tasks in and lets them go. The project's owner may do it, and the
+> task's. The record is copied to `left/` first and removed last, so a crash in between leaves a member. The session's
+> prompt is dropped, and from its next turn on the task reads its person's own memory; what it knows of the project stays in
+> its conversation. On a server where the sandbox can be turned off, a task started outside may now be put in while it is
+> at rest: no turn, no process of its, no words on their way. Its next turn is inside the sandbox.

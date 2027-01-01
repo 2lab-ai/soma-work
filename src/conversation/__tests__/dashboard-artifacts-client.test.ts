@@ -826,6 +826,50 @@ describe('T3 — the viewer: @2lab.ai/ui <ui-artifact-viewer tiles="none"> over 
       artViewItem(cid: string, a: Art): Record<string, unknown>;
     }>([...BASE_FNS, 'umMissingReason', 'artViewItem'], BASE_VARS, { _artDocCache: docs });
 
+  it('a marked picture goes into the field of the task that made it, also when another was opened meanwhile', () => {
+    const field = { id: 'pc-composer' };
+    const given: unknown[] = [];
+    const toasts: unknown[] = [];
+    let open: { take(file: string, text: string): unknown } | undefined;
+    const cache = { k: { conversationId: 'c' }, other: { conversationId: 'd' } };
+    const mark = (panelSessionKey: string, window: object = {}) => {
+      const vars = {
+        window,
+        panelSessionKey,
+        _sessionCache: cache,
+        document: { getElementById: () => field },
+        artViewerEl: () => ({ close() {} }),
+        imOpen: (o: typeof open) => (open = o),
+        imInto: (box: unknown, ...rest: unknown[]) => given.push([box, ...rest]) > 0,
+        dashToast: (toast: unknown) => toasts.push(toast),
+      };
+      load<{ artMark(cid: string, a: Art): void }>(
+        [...BASE_FNS, 'umMissingReason', 'artViewItem', 'ansSession', 'artMark'],
+        BASE_VARS,
+        { _artDocCache: {}, ...vars },
+      ).artMark('c', png);
+    };
+    mark('other');
+    expect([open, toasts.length]).toEqual([undefined, 1]);
+    mark('k');
+    expect(open?.take('file', 'here')).toBe(true);
+    expect(given).toEqual([[field, 'file', 'here']]);
+    // On a project's page the field is the page's, and it is that of the open task too.
+    const page = { parent: { pfTakeMark: (...rest: unknown[]) => given.push(['page', ...rest]) > 0 } };
+    const shown = (): typeof open => open;
+    open = undefined;
+    mark('other', page);
+    expect(shown()).toBeUndefined();
+    mark('k', page);
+    expect(shown()?.take('file', 'here')).toBe(true);
+    expect(given.pop()).toEqual(['page', 'file', 'here']);
+    mark('k');
+    // The card shows another task by the time it is marked.
+    cache.k.conversationId = 'e';
+    expect(shown()?.take('file', 'here')).toBe(false);
+    expect(given).toHaveLength(1);
+  });
+
   it('is one element with no tiles of its own; the page keeps no dialog, no body renderer, no keys', () => {
     expect(TEMPLATE).toContain('<ui-artifact-viewer id="art-viewer" tiles="none" lang="ko"></ui-artifact-viewer>');
     for (const gone of [
@@ -853,6 +897,7 @@ describe('T3 — the viewer: @2lab.ai/ui <ui-artifact-viewer tiles="none"> over 
       size: 2048,
       time: 1792733001000,
       url: '/api/dashboard/session/c/artifacts/A2/content',
+      actions: [{ id: 'mark', label: '표시하고 지시하기' }],
     });
     expect(api().artViewItem('c', answer)).toMatchObject({ id: 'A4', kind: 'markdown' });
     expect(api().artViewItem('c', answer)).not.toHaveProperty('kindLabel');
@@ -871,9 +916,8 @@ describe('T3 — the viewer: @2lab.ai/ui <ui-artifact-viewer tiles="none"> over 
     ]);
     expect(api().artViewItem('c', { ...bigMov, permalink: 'javascript:alert(1)' })).not.toHaveProperty('actions');
     // A stored file with a permalink gets the action beside the element's 새 탭 / 다운로드.
-    expect(
-      api().artViewItem('c', { ...png, permalink: 'https://example.slack.com/files/U/F2/chart.png' }).actions,
-    ).toHaveLength(1);
+    const both = api().artViewItem('c', { ...png, permalink: 'https://example.slack.com/files/U/F2/chart.png' });
+    expect((both.actions as { id: string }[]).map(({ id }) => id)).toEqual(['mark', 'slack']);
   });
 
   it("D6b (0.12.0, D4 G5-1 / G5-2): the model's html runs its scripts in the element's frame (items[].scripts — never a user's upload); a stored pdf is framed (items[].frame); the page slots no body", () => {

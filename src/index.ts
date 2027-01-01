@@ -126,6 +126,7 @@ import {
   setDashboardSubmitRecommendedHandler,
   setDashboardTaskAccessor,
   setDashboardTaskPlanHandler,
+  setDashboardTitleWriter,
   setDashboardTrashHandler,
   setDashboardUserActionHandler,
   setOAuthDirectoryLookup,
@@ -219,6 +220,7 @@ import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-st
 import type { ProjectOrderSend } from './projects/chat/order-route';
 import { startProjectChats, tellProjectChat } from './projects/chat/wire';
 import { setTaskSessions } from './projects/lifecycle';
+import { setOutsideSessions } from './projects/outside';
 import { setTaskReviver } from './projects/reopen';
 import { recordProjectTask } from './projects/task';
 import { getVersionInfo, notifyRelease } from './release-notifier';
@@ -287,6 +289,7 @@ import {
   type SessionPrWatch,
 } from './session-pr-watch';
 import { applySummaryTitle } from './session-title-policy';
+import { askedQuestionOf } from './slack/asked-question';
 import { runBootRecovery, settleRebootUnlessHeld } from './slack/boot-recovery';
 import { SkillForceHandler } from './slack/commands/skill-force-handler';
 import {
@@ -1008,6 +1011,7 @@ async function start() {
         inspect: (input) => monitor.inspect(input),
         book: leftovers,
         scanNow: () => keeper.scanNow(),
+        strayOf: (since) => keeper.strayOf(since),
       });
     }
 
@@ -1058,6 +1062,7 @@ async function start() {
     );
 
     // An archived or deleted project stops its tasks.
+    setOutsideSessions(() => claudeHandler.getSessionRegistry().getAllSessions());
     setTaskSessions({
       keyOf: (taskId) => {
         const registry = claudeHandler.getSessionRegistry();
@@ -1254,6 +1259,10 @@ async function start() {
         );
         return undefined;
       }
+      // The answer of a project's chat closes its question where a press on the card would: who is first has it.
+      const question = extra.projectOrder?.answers
+        ? askedQuestionOf(claudeHandler.getSessionByKey(sessionKey))
+        : undefined;
       try {
         await slackHandler.handleMessage(
           {
@@ -1265,11 +1274,12 @@ async function start() {
             ts,
             ...(files ? { files } : {}),
             ...(clientRef ? { dashboardClientRef: clientRef } : {}),
-            ...(extra.task || extra.after
+            ...(extra.task || extra.after || question
               ? {
                   meantFor: {
                     ...(extra.task ? { task: extra.task } : {}),
                     ...(extra.after ? { after: extra.after } : {}),
+                    ...(question ? { question } : {}),
                   },
                 }
               : {}),
@@ -1471,6 +1481,7 @@ async function start() {
       },
     });
     setDashboardNewTaskProvider(newTasks);
+    setDashboardTitleWriter((key, title) => claudeHandler.renameSessionByKey(key, title));
 
     // The projects' chats: they start tasks as the new-task composer does, and speak into threads as the panel does.
     const reminderClient = laneThreadPostClient(config.slack.botToken);
@@ -1483,6 +1494,8 @@ async function start() {
           stillFits,
         }),
       queuedSend: (sessionKey, clientRef) => slackHandler.queuedSend(sessionKey, clientRef),
+      answerPermission: (args) => answerPermissionPrompt({ ...args, sessions: claudeHandler.getSessionRegistry() }),
+      recallSend: (sessionKey, clientRef) => slackHandler.recallSend(sessionKey, clientRef),
       tell: (userId, message) =>
         runWithDisplayLang(userSettingsStore.getUserDisplayLanguage(userId), async () => {
           const channel = await slackHandler.getSlackApi().openDmChannel(userId);
@@ -1897,6 +1910,7 @@ async function start() {
             onAccepted: () => resolve(true),
             verbatim: true,
             ...(opts?.adminMode ? { adminMode: true as const } : {}),
+            ...(opts?.stands ? { stillFits: opts.stands } : {}),
           }).then(
             () => resolve(false),
             (error) => {
@@ -2783,6 +2797,7 @@ async function start() {
           return !!s && !s.terminated;
         },
         handleMessage: (event, say) => slackHandler.handleMessage(event as any, say),
+        notStarted: ({ channel, ts }) => slackHandler.giveBackQuestion(String(channel), String(ts)),
         makeSay,
         abort: (key) => slackHandler.getRequestCoordinator().abortSession(key, 'user-interrupted'),
         slackApi: slackHandler.getSlackApi(),

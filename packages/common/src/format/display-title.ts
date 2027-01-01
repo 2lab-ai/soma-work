@@ -12,6 +12,8 @@
  * whitespace-only value doesn't shadow a useful lower tier.
  */
 export interface DisplayTitleSource {
+  /** What a person named it. */
+  givenTitle?: string;
   summaryTitle?: string;
   title?: string;
   links?: {
@@ -32,6 +34,7 @@ export function nonBlank(value: string | undefined | null): string | undefined {
 
 export function displayTitle(session: DisplayTitleSource): string {
   return (
+    nonBlank(session.givenTitle) ??
     nonBlank(session.summaryTitle) ??
     nonBlank(session.links?.issue?.title) ??
     nonBlank(session.links?.pr?.title) ??

@@ -28,10 +28,11 @@ type NoticeSession = Pick<ConversationSession, 'logVerbosity' | 'conversationId'
 export function recordSessionNotice(
   session: NoticeSession | undefined,
   text: string,
-  logContext: { sessionKey?: string } = {},
+  { chatQuote, ...logContext }: { sessionKey?: string; chatQuote?: string } = {},
 ): void {
   if (!session?.conversationId) return;
-  recordConversationWorkLog(session.conversationId, { kind: 'notice', text }, logContext);
+  const entry = { kind: 'notice' as const, text, ...(chatQuote ? { chatQuote } : {}) };
+  recordConversationWorkLog(session.conversationId, entry, logContext);
 }
 
 /**

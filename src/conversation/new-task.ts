@@ -15,6 +15,7 @@
 
 import { clampEffortToSupported } from 'soma-lib';
 import type { ProjectOrderSend } from '../projects/chat/order-route';
+import type { TaskFork } from '../session/task-fork';
 import { createOncePerRequest, isRequestId } from './once-per-request';
 
 /** Upload / text limits. The client enforces them before sending; the server again after decoding. */
@@ -335,6 +336,10 @@ export interface NewTaskSubmission {
   unasked?: 'ask' | 'admin';
   /** The project's chat starts it: the prompt is its order (`orderText`), and the task has its title. */
   projectOrder?: ProjectOrderSend;
+  /** Set by the route: it starts with another task's conversation, under this title. */
+  fork?: { from: TaskFork; title: string };
+  /** The words are not its person's own: the project's chat wrote them (`acts.ts`). */
+  unsigned?: true;
 }
 
 export type NewTaskParseResult = { ok: true; value: NewTaskSubmission } | { ok: false; error: string };

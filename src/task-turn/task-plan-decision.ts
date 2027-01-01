@@ -24,6 +24,8 @@ export interface TaskPlanDecisionRequest {
   actorUserId: string;
   /** Z 2026-11-27 — a signed-in admin with 관리자 모드 on (the route checked it): no owner approval. */
   adminMode?: true;
+  /** Of a yes that may be taken back while it is on its way: asked again right before the plan goes in. */
+  stands?: () => boolean;
 }
 
 /** The route's answer: its status and body. */
@@ -47,7 +49,12 @@ export interface SlackPlanDeciderDeps {
    * behind a turn in flight (as its own turn — never pushed into a running one). False when it
    * was not taken (the thread could not be reached, the pipeline refused or halted it).
    */
-  sendPlan(sessionKey: string, text: string, actorUserId: string, opts?: { adminMode?: true }): Promise<boolean>;
+  sendPlan(
+    sessionKey: string,
+    text: string,
+    actorUserId: string,
+    opts?: { adminMode?: true; stands?: () => boolean },
+  ): Promise<boolean>;
   /**
    * May this user start or cancel the plan? (#777) Someone else's instruction waits for the owner's
    * approval; a plan decision by someone the owner has not approved would start the work around that
@@ -78,7 +85,7 @@ export interface SlackPlanDeciderDeps {
  */
 export function createSlackPlanDecider(deps: SlackPlanDeciderDeps): TaskPlanDecider {
   const now = deps.now ?? Date.now;
-  return async ({ sessionKey, decision, revision, actorUserId, adminMode }) => {
+  return async ({ sessionKey, decision, revision, actorUserId, adminMode, stands }) => {
     // Z 2026-11-27 — an admin in 관리자 모드: the owner gate lets them decide, and their plan runs without asking.
     const admin = adminMode ? { adminMode } : undefined;
     const session = deps.getSession(sessionKey);
@@ -138,9 +145,10 @@ export function createSlackPlanDecider(deps: SlackPlanDeciderDeps): TaskPlanDeci
     };
     let sent: boolean;
     try {
-      sent = admin
-        ? await deps.sendPlan(sessionKey, text, actorUserId, admin)
-        : await deps.sendPlan(sessionKey, text, actorUserId);
+      sent =
+        admin || stands
+          ? await deps.sendPlan(sessionKey, text, actorUserId, { ...admin, ...(stands ? { stands } : {}) })
+          : await deps.sendPlan(sessionKey, text, actorUserId);
     } catch (error) {
       putBack();
       throw error;

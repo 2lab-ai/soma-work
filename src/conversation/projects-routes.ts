@@ -39,6 +39,7 @@
  */
 
 import { isDeepStrictEqual } from 'node:util';
+import { currentDisplayLang, type DisplayLang, runWithDisplayLang } from '@soma/common/i18n';
 import type { ItemKind, MemoryItem, MemoryView, Refusal } from '@soma/process-shared/projects/memory.js';
 import {
   CORE_MEMORY_LIMIT,
@@ -58,7 +59,8 @@ import {
   seenProjects,
 } from '../projects/access';
 import { onProjectChat } from '../projects/chat/active';
-import { archiveProject, deleteProject } from '../projects/lifecycle';
+import { archiveProject, deleteProject, restoreProject } from '../projects/lifecycle';
+import { movedAt, nothingLeftOf } from '../projects/outside';
 import { reopenProjectTask } from '../projects/reopen';
 import { putIntoProject } from '../projects/task';
 import {
@@ -201,7 +203,7 @@ export type RunOnProject = (
 /** What a route under a project may be sent; each one checks the fields it reads. */
 export interface OnProject {
   Params: Record<
-    'id' | 'task' | 'item' | 'proposal' | 'person' | 'ask' | 'job' | 'post' | 'suggestion' | 'file',
+    'id' | 'task' | 'item' | 'proposal' | 'person' | 'ask' | 'job' | 'post' | 'suggestion' | 'act' | 'file',
     string
   >;
   Body: Partial<
@@ -221,6 +223,7 @@ export interface OnProject {
       // A cron job's fields (project-crons.ts).
       | 'prompt'
       | 'expression'
+      | 'yes'
       | 'turn'
       | 'channel'
       | 'mode'
@@ -376,7 +379,7 @@ export function registerProjectsRoutes(
       }
       const { result, notStopped } = request.body.archived
         ? archiveProject(project.id)
-        : { result: projectVault().setArchived(project.id, false), notStopped: 0 };
+        : { result: restoreProject(project.id), notStopped: 0 };
       if (!result.ok) return refuseProject(reply, result);
       reply.send({ ok: true, project: projectJson(result.project), notStopped });
     }),
@@ -399,14 +402,19 @@ export function registerProjectsRoutes(
   server.post<OnProject>(
     '/api/projects/:id/tasks',
     write,
-    onProject('see', (project, request, reply, { userId }) => {
+    onProject('see', async (project, request, reply, { userId }) => {
       const wireKey = request.body?.sessionKey;
       const key = typeof wireKey === 'string' ? stripSelfInstancePrefix(wireKey) : null;
       const live = key ? liveCardOf(key) : undefined;
       if (!key || !live || live.session.ownerId !== userId) {
         return void reply.status(404).send({ error: NO_TASK_TEXT });
       }
-      const put = putIntoProject(live.session, key, project.id, userId);
+      const atRest = await nothingLeftOf({ sessionKey: key, ownerId: userId }, () => movedAt(liveCardOf(key)?.session));
+      // That took a moment: the thread may have another task by now.
+      const { session } = liveCardOf(key) ?? {};
+      if (!session || session.taskId !== live.session.taskId)
+        return void reply.status(404).send({ error: NO_TASK_TEXT });
+      const put = putIntoProject(session, key, project.id, userId, { atRest });
       if (!put.ok) return void reply.status(put.status).send({ error: put.message });
       broadcastSingleSessionUpdate(key);
       reply.send({ ok: true });
@@ -636,6 +644,8 @@ export function registerProjectsRoutes(
 
   interface Watcher {
     viewer: ProjectViewer;
+    /** What its page was opened in. */
+    lang: DisplayLang;
     projectId?: string;
     last: unknown;
     /** What it was last told of the chat, and of the reply that is being written. */
@@ -651,10 +661,16 @@ export function registerProjectsRoutes(
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   /** Say `type` with what it is now, when that is not what the page was told last. */
-  function tell(watcher: Watcher, key: 'chat' | 'reply', now: unknown): void {
+  function tell(watcher: Watcher, key: 'chat' | 'reply', read: () => unknown): void {
+    const now = runWithDisplayLang(watcher.lang, read);
     if (isDeepStrictEqual(now, watcher[key])) return;
     watcher[key] = now;
     watcher.send({ type: key, [key]: now ?? null });
+  }
+
+  function tellChat(watcher: Watcher, seen: SeenProject, boardOf: BoardOf, whole = true): void {
+    if (whole) tell(watcher, 'chat', () => chatView(watcher.viewer, seen, boardOf));
+    tell(watcher, 'reply', () => replyView(watcher.viewer, seen));
   }
 
   /** The chat of the projects that are looked at. A reply that has ended goes with the post it became. */
@@ -664,9 +680,7 @@ export function registerProjectsRoutes(
       if (watcher.projectId !== projectId) continue;
       try {
         const seen = seenProject(watcher.viewer, projectId);
-        if (!seen) continue;
-        if (whole) tell(watcher, 'chat', chatView(watcher.viewer, seen, boardOf));
-        tell(watcher, 'reply', replyView(watcher.viewer, seen));
+        if (seen) runWithDisplayLang(watcher.lang, () => tellChat(watcher, seen, boardOf, whole));
       } catch (error) {
         logger.error('A project page was not told of its chat', { projectId, error });
       }
@@ -738,16 +752,14 @@ export function registerProjectsRoutes(
       return;
     }
     tellStanding(watcher);
-    if (isDeepStrictEqual(view, watcher.last)) return;
-    watcher.last = view;
-    watcher.send({ type: 'view', view });
-    // Who may see a task has changed with it, or a file of the chat's own.
-    if (projectId !== undefined) {
-      const seen = seenProject(viewer, projectId);
-      if (!seen) return;
-      tell(watcher, 'chat', chatView(viewer, seen, boardOf));
-      tell(watcher, 'reply', replyView(viewer, seen));
+    if (!isDeepStrictEqual(view, watcher.last)) {
+      watcher.last = view;
+      watcher.send({ type: 'view', view });
     }
+    // Who may see a task may have changed, a file of the chat's own, or what a task waits to be permitted: of several
+    // prompts one can go while the board stays as it is.
+    const seen = projectId === undefined ? undefined : seenProject(viewer, projectId);
+    if (seen) tellChat(watcher, seen, boardOf);
   }
 
   function changed(): void {
@@ -757,7 +769,7 @@ export function registerProjectsRoutes(
       const boardOf = boardsOnce();
       for (const watcher of watchers) {
         try {
-          push(watcher, boardOf);
+          runWithDisplayLang(watcher.lang, () => push(watcher, boardOf));
         } catch (error) {
           logger.error('A project page was not told of a change', { projectId: watcher.projectId, error });
         }
@@ -789,6 +801,7 @@ export function registerProjectsRoutes(
       const projectId = request?.query?.id;
       const watcher: Watcher = {
         viewer,
+        lang: currentDisplayLang(),
         ...(projectId === undefined ? {} : { projectId: String(projectId) }),
         last: undefined,
         send: (message) => {

@@ -27,10 +27,25 @@ You don’t pick a task. The project reads the message and decides:
 | "Review the web and the api repository" | Starts two tasks, one for each. They run side by side if you may run more than one task at a time; otherwise the second waits its turn |
 | "Fix number 1 from the api review" | Continues the task that found it. A closed task is opened again; if that is not possible, a new task gets its record |
 | "Plan gift wrap and then build it" | Starts the plan. When the plan is done, it starts the build by itself |
+| "Merge 12, then 13, and deploy to dev" | Passes your approval to each task it is about, in that order. You do not have to say it again in the tasks |
+| "Gather all the coupon tasks and manage them" | Finds your tasks about it that are in no project, takes them in, and says which |
+| "End that task", "use Opus for the other", "go back to before the first instruction" | Does it, as if you had pressed it on the task |
 | "What is going on?" | Answers from how the tasks stand now, and starts nothing |
 | "From now on, propose first" | Keeps that in its memory. New work comes as a suggestion with a button |
 
-A task gets your own words, and anything the project adds is shown separately. When tasks end, ask something or need a permission, the project says so in the chat. Several within a moment are one post.
+A task gets your own words, and anything the project adds is shown separately. When tasks end, the project says so in the chat. Several within a moment are one post, with the results worth opening.
+
+## When a task needs an answer
+
+The project looks at it first.
+
+| What the task asks | Who answers |
+|---|---|
+| An ordinary question, or a command that can be undone and that the bot's own check finds right | The project. One line in the chat says so; open it to see what was answered and why |
+| A merge, a deployment, a deletion or anything else that cannot be undone, and you have ordered it already | The project, on your words. You are not asked again |
+| The same, and you have not ordered it | You. The question or the permission stands in the chat with its buttons |
+
+"Ordered" means words you wrote yourself: in this message, in the chat within the last day, or in the project's instructions. If you took them back since, they do not count.
 
 ## What you see
 
@@ -41,6 +56,8 @@ A task gets your own words, and anything the project adds is shown separately. W
 - **Tasks**, sorted by what you have to do: what needs your answer comes first. Press one to read it, answer it, stop it or approve something in it.
 - **Context**: the goal, the instructions, and the memory of decisions and facts. A task reads the decisions in full and the facts by title, and opens a fact when it needs it. Tasks add to the memory by themselves. What you wrote or pinned they cannot change; they leave a proposal, which you accept or decline.
 - **Cron jobs**: work that repeats, run as tasks of the project.
+- **Results** under a post: a pull request, a page, a picture. Press a picture to open it large; click a point or draw a box on it, and say what to change there. The picture and the place go to the task. It works on pictures you attach and on a task's own artifacts too.
+- **The field** has what a task's field has: model and effort, skills (`$`), commands (`/`, `%`), dictation, voice messages and files. What you may want to say next stands in it in grey; Tab writes it.
 - **Usage**: tokens, cost, pull requests and changed lines, for each task.
 - **Sharing**: who sees the project, and who may instruct it without asking you.
 
@@ -48,7 +65,7 @@ Each task is still a Slack thread with its own card. You can write there as befo
 
 ## What it will not do
 
-- **It approves nothing for you.** "Go ahead" in the chat does not release a task that waits for a permission. You approve in the task, where you see the command. The same goes for a merge, a deploy or a deletion.
+- **It approves nothing that cannot be undone by itself.** Only what you wrote approves that, and only what you named or what you were just asked. [How approving in the chat works](features.md#-projects-experimental)
 - **It changes no files itself.** It has no shell. Only tasks do the work.
 - **It does not keep going on its own.** Between two messages of yours it gives at most 10 instructions by itself.
 
@@ -73,7 +90,7 @@ When a colleague you have not let in yet writes in your project, you are asked f
 - The parts for a second person (asking to be allowed, hiding private work) are covered by automated tests, but have not been tried yet with two people in a live Slack workspace.
 - If a task runs in the project's own private channel, the chat can refuse to instruct the project's public tasks in the same answer, so that private words do not leak. Write in the task itself then.
 - Projects run on the bot's own machine, always in the sandbox. A task on a remote node, an epic or an incident cannot belong to one.
-- A task can't be moved to another project.
+- A task belongs to one project at a time. Taken out, it goes on as an ordinary task and can be put into another one.
 - Not there yet: pausing a project, all its pull requests and files in one place, and searching its memory.
 
 ## More
