@@ -668,7 +668,11 @@ export class OrderDesk {
       if (!this.chat.unreadSince(order, failing).length) return false;
       if (this.chat.now() - approval.at > APPROVAL_LASTS_MS) return false;
       // One that is not known to have arrived can still be held back, whatever it is for.
-      return state !== 'sent' || !!approval.merge?.some((url) => states.get(prKey(url) ?? '') !== 'merged');
+      return (
+        state !== 'sent' ||
+        this.host.inLine(project, order) ||
+        !!approval.merge?.some((url) => states.get(prKey(url) ?? '') !== 'merged')
+      );
     });
   }
 

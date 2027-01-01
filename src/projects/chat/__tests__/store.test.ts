@@ -110,6 +110,12 @@ describe('what a person writes', () => {
     expect(rolled).toBe(2);
     expect([...chat.older().reverse(), ...posts].map((post) => post.text)).toEqual(texts);
     expect(chat.post(chat.older()[0].id)?.text).toBe(chat.older()[0].text);
+    // Who has to know all of them is told when a file of them is lost, and not given the rest as all.
+    expect(chat.allSince(0)?.map((post) => post.text)).toEqual(texts);
+    const dir = projectDir(dataDir, PROJECT);
+    for (const name of fs.readdirSync(dir)) if (/^chat-2\.json/.test(name)) fs.rmSync(path.join(dir, name));
+    expect(few().allSince(0)).toBeUndefined();
+    expect(few().since(0).length).toBeLessThan(texts.length);
   });
 
   it('one that holds an approval up stays where it is looked for, as long as an approval lasts', () => {

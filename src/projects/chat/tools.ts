@@ -540,6 +540,8 @@ export class TurnTools {
         return read.map((one, n): Ground => {
           if (!one.yes) return { why: one.why };
           if (one.onlyIf && operations[n].kind !== 'answer') return { why: `${ONLY_IF}: ${one.onlyIf}.` };
+          // It may have lost the heading that it stood under.
+          if (one.onlyIf && said.posts.some(({ text }) => saidPrivate(text))) return { why: SAYS_PRIVATE };
           const says = one.says.map((number) => sentences[number]);
           // A turn the bot died in is run again, however long it was down.
           if (says.some(({ at }) => chat.now() - at > APPROVAL_LASTS_MS)) return { why: LONG_AGO };
@@ -1339,9 +1341,12 @@ export class TurnTools {
     // Of one that was not on their page, and the bot advises against, they have seen its tool at most.
     const unseen = new Map<string, string>();
     const onPage = new Set(this.cardsShown(said.at).map(({ task: { taskId }, wait: { id } }) => `${taskId} ${id}`));
-    for (const { id, advisedAgainst } of permits) {
-      if (!advisedAgainst || !ids.includes(id) || onPage.has(`${task.taskId} ${id}`)) continue;
+    const notWhole = new Set<string>();
+    for (const { id, advisedAgainst, card } of permits) {
+      if (card || !ids.includes(id)) continue;
       const call = await host.callOf(task.taskId, id, userId);
+      if (call?.truncated) notWhole.add(id);
+      if (!advisedAgainst || onPage.has(`${task.taskId} ${id}`)) continue;
       if (call && !call.truncated) unseen.set(id, `: ${call.input}\n${AGAINST}`);
       else unseen.set(id, `\n${AGAINST}`);
     }
@@ -1367,11 +1372,33 @@ export class TurnTools {
       if (by && by !== userId) return no(`only ${host.nameOf(by)} may give it`);
       // One and the same thing: it is given with the merge, or not.
       if (merged?.every((key) => approved.has(key))) return { id, name, ofMerge: true };
+      // Nor has anybody read it whole: its card takes only a press in the task (`requestOf`).
+      if (notWhole.has(id)) return no(NOT_WHOLE);
       if (at !== undefined && at > said.at) return no(CAME_AFTER);
       const reads = unseen.get(id);
       return shown
         ? { id, name, ...(at === undefined ? {} : { at }), ...(reads ? { reads: `${name}${reads}` } : {}) }
         : no('the person has not been told of it here before they wrote');
+    });
+  }
+
+  /** Which of these they have approved with other words than these, and it still stands: a merge wherever that was. */
+  private stillApproved(task: ProjectTaskView, things: readonly string[], postIds: readonly string[]): string[] {
+    const { chat, userId } = this.scope;
+    const given = chat
+      .read()
+      .orders.filter(
+        ({ approval, state, userId: by, ...order }) =>
+          approval && !approval.over && state !== 'refused' && by === userId && !isFromPosts(order, postIds),
+      );
+    return things.filter((thing) => {
+      const key = prKey(thing);
+      return given.some(
+        (order) =>
+          order.approval &&
+          (key || isOrderOf(order, task)) &&
+          approvedThings(order.approval).some((one) => sameThing(one, thing)),
+      );
     });
   }
 
@@ -1397,12 +1424,10 @@ export class TurnTools {
     if (!words.trim() || own.some(({ open }) => open)) return refuse(NOT_THEIR_WORDS);
     // Each thing is open until it is read: another one of the same task that was read does not settle it.
     const open = [
-      ...(args.merge ?? []).map((url) => `merge ${prKey(url) ?? url}`),
-      ...(args.deploy ?? []).map((place) => `deploy ${place}`),
-      ...(args.other ?? []).map((what) => `other ${what}`),
-      ...(args.permissions ?? []).map((id) => `permission ${id}`),
-      ...(args.choice ? ['answer'] : []),
-    ].map((each) => `${taskId} ${each}`);
+      ...[...(args.merge ?? []), ...(args.deploy ?? []), ...(args.other ?? [])].map((thing) => openKey(task, thing)),
+      ...(args.permissions ?? []).map((id) => `${taskId} permission ${id}`),
+      ...(args.choice ? [`${taskId} answer`] : []),
+    ];
     const leaveOpen = () => {
       for (const each of open.length ? open : [taskId]) this.unsettled.add(each);
     };
@@ -1475,7 +1500,9 @@ export class TurnTools {
         ? [
             operation(
               'answer',
-              `${question.text}\n→ ${choice ?? '(the message itself, word for word)'}`,
+              [question.all ?? question.text, question.weighs, `→ ${choice ?? '(the message itself, word for word)'}`]
+                .filter(Boolean)
+                .join('\n'),
               JSON.stringify([answers, choice]),
             ),
           ]
@@ -1498,7 +1525,21 @@ export class TurnTools {
     }
     const yeses = read.slice(0, wanted.length);
     const wrong = wanted.flatMap(({ kind, what }, n) => (yeses[n].yes ? [] : [`${kind} ${what}: ${yeses[n].why}`]));
-    if (wrong.length) return refuse(`${NOT_SAID}\n${wrong.join('\n')}`);
+    if (wrong.length) {
+      // It may change something they had approved all the same: until that is clear the older word does not do.
+      const older = this.stillApproved(task, [...merge, ...deploy, ...others], said.postIds);
+      const changes = older.map((thing) => ({
+        ...operation('withdraw', `${CHANGED}: ${thing}`, `change ${prKey(thing) ?? thing}`),
+        onceMerged: undefined,
+      }));
+      const now = older.length ? await this.meaning(said, earlier, changes).catch(() => undefined) : undefined;
+      older.forEach((thing, n) => {
+        // What is said only in their next message changes it too, as soon as that is answered.
+        if (now && !now.read[n].yes && now.read[n].why !== SAID_NEXT) return;
+        this.unsettled.add(openKey(task, thing));
+      });
+      return refuse(`${NOT_SAID}\n${wrong.join('\n')}`);
+    }
     const stands = () => !signal.aborted && chat.shuts === shuts && this.mayApprove(taskId);
     const { postIds } = said;
     const upToDate = () =>
@@ -1558,7 +1599,7 @@ export class TurnTools {
         if (keys.has(prKey(thing)) && prKey(thing)) return true;
         if (!isOrderOf(order, task)) return false;
         if (thing === order.approval?.answer) return !!answers && order.answers === answers;
-        return [...deploy, ...others].includes(thing);
+        return [...deploy, ...others].some((each) => sameThing(each, thing));
       },
       task,
       before.open,
@@ -2243,6 +2284,15 @@ const TELL = 'Tell the person.';
 const TELL_IT = 'What they want instead goes there with `instruct_task`.';
 const NOT_KNOWN_YET = 'it is not known yet whether the task has the approval; the host gives it as soon as it does';
 const ASKED_AFTER = 'It asked this after the person wrote. Tell them what it asks now; they have not answered that.';
+const thingKey = (thing: string): string => prKey(thing) ?? sameWords(thing);
+/** A pull request by its number, anything else by its words however they are spelled. */
+const sameThing = (one: string, other: string): boolean => thingKey(one) === thingKey(other);
+/** What a call leaves open until it is put right: a merge is one thing, whichever task it was put to. */
+const openKey = ({ taskId }: ProjectTaskView, thing: string): string => prKey(thing) ?? `${taskId} ${thingKey(thing)}`;
+/** Asked of a newer word that could not be passed on as the chat put it. */
+export const CHANGED =
+  'take back what they approved before, or allow it now only later, after something else or on another condition';
+const NOT_WHOLE = 'its command is too long to be shown whole: only a press of its person in the task gives it';
 const CAME_AFTER = 'it came after the person wrote';
 const LONG_AGO = 'They wrote this more than a day ago, and much may have changed: ask whether it still holds.';
 const NOT_THEIR_WORDS =

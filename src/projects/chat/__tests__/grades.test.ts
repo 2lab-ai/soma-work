@@ -44,6 +44,30 @@ describe('whose it is to answer', () => {
   });
 
   it.each([
+    'Shipping the fix means a production deploy tonight.',
+    '승인하면 PR이 병합됩니다',
+    '고객에게 환불됩니다. 결제 취소로 되돌릴 수 있습니다',
+    'Answering sends the mail; a second one can correct it.',
+    'A notification will be sent to all customers.',
+    'The invoice will be paid.',
+    '모든 고객에게 알림을 보냅니다',
+    '전 직원에게 전송됩니다',
+    '카드에 과금됩니다',
+    'Grant write permissions to the contractor.',
+    'The page goes live at once.',
+    'The card is charged again.',
+    'Old rows are deleted.',
+  ])('“%s” on a question stays its person’s, though the task calls it harmless', (weighs) =>
+    expect(cannotBeUndone('Go on?', { weighs, reversible: true })).toBe(true));
+
+  it.each([
+    'A commit brings the old text back.',
+    '되돌리려면 커밋 하나를 롤백하면 됩니다',
+    'Only how the page looks.',
+  ])('“%s” is a way back, and no reason to ask', (weighs) =>
+    expect(cannotBeUndone('Go on?', { weighs, reversible: true })).toBe(false));
+
+  it.each([
     'rm notes.txt',
     'cd x && rm -f a',
     'git clean -fdx',

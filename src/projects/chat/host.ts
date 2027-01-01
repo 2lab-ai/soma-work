@@ -194,12 +194,14 @@ function questionOf(session: LiveSession): TaskWait | undefined {
           .update(JSON.stringify([turn, parts, text]))
           .digest('hex');
   const choices = asked.flatMap((each) => each.choices.map(({ label }) => label));
-  const reversible = asked.some((each) => each.reversible === false)
+  // Of a form that is answered in part all of it counts: the last answer lets it happen.
+  const everyOne = question.type === 'user_choices' ? question.questions : asked;
+  const reversible = everyOne.some((each) => each.reversible === false)
     ? { reversible: false }
-    : asked.every((each) => each.reversible === true)
+    : everyOne.every((each) => each.reversible === true)
       ? { reversible: true }
       : {};
-  const weighs = asked
+  const weighs = everyOne
     .flatMap(({ blockedWork, stakes, reversibleWhy }) => [blockedWork, stakes, reversibleWhy])
     .filter(Boolean)
     .join('\n');
