@@ -76,10 +76,10 @@ export interface UserTaskEntry extends UserTaskThread {
    */
   nodeRequest?: NodeRequestState;
   /**
-   * #1768 — a node card's request whose card is there: the words left of it once the command it came with is done (the
-   * goal it set is set). `command`: they go through the router, as they came. Its message stays as it was sent.
+   * #1768 — what the command a node card's request came with has left to do; absent: nothing of it is done. `goalId`: the
+   * goal it set, which these words open. `command`: a `$skill`, still to be looked up. The message stays as it was sent.
    */
-  left?: { readonly text: string; readonly command?: true };
+  left?: { readonly text: string; readonly goalId?: string; readonly command?: true };
 }
 
 export interface UserTaskLedger {

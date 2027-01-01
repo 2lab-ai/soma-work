@@ -25,7 +25,7 @@ const mainTask: RunningTask = {
   startedAt: 1,
 };
 
-function harness(opts: { ledger?: UserTaskLedger; running?: RunningTask[]; now?: { t: number } } = {}) {
+function harness(opts: { ledger?: UserTaskLedger; running?: RunningTask[]; now?: { t: number }; limit?: number } = {}) {
   const running = opts.running ?? [];
   const clock = opts.now ?? { t: 1_000 };
   const started: UserTaskEntry[] = [];
@@ -33,7 +33,7 @@ function harness(opts: { ledger?: UserTaskLedger; running?: RunningTask[]; now?:
   let seq = 0;
   const deps: UserTaskQueueDeps = {
     store: { load: () => saved, save: (l) => (saved = l) },
-    limitFor: () => 1,
+    limitFor: () => opts.limit ?? 1,
     runningTasks: () => running,
     start: (entry) => void started.push(entry),
     interrupt: () => 'stopped',
@@ -340,12 +340,12 @@ describe('review round 4 of #1571 — a held request put back in line', () => {
 describe('a restart while a node card’s request waits for its node', () => {
   const held = (queue: UserTaskQueue, card = CARD) => {
     queue.holdForNode(request('2.0'), 'node_mine');
-    queue.nodeRequestOnCard(['C1:9.0', 'C1:2.0'], card, { text: 'task 2.0', command: true }, () => undefined);
+    queue.nodeRequestOnCard(['C1:9.0', 'C1:2.0'], card, undefined, () => undefined);
   };
   const restarted = (h: ReturnType<typeof harness>, over: Parameters<typeof harness>[0] = {}) =>
     harness({ ledger: parseLedger(JSON.parse(JSON.stringify(h.saved()))), ...over });
 
-  it('goes to its card with the words left of it, and is one request however often Slack sends it', () => {
+  it('goes to its card as it was sent, and is one request however often Slack sends it', () => {
     const h = harness();
     held(h.queue);
     expect(h.saved().entries).toEqual([
@@ -378,6 +378,39 @@ describe('a restart while a node card’s request waits for its node', () => {
     expect(saved().entries).toEqual([expect.objectContaining({ sessionKey: 'C1:2.0', threadTs: '2.0' })]);
     expect(saved().entries[0].left).toBeUndefined();
     expect(() => queue.nodeRequestOnCard(['C1:5.0'], CARD, { text: 'x' }, disk)).not.toThrow(); // nothing held: nothing saved
+  });
+
+  it('goes with what its command left to do there', () => {
+    const h = harness();
+    h.queue.holdForNode(request('2.0'), 'node_mine');
+    h.queue.nodeRequestOnCard(['C1:2.0'], CARD, { text: '$z ship it', goalId: 'g1', command: true }, () => undefined);
+    expect(h.queue.goalOpeningWaits('C1:9.0')).toBe(false); // its turn has it
+    const next = restarted(h);
+    expect(next.queue.goalOpeningWaits('C1:9.0')).toBe(true);
+    expect(next.queue.goalOpeningWaits('C1:2.0')).toBe(false);
+    next.queue.release(OWNER);
+    expect(next.started.map(replayEvent)).toMatchObject([{ text: '$z ship it', thread_ts: '9.0' }]);
+    expect(next.started.map((e) => replayEvent(e).routeContext)).toEqual([
+      { goalOpeningId: 'g1', userTaskEntryId: 'e1', nodeRun: 'node_mine' },
+    ]);
+    const other = harness();
+    held(other.queue);
+    expect(restarted(other).queue.goalOpeningWaits('C1:9.0')).toBe(false);
+  });
+
+  it.each([
+    1,
+    Number.POSITIVE_INFINITY,
+  ])('handed back to main it does not go into its busy thread either (limit %s)', (limit) => {
+    const running: RunningTask[] = [{ sessionKey: 'C1:9.0', channel: 'C1', threadTs: '9.0' }];
+    const h = harness({ running, limit });
+    held(h.queue);
+    h.queue.handOffToMain(['C1:9.0'], CARD); // the turn that was refused is not over yet
+    h.queue.release(OWNER);
+    expect(h.started).toEqual([]);
+    running.length = 0;
+    h.queue.release(OWNER);
+    expect(h.started.map((e) => e.id)).toEqual(['e1']);
   });
 
   it('one that only waited in line was not cut: its thread is resumed as any other', () => {

@@ -2756,7 +2756,12 @@ export class SlackHandler {
     // #1466 — the run ended: a dashboard send still starting never reached the model (an error, a stop).
     noteInstructionRunEnded(sessionKey, event.dashboardClientRef, started.run.turnEpoch);
     // Review round 3 of #1571 — the request's own run is over: a hold still on it ends (`started` — it ran; `taken` — it
-    // did not start and its error was the thread's); one handed back to main stays the main request it is now.
+    // did not start and its error was the thread's); one handed back to main stays the main request it is now. #1768 — one
+    // whose turn the host's own stop cut before it began stays held, as after a kill: the next start sends it again.
+    const ended = report?.outcome;
+    const cut = ended?.result === 'interrupted' && ended.reason === 'shutdown';
+    if (cut && nodeHold.id && this.userTaskQueue?.entry?.(nodeHold.id)?.nodeRequest === 'taken')
+      nodeHold.id = undefined;
     this.letGoNodeRequest(nodeHold);
     // Items parked during a migrating turn were stored under the CANONICAL
     // (work-thread) key, because that is the session that still exists — drain
@@ -3617,10 +3622,25 @@ export class SlackHandler {
           });
         }
       }
-      // A command that is done (its goal is set) is not run again; a `$skill` is, and what no command took.
-      const routed = continueWithPrompt !== undefined || setGoalObjective !== undefined || routedObjective === true;
-      const command = !routed || deferredSkillFire !== undefined;
-      this.nodeRequestOnCard(sessionResult, { text: effectiveText, ...(command ? { command } : {}) });
+      /** The goal this turn is the first of, if the message set one. */
+      const objective = setGoalObjective ?? (literalPrompt ? continueWithPrompt : undefined);
+      const goal = this.claudeHandler.getSessionByKey?.(sessionResult.sessionKey)?.goal;
+      const goalId = event.routeContext?.goalOpeningId ?? (goal?.objective === objective ? goal?.goalId : undefined);
+      // A command that is done (its goal is set) is not run again. With only a `$skill` to look up, or nothing that a
+      // command took, the message goes as it came, its `%` directives too.
+      const done = deferredSkillFire
+        ? goalId !== undefined
+        : continueWithPrompt !== undefined || setGoalObjective !== undefined;
+      this.nodeRequestOnCard(
+        sessionResult,
+        done
+          ? {
+              text: effectiveText,
+              ...(goalId ? { goalId } : {}),
+              ...(deferredSkillFire ? { command: true as const } : {}),
+            }
+          : undefined,
+      );
 
       // The user's own word in this turn. Not every turn is: a host turn (synthetic, or a
       // post-compaction replay of one — `routeContext.hostTurn`) and a maintenance turn
@@ -3967,11 +3987,7 @@ export class SlackHandler {
 
       // End of widened try (#698 AD-5.5) — startWithContinuation is the last
       // async step inside the try.
-      const goalTurn = this.lookAtGoalAsItGoesOut(
-        event,
-        sessionResult.sessionKey,
-        setGoalObjective ?? (literalPrompt ? continueWithPrompt : undefined),
-      );
+      const goalTurn = this.lookAtGoalAsItGoesOut(event, sessionResult.sessionKey, objective);
       const turnResult = await agentSession
         .startWithContinuation(dispatchText || '', continuationHandler, processedFiles)
         .finally(() => goalTurn?.over?.());
@@ -9277,8 +9293,8 @@ export class SlackHandler {
     // model has not answered yet, and an autogoal turn started on top of it is
     // the same inversion §3.6 forbids.
     if (queue.list(sessionKey).some((item) => SlackHandler.OUTSTANDING_FOLLOWUP_STATES.has(item.state))) return true;
-    // #1768 — so is a request whose turn a restart cut before it began, until the line has sent it again.
-    return this.userTaskQueue?.cutRequestWaits?.(sessionKey) === true;
+    // #1768 — so are the words that open this goal, while they wait in the line after a restart.
+    return this.userTaskQueue?.goalOpeningWaits?.(sessionKey) === true;
   }
 
   /**
@@ -10985,7 +11001,8 @@ export class SlackHandler {
       // A goal already stopped (judge-failed, start-failed, resume-failed, unclean-exit, person-stopped) waits for a person.
       if (phaseOf(session.goal)?.kind === 'stopped') continue;
       // .prd/39 D13 (X19) — the opening has not reached the model: the first turn starts the goal, not the loop.
-      if (phaseOf(session.goal)?.kind === 'opening') {
+      // #1768 — nor have the words that open it, while they wait in the person's line for their node.
+      if (phaseOf(session.goal)?.kind === 'opening' || this.userTaskQueue?.goalOpeningWaits?.(sessionKey)) {
         this.logger.info('Goal resume left to its opening turn', { sessionKey });
         continue;
       }

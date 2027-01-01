@@ -1166,6 +1166,123 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
       expect(handlerAny.inputProcessor.routeCommand).toHaveBeenCalledTimes(1);
     });
 
+    it('… and not once the goal is gone: nobody wants its words any more', async () => {
+      handlerAny.commandRouter = { routesToGoal: (t: string) => t.startsWith('goal ') };
+      handlerAny.inputProcessor.routeCommand.mockImplementation(async (e: any) =>
+        e.text === 'goal ship it' ? { handled: false, setGoalObjective: 'ship it' } : { handled: false },
+      );
+      const { card, left } = await killedWhileItWaited({ text: 'goal ship it' });
+      card.goal = undefined; // `goal clear`, before the host went
+      const boot = restartFrom(left);
+      await recover(card);
+      boot.queue.release(OWNER);
+      await vi.waitFor(() => expect(boot.ledger().entries).toEqual([]));
+      expect(startWithContinuation).not.toHaveBeenCalled();
+      const told = handlerAny.slackApi.postSystemMessage.mock.calls.map((call: any[]) => call[1]);
+      expect(told).toContainEqual(expect.stringContaining('시작 전에 삭제'));
+    });
+
+    it('… and its words go before the loop goes on, also when the host starts a second time', async () => {
+      handlerAny.commandRouter = { routesToGoal: (t: string) => t.startsWith('goal ') };
+      handlerAny.inputProcessor.routeCommand.mockImplementation(async (e: any) =>
+        e.text === 'goal ship it' ? { handled: false, setGoalObjective: 'ship it' } : { handled: false },
+      );
+      const { card, left } = await killedWhileItWaited({ text: 'goal ship it' });
+      const boot = restartFrom(restartFrom(left).ledger());
+      card.activityState = 'idle';
+      const loop = vi.fn();
+      handler.setGoalTurnSettledHandler(loop);
+      handler.resumeActiveGoals();
+      expect(loop).not.toHaveBeenCalled();
+      boot.queue.release(OWNER);
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
+      await slotFree('C123:800.0');
+      handler.resumeActiveGoals();
+      expect(loop).toHaveBeenCalled();
+    });
+
+    it('… with a skill beside it: its skill, twice if need be, opens that goal', async () => {
+      const fire = { keys: ['z'], invokedBlock: '<z>Plan first.</z>', banner: { text: 'z!' } };
+      const skill = { handled: true, continueWithPrompt: '$z start', deferredSkillFire: fire };
+      handlerAny.commandRouter = { routesToGoal: (t: string) => t.startsWith('goal ') };
+      handlerAny.inputProcessor.routeCommand.mockImplementation(async (e: any) =>
+        e.text === 'goal ship it $z start' ? { ...skill, setGoalObjective: 'ship it' } : skill,
+      );
+      const { card, left } = await killedWhileItWaited({ text: 'goal ship it $z start' });
+      const words = { text: '$z start', command: true, goalId: card.goal.goalId };
+      expect(left.entries[0].left).toEqual(words);
+      const boot = restartFrom(left);
+      let again: UserTaskLedger | undefined;
+      startWithContinuation.mockImplementationOnce(async () => {
+        again = boot.ledger();
+        return { hasPendingChoice: false };
+      });
+      boot.queue.release(OWNER);
+      await vi.waitFor(() => expect(again?.entries).toMatchObject([{ nodeRequest: 'taken', left: words }]));
+      expect(startWithContinuation.mock.calls[0][0]).toBe(`$z start\n\n${fire.invokedBlock}`);
+      expect(card.goalQueue ?? []).toEqual([]);
+    });
+
+    // Every deploy stops the host like this; a kill is the exception.
+    it('the host stops in good order: the turn is cut, and the request is still there for the next start', async () => {
+      placeOnPlan();
+      installPlanner(NODE);
+      const stop = new AbortController();
+      const place = initialize.getMockImplementation() as (event: any) => Promise<any>;
+      initialize.mockImplementation(async (event: any) => ({ ...(await place(event)), abortController: stop }));
+      startWithContinuation.mockImplementationOnce(async () => {
+        await new Promise((resolve) => stop.signal.addEventListener('abort', resolve));
+        return { hasPendingChoice: false };
+      });
+      const over = handler.handleMessage(message('800.0', { ts: '800.01', files: FILES }), vi.fn());
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
+      handler.prepareFollowupShutdown();
+      stop.abort('shutdown');
+      await over;
+      expect(ledger.entries).toMatchObject([{ node: NODE, nodeRequest: 'taken' }]);
+
+      handlerAny.followupShutdownPreparing = undefined; // the next process
+      initialize.mockImplementation(place);
+      const boot = restartFrom(ledger);
+      await recover(sessions.get('C123:800.0'));
+      boot.queue.release(OWNER);
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(boot.ledger().entries).toEqual([]));
+      expect(runsOf('800.01')).toBe(2);
+    });
+
+    it('… but not one a person stopped, nor one whose turn had begun', async () => {
+      placeOnPlan();
+      installPlanner(NODE);
+      for (const [thread, reason, begun] of [
+        ['810.0', 'user-stop', false],
+        ['820.0', 'shutdown', true],
+      ] as const) {
+        const stop = new AbortController();
+        const place = initialize.getMockImplementation() as (event: any) => Promise<any>;
+        initialize.mockImplementation(async (event: any) => ({ ...(await place(event)), abortController: stop }));
+        startWithContinuation.mockImplementationOnce(async () => {
+          if (begun) nodeRunStarted(`C123:${thread}`);
+          stop.abort(reason);
+          return { hasPendingChoice: false };
+        });
+        await handler.handleMessage(message(thread, { ts: `${thread}1` }), vi.fn());
+        expect(ledger.entries).toEqual([]);
+      }
+    });
+
+    it('a `%` directive goes with the words again: nothing of them is taken for done', async () => {
+      const { card, left } = await killedWhileItWaited({ text: '%nogoal fix the build' });
+      expect(left.entries[0].left).toBeUndefined();
+      const boot = restartFrom(left);
+      await recover(card);
+      const sent = vi.spyOn(handler, 'handleMessage');
+      boot.queue.release(OWNER);
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
+      expect(sent.mock.calls[0][0].text).toBe('%nogoal fix the build');
+      expect(startWithContinuation.mock.calls[0][0]).toBe('fix the build');
+    });
+
     it('a request that named a skill: it is looked up again, and goes with it', async () => {
       const block = '<invoked_skills><z>Plan first.</z></invoked_skills>';
       handlerAny.inputProcessor.routeCommand.mockImplementation(async (e: any) =>

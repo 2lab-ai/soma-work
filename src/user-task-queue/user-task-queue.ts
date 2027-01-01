@@ -232,6 +232,7 @@ export type UserTaskGatePort = Pick<UserTaskQueue, 'gate' | 'takeAdmission' | 'd
       | 'holdForNode'
       | 'nodeRequestOnCard'
       | 'cutRequestWaits'
+      | 'goalOpeningWaits'
       | 'nodeRequestStarted'
       | 'startedNodeRequests'
       | 'handOffToMain'
@@ -296,7 +297,7 @@ export class UserTaskQueue {
   private readonly now: () => number;
   private readonly newId: () => string;
 
-  /** The requests whose turn the restart cut before it began: they are in line again, and go by themselves. */
+  /** The requests whose turn the end of the last host cut before it began: in line again, they go by themselves. */
   private readonly cut: ReadonlySet<string>;
 
   constructor(private readonly deps: UserTaskQueueDeps) {
@@ -430,8 +431,8 @@ export class UserTaskQueue {
 
   /**
    * #1768 — the request held for these threads has its card: a turn may wait long for its node, and a restart meanwhile
-   * sends the request again, to that card then (not to the thread it came from, where it would open a second one) and with
-   * what is `left` of its words. `saveCard` first, when there is one: a throw keeps the request as it was.
+   * sends the request again, to that card then (not to the thread it came from, where it would open a second one).
+   * `left`: {@link UserTaskEntry.left}. `saveCard` first, when one is held: a throw keeps the request as it was.
    */
   nodeRequestOnCard(
     sessionKeys: readonly string[],
@@ -445,9 +446,14 @@ export class UserTaskQueue {
     this.commit(update(this.ledger, held.id, { ...card, left }));
   }
 
-  /** The turn a restart cut in this thread had not begun: its request is in line again, and nothing takes it up before. */
+  /** The turn the restart cut in this thread had not begun: its request is in line again, and nothing takes it up instead. */
   cutRequestWaits(sessionKey: string): boolean {
     return this.ledger.entries.some((e) => e.sessionKey === sessionKey && e.state === 'waiting' && this.cut.has(e.id));
+  }
+
+  /** The words that open this thread's goal are in line still: the goal goes on after them, not before. */
+  goalOpeningWaits(sessionKey: string): boolean {
+    return this.ledger.entries.some((e) => e.sessionKey === sessionKey && e.state === 'waiting' && !!e.left?.goalId);
   }
 
   /**
@@ -921,11 +927,10 @@ export class UserTaskQueue {
   private releaseUser(userId: string): void {
     // #1535 (review round 1 of #1571) — a request its owner sent to their node before a restart: tried on that node
     // again, once, outside the limit (the ingress checks the node is still theirs and online).
+    // Nothing starts in a thread that is busy: that would drop what the host sends, a scheduled fire for one.
+    const busy = (e: UserTaskEntry) => this.deps.runningTasks(userId).some((t) => t.sessionKey === e.sessionKey);
     for (const entry of waitingOf(this.ledger, userId)) {
-      // Not while its thread is busy (something else ran there first): a busy thread drops what the host sends, and a
-      // scheduled fire may be what opened the card.
-      if (this.deps.runningTasks(userId).some((t) => t.sessionKey === entry.sessionKey)) continue;
-      if (entry.kind === 'request' && entry.node) this.startOnNode(entry, entry.node);
+      if (entry.kind === 'request' && entry.node && !busy(entry)) this.startOnNode(entry, entry.node);
     }
     const limit = this.deps.limitFor(userId);
     // Bounded: every pass admits or drops one entry.
@@ -939,10 +944,10 @@ export class UserTaskQueue {
         if (limit !== UNLIMITED) {
           // Reservations of host events on their way hold their slots too.
           if (this.holdingElsewhere(userId, candidate.sessionKey) >= limit) return;
-          // Its own thread still runs (a turn of it went on): it cannot start yet — the free slot goes to the next one
-          // in line instead of waiting behind it (a raised limit starts what can start at once).
-          if (this.deps.runningTasks(userId).some((t) => t.sessionKey === candidate.sessionKey)) continue;
         }
+        // Its own thread still runs (a turn of it went on): it cannot start yet — the free slot goes to the next one
+        // in line instead of waiting behind it (a raised limit starts what can start at once).
+        if (busy(candidate)) continue;
         next = candidate;
         break;
       }
