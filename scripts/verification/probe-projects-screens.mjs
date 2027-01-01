@@ -52,7 +52,8 @@ const inBrowser = async (name, look) => {
 
 /** What the page looks like now, to someone who sees it. */
 const measure = (page) =>
-  page.evaluate(() => {
+  // By the size it was given: a page that is too wide can make `innerWidth` wider with it.
+  page.evaluate((width) => {
     const height = (id) => document.getElementById(id)?.getBoundingClientRect().height ?? 0;
     const small = new Set();
     const thin = new Set();
@@ -70,13 +71,13 @@ const measure = (page) =>
       thin.add(`${Math.round(side)}px ${named(e)}`);
     }
     return {
-      wider: document.documentElement.scrollWidth - innerWidth,
+      wider: document.documentElement.scrollWidth - width,
       chat: height('ch-scroll') / innerHeight,
       task: height('ts-scroll') / innerHeight,
       small: [...small],
       thin: [...thin],
     };
-  });
+  }, page.viewportSize().width);
 
 for (const [name, [width, height, chat, task]] of Object.entries(SCREENS)) {
   await inBrowser(name, async (browser) => {
@@ -190,16 +191,8 @@ await inBrowser('one page, folded and unfolded', async (browser) => {
       }
     }
   };
-  /** Whoever reads further up has the same words in the same place again once the page is as it was. */
+  /** Whoever reads further up has the same words at the top at every size, wherever the conversation reaches that far. */
   const keeps = async (what, scroll, posts) => {
-    const first = ([list, rows]) => {
-      const top = document.getElementById(list).getBoundingClientRect().top;
-      for (const row of document.getElementById(rows).children) {
-        const box = row.getBoundingClientRect();
-        if (box.bottom > top) return { k: row.getAttribute('data-k'), at: Math.round(box.top - top) };
-      }
-      return undefined;
-    };
     const room = await page.evaluate((id) => {
       const list = document.getElementById(id);
       const most = list.scrollHeight - list.clientHeight;
@@ -208,23 +201,55 @@ await inBrowser('one page, folded and unfolded', async (browser) => {
     }, scroll);
     if (room.top < 40) wrong.push(`${what}: too short to read further up in it (${JSON.stringify(room)})`);
     await page.waitForTimeout(300);
-    const before = await page.evaluate(first, [scroll, posts]);
+    const words = ([list, rows]) => {
+      const box = document.getElementById(list);
+      const top = box.getBoundingClientRect().top;
+      const line = (node, at) => {
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + 1);
+        return range.getBoundingClientRect();
+      };
+      if (!window.read) {
+        const texts = document.createTreeWalker(document.getElementById(rows), NodeFilter.SHOW_TEXT);
+        for (let node = texts.nextNode(); node && !window.read; node = texts.nextNode()) {
+          for (let at = 0; at < node.length; at += 1) {
+            if (line(node, at).bottom <= top) continue;
+            window.read = { node, at };
+            break;
+          }
+        }
+      }
+      const { node, at } = window.read;
+      return {
+        words: node.data.slice(at, at + 12),
+        at: node.isConnected ? Math.round(line(node, at).top - top) : undefined,
+        ends: box.scrollTop <= 0 || box.scrollTop >= box.scrollHeight - box.clientHeight - 1,
+      };
+    };
+    const before = await page.evaluate(words, [scroll, posts]);
     const seen = [];
     for (const [width, height] of turned) {
       await page.setViewportSize({ width, height });
       await page.waitForTimeout(600);
-      seen.push(await page.evaluate(first, [scroll, posts]));
+      seen.push(await page.evaluate(words, [scroll, posts]));
     }
-    const after = seen.at(-1);
-    console.log(`${what}, read further up: ${JSON.stringify([before, ...seen])}`);
-    if (after?.k !== before.k || Math.abs(after.at - before.at) > 4) {
-      wrong.push(`${what}: read at ${JSON.stringify(before)}, and after folding back at ${JSON.stringify(after)}`);
+    await page.evaluate(() => delete window.read);
+    console.log(`${what}, read further up: ${JSON.stringify(before)}, then at ${seen.map(({ at }) => at).join(', ')}`);
+    for (const [n, { at, ends }] of seen.entries()) {
+      // Where all of it fits there is no further up. Folded back it is as it was.
+      if (ends && n < seen.length - 1) continue;
+      if (at === undefined || Math.abs(at - before.at) > 4) {
+        wrong.push(`${what}: “${before.words}” read at ${before.at}, and at ${at} at ${turned[n].slice(0, 2).join('×')}`);
+      }
     }
+    if (seen.slice(0, -1).every(({ ends }) => ends)) wrong.push(`${what}: too short to read further up in it unfolded`);
   };
   await each('the chat', 'ch-scroll');
   await keeps('the chat', 'ch-scroll', 'ch-posts');
   await page.locator('#pp-tab-tasks').tap();
-  await page.locator('a.pt-title').first().tap();
+  // The example's task with a long conversation.
+  await page.locator('a.pt-title', { hasText: '카드사별 할부 규칙 조사' }).tap();
   await page.waitForSelector('#ts-posts > li', { timeout: 10_000 });
   await each('an open task', 'ts-scroll');
   await keeps('an open task', 'ts-scroll', 'ts-posts');

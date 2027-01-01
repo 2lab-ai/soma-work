@@ -572,10 +572,11 @@ label.ts-choice > span { display: grid; gap: 2px; }
   #ts-out { grid-area: out; }
   .ch, .pp-side { grid-area: main; }
   .pp-side { padding: 12px; border-left: 0; }
-  .pp-tabs { border-left: 0; }
+  /* The chosen tab stops clear of the fade below, also of one that is only about to be there. */
+  .pp-tabs { border-left: 0; scroll-padding-inline-end: 40px; }
   .pp-tabs button { flex: 1 0 auto; min-height: 40px; padding: 0 9px; font-size: 14px; }
   /* More of them than fit: the row fades where it goes on (ppTabsMore). */
-  .pp-tabs[data-more] { scroll-padding-inline-end: 40px; mask-image: linear-gradient(to right, black calc(100% - 36px), transparent); }
+  .pp-tabs[data-more] { mask-image: linear-gradient(to right, black calc(100% - 36px), transparent); }
   .pp[data-tab="chat"] .pp-side, .pp:not([data-tab="chat"]) .ch { display: none; }
   .ch-in { padding: 14px 12px 8px; }
   .ch-foot { padding: 0 12px max(10px, env(safe-area-inset-bottom)); }
@@ -583,8 +584,8 @@ label.ts-choice > span { display: grid; gap: 2px; }
   .ts-scroll { padding: 12px; }
 }
 @media (max-width: 599px) {
-  /* The task's own card has both (자세히), and 사용량 the cost of all. One without a card keeps its way out. */
-  #ts-card:not([hidden]) + #ts-out, #pp-cost, #ts-meta > span:not(.ui-status) { display: none; }
+  /* The task's own card has its cost (자세히), and 사용량 the cost of all. */
+  #pp-cost, #ts-meta > span:not(.ui-status) { display: none; }
 }
 /* A folded phone on its side: name and tabs share a row. */
 @media (min-width: 560px) and (max-width: 899px) and (max-height: 480px) {

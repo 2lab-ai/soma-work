@@ -3253,6 +3253,79 @@ describe('what stands beside the chat', () => {
     });
   });
 
+  it('whoever scrolled just before the page was unfolded is not taken to where the browser had to move it', async () => {
+    await folding(async (fold) => {
+      await open();
+      const { list, resize, scrolled } = laidOut();
+      fold.resized('ch-scroll');
+      list.dispatchEvent(new dom.Event('touchmove'));
+      list.scrollTop = 250;
+      scrolled();
+      resize(1000, 50);
+      scrolled();
+      fold.resized('ch-scroll');
+      resize(300, 100);
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(250);
+    });
+  });
+
+  it('what is added under the words someone reads does not move them when the page is turned', async () => {
+    await folding(async (fold) => {
+      await open();
+      const { list, at, resize, scrolled } = laidOut();
+      fold.resized('ch-scroll');
+      list.scrollTop = 250;
+      scrolled();
+      // The third post, of which half was above, is twice as high, and the same words are at the top.
+      const grown = all('#ch-posts > li')[2];
+      grown.getBoundingClientRect = () => ({ top: 200 - at.top, bottom: 400 - at.top, height: 200 });
+      fold.resized('ch-posts');
+      resize(320, 100);
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(250);
+    });
+  });
+
+  it('an answer that was read while it was written, and is done when the chat is seen again: the newest is in sight', async () => {
+    const busy = (turn: string) => ({ more: false, posts: [], busy: { turn, kind: 'person', at: 1 } });
+    await folding(async (fold) => {
+      await open(viewOf([]), memoryOf(), { chat: busy('one') });
+      await flush();
+      const key = () => all('#ch-posts > li').map((li) => li.getAttribute('data-k'));
+      const first = key();
+      await push({ type: 'chat', chat: busy('two') });
+      expect([first, key()]).toEqual([['reply one'], ['reply two']]);
+      const { list, at, resize, scrolled } = laidOut();
+      fold.resized('ch-scroll');
+      list.scrollTop = 250;
+      scrolled();
+      at.tall = 0;
+      fold.resized('ch-scroll');
+      $('#ch-posts').innerHTML = '<li data-k="done"></li>';
+      resize(300, 100);
+      at.top = 0;
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(600);
+    });
+  });
+
+  it('the goal of a guest gets its button when they come back from a task, without another read', async () => {
+    const guest = guestView();
+    (guest.project as Json).goal = 'A long goal';
+    guest.tasks = [task('1', 'resting')];
+    await open(guest, memoryOf(), { hash: '#task=1' });
+    const goal = $('#pp-goal-in p');
+    Object.defineProperty(goal, 'scrollHeight', {
+      configurable: true,
+      get: () => ($('#pp').classList.contains('is-reading') ? 0 : 900),
+    });
+    dom.window.dispatchEvent(new dom.Event('resize'));
+    expect(shown('#pp-goal-in-more')).toBe(false);
+    $('#ts-back').click();
+    expect(shown('#pp-goal-in-more')).toBe(true);
+  });
+
   it('the instructions and the memory are no tab for someone who may not read them', async () => {
     await open(guestView(), memoryOf(), { hash: '#context' });
     expect(at()).toBe('tasks');
