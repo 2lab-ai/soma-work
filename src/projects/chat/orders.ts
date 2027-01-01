@@ -58,6 +58,8 @@ export interface OrderInput {
   answers?: string;
   /** The person's words by which they allow what the question asks, as the host found them. */
   leave?: string;
+  /** What has to be so first, as those words were read. */
+  onlyIf?: string;
   /** `words` are the project's own answer. */
   decided?: true;
   /** What the person approved with their words, already looked up. */
@@ -187,7 +189,18 @@ export class OrderDesk {
   }
 
   private async once(project: Project, input: OrderInput, known = input.context): Promise<OrderGiven> {
-    const { task, context, answers, about: read, part, leave, stands = () => true, replacing, ...given } = input;
+    const {
+      task,
+      context,
+      answers,
+      about: read,
+      part,
+      leave,
+      onlyIf,
+      stands = () => true,
+      replacing,
+      ...given
+    } = input;
     const lang = this.langFor(input);
     const target = task ? task.taskId : `new:${sameWords(input.title)}`;
     const { approval } = input;
@@ -205,7 +218,9 @@ export class OrderDesk {
     }
     const about = [...read];
     // Else what they have written since comes first, and it waits.
-    const fresh = () => !approval || !this.chat.unanswered({ ...input, asOf: approval.asOf }).length;
+    const fresh = () =>
+      !approval ||
+      (!this.chat.isAwaiting(input.userId) && !this.chat.unanswered({ ...input, asOf: approval.asOf }).length);
     if (replacing) {
       await this.reconcile(project);
       if (!stands()) return { state: 'refused', message: STOPPED };
@@ -221,10 +236,11 @@ export class OrderDesk {
           !answers || approval
             ? orderText(input.words, context, lang, approval)
             : input.decided
-              ? decidedText(input.words, lang, leave)
+              ? decidedText(input.words, lang, leave, onlyIf)
               : answerText(input.words, lang),
         ...(task ? { taskId: task.taskId } : {}),
         ...(answers ? { answers } : {}),
+        ...(leave ? { grounded: true as const } : {}),
         ...(approval && context ? { context } : {}),
         ...(about.length ? { about } : {}),
       },
@@ -448,6 +464,9 @@ export class OrderDesk {
           const no = this.never(project, order);
           if (no) said = this.lose(project, order, no);
           else this.chat.putBack(order.id);
+        } else if (boot && order.grounded) {
+          // What its person wrote since may be a no, and nobody has read it yet: the task's request is looked at anew.
+          this.chat.settleOrder(order.id, 'refused');
         } else if (boot) said = (await this.sendNow(project, order)) || said;
         else if (late) said = this.lose(project, order);
       } catch (error) {
@@ -519,6 +538,8 @@ export class OrderDesk {
     const no = this.never(project, order);
     if (no || !task) return { state: 'refused', order, message: no ?? NO_TASK_LEFT };
     if (!this.before(project, order).every((state) => state === 'merged')) return undefined;
+    // What it takes the place of may still be in the task's line, and would be read after it.
+    if (this.chat.unsettledOrders().some((each) => each.recalling && isOrderOf(each, task))) return undefined;
     if (this.chat.unreadSince(order).length) return undefined;
     const wait = this.host.waitsFor(task.taskId);
     const answers = wait?.kind === 'question' && wait.id === order.answers ? order.answers : undefined;
@@ -578,12 +599,20 @@ export class OrderDesk {
     return () => waiting.every((order) => this.host.inLine(project, order));
   }
 
-  /** Why an order that waited in its task's line is not to start a turn there any more, in the words of the thread. */
-  passed(project: Project, id: string): string | undefined {
+  /**
+   * Why an order that waited in its task's line is not to start a turn there any more, in the words of the thread. Then it
+   * leaves the line; `ask`: it does not yet, and nothing is written down.
+   */
+  passed(project: Project, id: string, ask = false): string | undefined {
     const order = this.chat.read().orders.find((each) => each.id === id);
-    if (!order?.approval || order.recalling) return undefined;
+    if (!order?.approval) return undefined;
+    if (order.recalling) {
+      // It is to come out of the line, and now it does: what of it still stands goes anew.
+      if (!ask) this.chat.recalled(id, true);
+      return TAKEN_BACK;
+    }
     const no = this.chat.stands(id) ? this.lapsed(project, order, order.taskId ?? '') : TAKEN_BACK;
-    if (no && this.chat.stands(id)) this.lose(project, order, no, true);
+    if (no && !ask && this.chat.stands(id)) this.lose(project, order, no, true);
     return no;
   }
 

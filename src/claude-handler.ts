@@ -1054,6 +1054,11 @@ export class ClaudeHandler implements TurnSteeringPort {
     this.sessionRegistry.updateSessionTitleByKey(sessionKey, title);
   }
 
+  /** {@link SessionRegistry.renameSessionByKey}. */
+  renameSessionByKey(sessionKey: string, title: string): void {
+    this.sessionRegistry.renameSessionByKey(sessionKey, title);
+  }
+
   /**
    * Mark a session as bot-initiated with its root message ts
    */
@@ -1940,6 +1945,11 @@ export class ClaudeHandler implements TurnSteeringPort {
         options.resume = fork.sessionId;
         options.forkSession = true;
         if (fork.uuid) options.resumeSessionAt = fork.uuid;
+        // Until the copy has opened, whatever turn comes brings what it was made for: a retry only says to go on, and what
+        // it would go on with is the other task's work.
+        if (fork.opening === undefined) fork.opening = prompt;
+        else if (fork.opening !== prompt) prompt = `${fork.opening}\n\n${prompt}`;
+        this.sessionRegistry.saveSessions();
         this.logger.info('The first turn goes on from another task’s conversation', { sessionKey, ...fork });
       }
 

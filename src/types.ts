@@ -754,8 +754,10 @@ export interface ConversationSession {
   systemPrompt?: string;
   /** A project's task: what its prompt says of the project, kept until the owner changes it. NOT persisted to disk. */
   projectPrompt?: { userRevision: string; text: string };
-  /** The turn that runs, or ran last, was a project's, wherever the task is by now. NOT persisted to disk. */
-  turnOfProject?: true;
+  /** The project `systemPrompt` was built for; none: an ordinary task's. NOT persisted to disk. */
+  systemPromptProject?: string;
+  /** The project whose turn runs, or ran last, wherever the task is by now. NOT persisted to disk. */
+  turnOfProject?: string;
   // User instruction SSOT: stores the original user instruction and follow-ups.
   // Used by the bot to self-verify instruction compliance. NOT persisted to disk.
   initialInstruction?: string;
@@ -1104,6 +1106,8 @@ export interface ConversationSession {
   activeLegGoalEpoch?: number;
   // Accumulated busy time (ms) across closed legs of the current session.
   activeAccumulatedMs?: number;
+  /** The title a person gave it on the dashboard: it is shown before every other one (`displayTitle`). */
+  givenTitle?: string;
   // LLM-generated concise task title (falls back to `title` when absent).
   summaryTitle?: string;
   // Turn id that produced `summaryTitle` — used as a stale-write guard.

@@ -48,7 +48,8 @@ describe('permission_prompt — AI advice', () => {
 
     await handler.handleTool('permission_prompt', { tool_name: 'Bash', input: { command: 'rm -rf ~' } });
 
-    expect(order).toEqual(['advice', 'store', 'post']);
+    // Once more when the card is up (`PendingApproval.posted`).
+    expect(order).toEqual(['advice', 'store', 'post', 'store']);
     expect(settle).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'Bash', input: { command: 'rm -rf ~' } }));
     expect(stored[0].advice).toEqual(DENY);
     const [, blocks, , advice] = send.mock.calls[0] as unknown as [unknown, unknown[], string, unknown];

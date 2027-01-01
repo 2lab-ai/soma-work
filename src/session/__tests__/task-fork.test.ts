@@ -31,7 +31,24 @@ describe('forkOf', () => {
   it('goes up to the point that was chosen, else to the last whole step', () => {
     expect(forkOf({ sessionId: SID }, anchor())).toEqual({ sessionId: SID, uuid: U });
     expect(forkOf({ sessionId: SID, contextAnchor: anchor() })).toEqual({ sessionId: SID, uuid: U });
-    expect(forkOf({ sessionId: SID })).toEqual({ sessionId: SID });
+  });
+  it('without such a step it ends before what is not finished yet, as it is when it is asked for', async () => {
+    const said = (type: string, content: object[], over = {}) =>
+      `${JSON.stringify({ type, message: { content }, ...over })}\n`;
+    const first = said('user', [{ type: 'text', text: 'go' }]);
+    fs.writeFileSync(from, first);
+    expect(forkOf({ sessionId: SID })).toHaveProperty('why');
+    const whole = first + said('assistant', [{ type: 'text', text: 'on it' }]);
+    fs.writeFileSync(from, `${whole}${said('assistant', [{ type: 'tool_use', id: 't1' }])}{"half`);
+    const fork = forkOf({ sessionId: SID });
+    expect(fork).toEqual({ sessionId: SID, until: Buffer.byteLength(whole) });
+    // The task goes on while the copy waits for its turn.
+    fs.writeFileSync(from, whole + said('assistant', [{ type: 'text', text: 'later' }]));
+    const cwd = path.join(root, 'waits');
+    fs.mkdirSync(cwd);
+    await stageFork(fork as never, cwd);
+    const folder = path.join(root, 'config/projects', fs.realpathSync(cwd).replace(/[^a-zA-Z0-9]/g, '-'));
+    expect(fs.readFileSync(path.join(folder, `${SID}.jsonl`), 'utf8')).toBe(whole);
   });
   it('says why there is none', () => {
     expect(forkOf({})).toHaveProperty('why');
@@ -86,6 +103,14 @@ describe('stageFork', () => {
 
 it('what is read from the disk is checked', () => {
   expect(isTaskFork({ sessionId: SID, uuid: U })).toBe(true);
-  for (const bad of [undefined, null, 'x', {}, { sessionId: 1 }, { sessionId: SID, uuid: 2 }])
+  for (const bad of [
+    undefined,
+    null,
+    'x',
+    {},
+    { sessionId: 1 },
+    { sessionId: SID, uuid: 2 },
+    { sessionId: SID, until: 'x' },
+  ])
     expect(isTaskFork(bad)).toBe(false);
 });

@@ -60,13 +60,20 @@ function pfMenus() {
   });
 }
 
+// The field goes out of sight, or shuts: nobody can stop a microphone they do not see, so it stops by itself.
+function pfSilence(id) {
+  ntDictateStopIn(id);
+  var box = pjEl(id + '-composer');
+  if (_recording.indexOf(box) >= 0 && box.cancelRecording) box.cancelRecording();
+}
+
 // ── What the field has beside its words ──
 // next: what they may want to say; it is the grey text of an empty field.
 function pfField(id, data, next) {
   var out = {};
   for (var k in data) out[k] = data[k];
   // What nobody may write, nobody is offered.
-  if (data.disabled) { _pfNext[id] = ''; return out; }
+  if (data.disabled) { pfSilence(id); _pfNext[id] = ''; return out; }
   out.voice = true;
   if (ntDictationUsable(window)) out.tools = [ntDictationTool(ntDictating(id))];
   if (_pfMenus && _pfMenus[id].length) out.triggers = _pfMenus[id];

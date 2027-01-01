@@ -3119,5 +3119,17 @@
   "작업의 내용을 읽는 중": "Reading a task",
   "프로젝트 밖의 작업을 찾는 중": "Looking for tasks outside the project",
   "이 프로젝트 채팅의 모델 · 추론 강도": "Model and effort of this project’s chat",
-  "프로젝트를 만든 사람만 바꿀 수 있습니다": "Only the person who made the project can change it"
+  "프로젝트를 만든 사람만 바꿀 수 있습니다": "Only the person who made the project can change it",
+  "표시한 그림을 붙이지 못했습니다. 붙인 파일의 수와 크기를 줄인 뒤 다시 해 주세요": "Couldn’t attach the marked picture. Attach fewer or smaller files and try again",
+  " <span data-tone=\"wait\">작업에 닿았는지 아직 확인하지 못했습니다</span>": " <span data-tone=\"wait\">Not yet confirmed that it reached the task</span>",
+  "이 그림을 만든 작업을 먼저 열어 주세요": "Open the task that made this picture first",
+  "표시한 그림과 말은 열린 작업의 지시창에 들어갑니다": "The marked picture and your words go into the field of the open task",
+  "그사이 입력창이 바뀌어 넣지 않았습니다. 닫고 그 작업의 그림에서 다시 해 주세요": "The field changed meanwhile, so nothing was put in. Close this and try again from that task’s picture",
+  "이 계획대로 시작할까요?": "Start with this plan?",
+  "목표를 계속할까요?": "Go on with the goal?",
+  "아직 끝나지 않은 이유": "Why it is not done yet",
+  "계획 취소": "Cancel the plan",
+  "그만두기": "Stop here",
+  "계획 전체 보기": "Read the whole plan",
+  "계속": "Go on"
 }

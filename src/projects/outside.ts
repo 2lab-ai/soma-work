@@ -88,25 +88,33 @@ const keyOf = (taskId: string): string | undefined =>
 function restsNow(sessionKey: string): boolean {
   const live = liveCardOf(sessionKey);
   if (!live || live.column === 'working' || live.card.turnBusy || cardGoesOn(sessionKey)) return false;
-  if (live.card.followups?.items.length) return false;
-  const line = getActiveUserTaskQueue()?.queue.snapshot().entries ?? [];
-  return !line.some((entry) => entry.sessionKey === sessionKey);
+  return !live.card.followups?.items.length;
 }
+
+/** A request in its person's line can still start in the thread, also once its card is closed. */
+const inLine = (sessionKey: string): boolean =>
+  !!getActiveUserTaskQueue()
+    ?.queue.snapshot()
+    .entries.some((entry) => entry.sessionKey === sessionKey);
 
 /**
  * Whether nothing of the task runs or is on its way: no turn, nothing that starts one, no message that waits, and no
- * process that its turns left behind, in its tree or out of it. `since`: when it last did something. `closed`: it has no
- * card any more. Not known is no.
+ * process that its turns left behind, in its tree or out of it. `movedAt`: when it last did something, asked before and
+ * after. `closed`: it has no card any more. Not known is no.
  */
-export async function nothingLeftOf(sessionKey: string, since: number, closed = false): Promise<boolean> {
-  const rests = () => closed || restsNow(sessionKey);
+export async function nothingLeftOf(sessionKey: string, movedAt: () => number, closed = false): Promise<boolean> {
+  const since = movedAt();
+  const rests = () => !inLine(sessionKey) && (closed || restsNow(sessionKey)) && movedAt() === since;
   if (!rests()) return false;
   const source = getNodeProcessSource();
   if (!source) return false;
   try {
-    const stray = await source.strayOf?.(since);
+    // A scan from before now may have run while its last turn did: that could have left something after it.
+    const stray = await source.strayOf?.(Date.now() - 1);
     if (!stray || stray.has(sessionKey)) return false;
-    const view = source.book.view(await source.fresh(0));
+    const sample = await source.fresh(0);
+    if (sample.partial) return false;
+    const view = source.book.view(sample);
     // That took a moment, and a turn may have started in it.
     return rests() && !view.tasks.some((task) => task.sessionKey === sessionKey && task.processCount > 0);
   } catch {
@@ -114,33 +122,34 @@ export async function nothingLeftOf(sessionKey: string, since: number, closed = 
   }
 }
 
-/** When the task last did something; where nobody knows, just now. */
+/** When the task last did something; 0 where nobody knows. */
 export const movedAt = (session: Pick<ConversationSession, 'lastActivity'> | undefined): number =>
-  (session?.lastActivity ? new Date(session.lastActivity) : new Date()).getTime();
+  session?.lastActivity ? new Date(session.lastActivity).getTime() : 0;
 
 /** Into the project, whether it runs or is over; for the task's own person. */
 export async function takeIn(
   projectId: string,
   taskId: string,
   by: string,
+  stands?: () => boolean,
 ): Promise<ReturnType<typeof putIntoProject>> {
   const key = keyOf(taskId);
   if (key) {
-    const atRest = await nothingLeftOf(key, movedAt(new Map(sessions()).get(key)));
+    const atRest = await nothingLeftOf(key, () => movedAt(new Map(sessions()).get(key)));
     // It is looked up again: that took a moment.
     const session = new Map(sessions()).get(key);
-    if (session?.taskId === taskId) return putIntoProject(session, key, projectId, by, { atRest });
+    if (session?.taskId === taskId) return putIntoProject(session, key, projectId, by, { atRest, stands });
   }
   const archived = getArchiveStore().latestByTaskId(taskId);
   if (!archived) return { ok: false, status: 404, message: '작업을 찾을 수 없습니다' };
   const { sessionKey, archivedAt } = archived;
-  const atRest = await nothingLeftOf(sessionKey, archivedAt, true);
+  const atRest = await nothingLeftOf(sessionKey, () => archivedAt, true);
   // The queue and the archive of a project go by the thread: it is taken in by its last card only.
   const goesOn = [...sessions()].some(([at, session]) => at === sessionKey && !session.terminated);
   if (goesOn || getArchiveStore().latest(sessionKey)?.taskId !== taskId) {
     return { ok: false, status: 409, message: '그 스레드에서 새 작업이 이어지고 있습니다. 그 작업을 넣어 주세요' };
   }
-  return putArchivedIntoProject(archived, projectId, by, { atRest });
+  return putArchivedIntoProject(archived, projectId, by, { atRest, stands });
 }
 
 export const takeOut = (projectId: string, taskId: string, by: string): ReturnType<typeof takeOutOfProject> =>

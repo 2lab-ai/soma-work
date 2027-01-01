@@ -38,7 +38,8 @@ interface World {
   waits: Map<string, TaskWait>;
   permits: Map<string, TaskPermit>;
   /** Permissions that were given: whose task, and with which words. */
-  permitted: { taskId: string; quote: string }[];
+  /** `of`: the host by itself, on what was approved before; none: the model answered. */
+  permitted: { taskId: string; quote: string; of?: string }[];
   /** What someone wrote in a task itself, past the chat. */
   direct: { taskId: string; at: number; text: string }[];
   /** What was asked of a task's own routes, or of the project's list. */
@@ -102,8 +103,8 @@ async function oneRun(run: number): Promise<void> {
     },
     madeBy: () => [],
     permitsOf: async (taskId) => [world.permits.get(taskId) ?? []].flat(),
-    permit: async (taskId, _permit, { quote }) => {
-      world.permitted.push({ taskId, quote });
+    permit: async (taskId, { id }, { quote }) => {
+      world.permitted.push({ taskId, quote, of: id });
       world.permits.delete(taskId);
       world.waits.delete(taskId);
       const task = world.tasks.get(taskId);
@@ -151,6 +152,8 @@ async function oneRun(run: number): Promise<void> {
       return { state: 'sent', taskId: order.taskId };
     },
     recall: () => false,
+    // A task takes its order at once: none waits in a line.
+    inLine: () => false,
     pullState: () => undefined,
     // Every order that was sent is in its task: a stand-in takes it at once.
     findOrder: async (_project, { id }) => {
@@ -446,6 +449,11 @@ async function oneRun(run: number): Promise<void> {
   });
   chats.look();
   await until('the approved merge to be permitted', () => world.permitted.length === 2);
+  check(
+    'S18 … and the next one, for the very merge that was approved, by the host itself',
+    world.permitted[1].of === 'gaps-2',
+    world.permitted,
+  );
   world.waits.clear();
   // What was approved to come after others goes to its task by itself, one after the other.
   const saw: Record<string, string[]> = { before: heard() };

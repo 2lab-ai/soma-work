@@ -87,7 +87,7 @@ export interface ChatDecision {
   /** Why, in the project's words. */
   because: string;
   /** The person's own words it rests on, and their post. None: it was the project's to decide. */
-  said?: { postId: string; words: string; at: number };
+  said?: { postId: string; words: string; at: number; onlyIf?: string };
   at: number;
   /**
    * `begun`: written before it goes, and until it is known that it arrived. `lost`: it went nowhere, somebody else had
@@ -168,7 +168,7 @@ export interface ChatPost {
   cut?: 'stopped' | 'limit' | 'failed';
   /** The tasks whose content went into it. On a person's post: into its answer. Who may not see one does not see it. */
   about?: string[];
-  /** What tasks it names waited for when it was written. The page shows it with the post: a yes after it can mean it. */
+  /** What tasks it names waited for when it was written, as far as it told of it: a yes after it can mean it. */
   asked?: ChatAsked[];
 }
 
@@ -183,7 +183,7 @@ export interface ChatAsked {
 }
 
 /**
- * The permissions a post was shown with. They have no numbers: the next post would count anew, and “the second” be
+ * The permissions a post told of. They have no numbers: the next post would count anew, and “the second” be
  * another one there.
  */
 export const permissionsAsked = ({ asked = [] }: Pick<ChatPost, 'asked'>): (ChatAsked & { name: string })[] =>
@@ -200,6 +200,8 @@ export interface ChatEvent {
   /** Why it failed, or what waits. The answer itself is read when it is told. */
   detail?: string;
   state: 'pending' | 'told' | 'dropped';
+  /** When a report that had it was over: from then on a wait stands on the page, also when there was nothing to say. */
+  toldAt?: number;
   /** The post that told it; none when there was nothing to say. */
   postId?: string;
   /** A wait: what the project answered. */
@@ -325,6 +327,8 @@ export interface ChatOrder {
   own?: true;
   /** `words` are the project's own: its answer to a question of the task. */
   decided?: true;
+  /** … and rests on words of its person: what they wrote since is read before it goes once more. */
+  grounded?: true;
   /** When one that was held began to go. */
   freedAt?: number;
   /**
@@ -480,6 +484,7 @@ export class ChatStore {
   private gone = false;
   /** How often it was shut in this process: what began before then and is still waiting for something is over. */
   shuts = 0;
+  private readonly coming = new Set<{ userId: string }>();
 
   constructor(
     private readonly dataDir: string,
@@ -729,6 +734,7 @@ export class ChatStore {
         for (const event of next.events) {
           if (!isPending(event) || !turn.eventIds.includes(event.id)) continue;
           event.state = 'told';
+          event.toldAt = this.now();
           if (said) event.postId = said.id;
         }
       }
@@ -964,6 +970,9 @@ export class ChatStore {
       const order = next.orders.find((each) => each.id === id) as ChatOrder;
       if (!answers && order.approval?.answer && !order.closed) this.takeOut(order, [order.approval.answer]);
       if (!thingsOf(order).length) return void this.refuse(next, order);
+      // Of a question that is closed the answer's words stay, and go as work.
+      if (answers) order.answers = answers;
+      else delete order.answers;
       order.state = 'begun';
       order.freedAt = this.now();
       if (order.approval) {
@@ -1074,8 +1083,23 @@ export class ChatStore {
     if (!approvedThings(approval).length) approval.over = true;
   }
 
+  /**
+   * Words of this person are on their way and not written down yet: a voice note is being turned into text. Nothing goes
+   * on by what they said before until they are there. Call what it returns when they are, or will not be.
+   */
+  awaits(userId: string): () => void {
+    const one = { userId };
+    this.coming.add(one);
+    return () => void this.coming.delete(one);
+  }
+
+  isAwaiting(userId: string): boolean {
+    return [...this.coming].some((one) => one.userId === userId);
+  }
+
   /** Someone has written something that is not answered yet: it may change what was approved before. */
   hasNewWords(): boolean {
+    if (this.coming.size) return true;
     return this.read().posts.some(({ state }) => state === 'queued' || state === 'running');
   }
 
@@ -1217,7 +1241,7 @@ export class ChatStore {
     id: string,
     from: ChatAct['state'],
     to: ChatAct['state'],
-    more: Pick<ChatAct, 'by' | 'error'> = {},
+    more: Partial<Pick<ChatAct, 'by' | 'error' | 'tasks'>> = {},
   ): ChatAct | undefined {
     if (this.act(id)?.act.state !== from) return undefined;
     return this.change((next) => {

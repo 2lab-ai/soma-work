@@ -262,6 +262,25 @@ describe('a project’s chat', () => {
       expect(own[1].text).toBe('listen\n\n> meeting.m4a\n> Publish the release.\n> Today.');
     });
 
+    it('a spoken word comes before what was written after it, and holds up what goes by earlier ones until it is there', async () => {
+      let heardIt = (_text: string) => {};
+      heard.mockReturnValueOnce(new Promise<string>((resolve) => (heardIt = resolve)));
+      const note = { name: 'voice-20270101-120000.m4a', mimetype: 'audio/mp4', data: DOT, spoken: true };
+      const spoken = say(OWNER, '', { attachments: [note] });
+      await vi.waitFor(() => expect(chats.chat(project.id).hasNewWords()).toBe(true));
+      const typed = say(OWNER, 'No, hold it.');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(chats.chat(project.id).read().posts).toEqual([]);
+      heardIt('Merge it.');
+      await Promise.all([spoken, typed]);
+      const words = chats
+        .chat(project.id)
+        .read()
+        .posts.filter(({ by }) => by === 'person');
+      expect(words.map(({ text }) => text)).toEqual(['Merge it.', 'No, hold it.']);
+      expect(chats.chat(project.id).isAwaiting(OWNER)).toBe(false);
+    });
+
     it('a chat of a project they cannot see is a 404, whatever they ask for and however real it is', async () => {
       // A post with a file, a suggestion, one that failed, and a reply that is being written.
       think = async (input) => {

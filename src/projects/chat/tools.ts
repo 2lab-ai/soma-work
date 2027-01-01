@@ -41,9 +41,9 @@ import {
 import { cannotBeUndone } from './grades';
 import { earlierGround, type Ground, isGround } from './ground';
 import { mayNow, NEW_TASKS_PER_TURN, type OrderDesk, type OrderInput, pullRequestStates } from './orders';
-import { type ChatHost, REMIND_AFTER_MS, type TaskWait } from './port';
+import { type ChatHost, REMIND_AFTER_MS, type TaskWait, waitName } from './port';
 import { prKey, prUrl } from './pull-requests';
-import { type Decision, type Exchange, type Operation, Readings } from './reader';
+import { type Decision, dated, type Exchange, type Operation, Readings } from './reader';
 import { AGAINST, answerRequest, type Grounded, requestText } from './requests';
 import {
   approvedThings,
@@ -488,12 +488,18 @@ export class TurnTools {
     operations: readonly Operation[],
     task?: ProjectTaskView,
   ): Promise<{ found: Ground[]; stands: Grounded['stands'] }> {
-    const newest = () => this.scope.chat.read().posts.reduce((id, post) => (wrote(post, speaker) ? post.id : id), '');
+    const { chat, project } = this.scope;
+    // What counts: their last words, and the project's instructions.
+    const now = () =>
+      JSON.stringify([
+        chat.read().posts.reduce((id, post) => (wrote(post, speaker) ? post.id : id), ''),
+        projectVault().get(project.id)?.instructions,
+      ]);
     for (;;) {
-      const last = newest();
+      const last = now();
       const found = await this.groundsIn(speaker, copied, operations, task);
       // They wrote while their words were read: it is all read once more, with that.
-      if (newest() === last) return { found, stands: () => newest() === last };
+      if (now() === last) return { found, stands: () => now() === last && !chat.isAwaiting(speaker) };
     }
   }
 
@@ -510,12 +516,18 @@ export class TurnTools {
     try {
       if (said && speaker === userId && now) {
         if (own.some(({ open }) => open) || !own.some(({ text }) => text)) return none(NOT_THEIR_WORDS);
+        if (this.overtaken(said)) return none(OVERTAKEN);
         const { read, sentences } = await this.meaning(said, this.exchange(said), operations);
         return read.map((one, n): Ground => {
           if (!one.yes) return { why: one.why };
           if (one.onlyIf && operations[n].kind !== 'answer') return { why: `${ONLY_IF}: ${one.onlyIf}.` };
           const says = one.says.map((number) => sentences[number]);
-          return { postId: said.postIds[0], at: says[0].at, words: says.map(({ text }) => text).join(' ') };
+          // A turn the bot died in is run again, however long it was down.
+          if (says.some(({ at }) => chat.now() - at > APPROVAL_LASTS_MS)) return { why: LONG_AGO };
+          return {
+            ...{ postId: said.postIds[0], at: says[0].at, words: says.map(({ text }) => text).join(' ') },
+            ...(one.onlyIf ? { onlyIf: one.onlyIf } : {}),
+          };
         });
       }
       if (!copied) return none(NO_WORDS);
@@ -587,6 +599,13 @@ export class TurnTools {
     const of = (each: ChatAct, taskId: string) =>
       sameAct(each, base) && each.tasks.some((task) => task.taskId === taskId);
 
+    // What they can press for the same: one that is pressed while their words are read is theirs, and not done twice.
+    const stood = new Set(
+      this.offered(
+        base,
+        found.map(({ taskId }) => taskId),
+      ).flatMap(({ id, state }) => (state === 'open' ? [id] : [])),
+    );
     const failed: { task: string; why: string }[] = [];
     const left: typeof found = [];
     for (const each of found) {
@@ -604,6 +623,7 @@ export class TurnTools {
         kind: 'other',
         task: items.map(({ task, title }) => (task ? called(task) : `“${title}”`)).join(', '),
         what: `${actReads(args.act, given, items[0].aim?.shown)}${isListAct(args.act) ? PICKED : ''}`,
+        ...(items[0].aim?.at ? { at: items[0].aim.at } : {}),
       });
       // Which tasks belong to what they named is the project's to find: all of them are one thing.
       const sets = isListAct(args.act) ? [left] : left.map((each) => [each]);
@@ -630,7 +650,7 @@ export class TurnTools {
         continue;
       }
       const offers = this.offered(base, [each.taskId]);
-      if (offers.some(({ state }) => state === 'doing')) {
+      if (offers.some(({ id, state }) => state === 'doing' || (state === 'done' && stood.has(id)))) {
         failed.push({ task: each.title, why: PRESSED });
         continue;
       }
@@ -693,8 +713,9 @@ export class TurnTools {
       }
       done.push(...did.map(({ title }) => title));
       for (const { id, tasks } of taken) {
-        const all = tasks.every(({ taskId }) => went.has(taskId));
-        chat.moveAct(id, 'doing', all ? 'done' : 'open', all ? { by: userId } : {});
+        // What is left of it can still be pressed, and nothing that is done by now.
+        const rest = tasks.filter(({ taskId }) => !went.has(taskId));
+        chat.moveAct(id, 'doing', rest.length ? 'open' : 'done', rest.length ? { tasks: rest } : { by: userId });
       }
       const kept = did.length
         ? { ...note, tasks: named(did), state: 'done' as const, ...(unsure ? { error: NOT_SEEN } : {}) }
@@ -1063,7 +1084,7 @@ export class TurnTools {
         const by = post.by === 'project' ? 'assistant' : post.userId === userId ? 'person' : 'someone else';
         // What the second reading says comes back to this turn, and it is not to hear of a private task that way.
         if (post.about?.some((name) => !this.about.has(name))) return { by, text: '(about a private task)' } as const;
-        // The page shows these under the post.
+        // What the post told of, by its name.
         const asked = permissionsAsked(post).flatMap(({ taskId, name }) => {
           const task = titles.get(taskId);
           return task ? [`[${called(task)} waits to be permitted: ${name}]`] : [];
@@ -1084,7 +1105,7 @@ export class TurnTools {
     const shown = cards.map(({ task, wait }) =>
       wait.kind === 'question'
         ? `[${called(task)} asks a question, shown with its answers to press]`
-        : `[${called(task)} waits to be permitted, shown with a yes and a no: ${wait.text}]`,
+        : `[${called(task)} waits to be permitted, shown with a yes and a no: ${waitName(wait)}]`,
     );
     return [...posts, ...(shown.length ? [{ by: 'assistant' as const, text: shown.join('\n') }] : [])];
   }
@@ -1098,10 +1119,9 @@ export class TurnTools {
       const wait = task && host.waitsFor(task.taskId);
       if (!wait || event.id !== waitId(event.taskId, wait)) return [];
       if (isPrivate(task) && !this.about.has(task.taskId)) return [];
-      const since = wait.at ?? event.at;
-      // The project had left it to them, or it was shown because it had waited so long.
-      const shown = event.state === 'told' ? since < at : at - since >= REMIND_AFTER_MS;
-      return shown ? [{ task, wait }] : [];
+      // From when the project had left it to them, or had not come to it for so long.
+      const from = Math.min((wait.at ?? event.at) + REMIND_AFTER_MS, event.toldAt ?? Number.POSITIVE_INFINITY);
+      return from < at ? [{ task, wait }] : [];
     });
   }
 
@@ -1121,7 +1141,7 @@ export class TurnTools {
         // A question is in a task's own words, and those are not for the second reading.
         const wait = host.waitsFor(task.taskId);
         const waits = wait
-          ? [wait.kind === 'question' ? 'asks a question' : `waits to be permitted: ${wait.text}`]
+          ? [wait.kind === 'question' ? 'asks a question' : `waits to be permitted: ${waitName(wait)}`]
           : [];
         const all = [...pulls, ...waits];
         return all.length ? [`${called(task)}: ${all.join(', ')}`] : [];
@@ -1158,7 +1178,8 @@ export class TurnTools {
       sentences = this.sentences(said, since);
       const message = sentences.map(({ text }) => text);
       const open = this.open([...message, ...earlier.map(({ text }) => text)].join('\n'));
-      if (operations.length) decisions = await this.readings.of({ message, earlier, open }, operations);
+      if (operations.length)
+        decisions = await this.readings.of({ message, earlier, open }, dated(operations, sentences));
     } while (this.since().length !== since.length);
     // What their next message has a part in is for the turn that answers it: it would pass the same on once more.
     const read = decisions.map(
@@ -1252,7 +1273,7 @@ export class TurnTools {
     return [...new Set(ids)].map((id) => {
       const permit = permits.find((each) => each.id === id);
       if (!permit) return { id, name: id, no: GONE };
-      const { by, at, text, call } = permit;
+      const { by, at, text, about, call } = permit;
       const shown = told.find((each) => each.id === id);
       // Of the call itself, which may hold a secret, only which pull requests it merges.
       const merged = call && mergedIn(call);
@@ -1261,7 +1282,7 @@ export class TurnTools {
         : call && mayMerge(call)
           ? ' (it may merge something)'
           : '';
-      const name = `${shown?.name ?? text}${does}`;
+      const name = waitName({ text: `${shown?.name ?? text}${does}`, about });
       const no = (why: string): NamedPermission => ({ id, name, no: why });
       if (by && by !== userId) return no(`only ${host.nameOf(by)} may give it`);
       // One and the same thing: it is given with the merge, or not.
@@ -1399,7 +1420,8 @@ export class TurnTools {
     if (wrong.length) return refuse(`${NOT_SAID}\n${wrong.join('\n')}`);
     const stands = () => !signal.aborted && chat.shuts === shuts && this.mayApprove(taskId);
     const { postIds } = said;
-    const upToDate = () => !chat.unanswered({ userId, rootPostId: postIds[0], posts: postIds, asOf }).length;
+    const upToDate = () =>
+      !chat.isAwaiting(userId) && !chat.unanswered({ userId, rootPostId: postIds[0], posts: postIds, asOf }).length;
     // The sentences that go on record are those the reading went by, and an approval is as old as they are.
     const inOrder = (some: readonly Decision[]) => saying(some, sentences);
     const quote = (some: readonly Decision[]) =>
@@ -2066,7 +2088,7 @@ const OFFERED =
 const OFFERED_ANEW =
   'It is not what they were asked about any more, so it is not done: under your post they are asked about what it is now. Say so.';
 const NOT_SEEN = '시작했는지 아직 확인하지 못했습니다. 새 작업의 스레드에서 확인해 주세요';
-const PRESSED = 'They have pressed yes to it, and it is being done now.';
+const PRESSED = 'They have pressed yes to it: it is done by that, or being done now.';
 const ASKED_ANEW = '그사이 달라져서 다시 물었습니다';
 const NO_OUTSIDE =
   'The person who speaks has no such task outside of projects. `find_tasks_outside` names those there are.';

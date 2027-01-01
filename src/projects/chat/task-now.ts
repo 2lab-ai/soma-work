@@ -63,10 +63,19 @@ export function taskNowOf(
             decisionId: asked.decisionId,
             objective: asked.objective,
             ...(asked.reason ? { why: asked.reason } : {}),
+            at: asked.askedAt,
           },
         }
       : {}),
-    ...(taskPlan ? { plan: { revision: taskPlan.revision, state: taskPlan.state } } : {}),
+    ...(taskPlan
+      ? {
+          plan: {
+            ...{ revision: taskPlan.revision, state: taskPlan.state },
+            ...(taskPlan.summary ? { summary: taskPlan.summary } : {}),
+            ...(taskPlan.submittedAt ? { at: taskPlan.submittedAt } : {}),
+          },
+        }
+      : {}),
     byHand: (card.userActions ?? [])
       .filter(({ status }) => status === 'pending')
       .map(({ id, title }) => ({ id, title })),

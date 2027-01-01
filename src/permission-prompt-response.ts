@@ -183,10 +183,26 @@ async function claim({ approvalId, stands }: AnswerPermissionPromptArgs): Promis
   return sharedStore.claimPermissionResponse(approvalId);
 }
 
+/** How long an answer given for a person waits until the prompt's card is up. */
+const POSTED_WAIT_MS = 20_000;
+const POSTED_LOOK_MS = 250;
+
+/** The prompt, once its server takes an answer to it (`PendingApproval.posted`). */
+async function postedPrompt(approvalId: string): Promise<PendingApproval | null> {
+  const until = Date.now() + POSTED_WAIT_MS;
+  for (;;) {
+    const pending = await loadPermissionPrompt(approvalId);
+    if (pending?.posted !== false) return pending;
+    if (Date.now() >= until) return null;
+    await new Promise((resolve) => setTimeout(resolve, POSTED_LOOK_MS));
+  }
+}
+
 async function answer(args: AnswerPermissionPromptArgs): Promise<PermissionPromptAnswer> {
   const { approvalId, actor, decision, sessions, thread } = args;
 
-  const pending = await loadPermissionPrompt(approvalId);
+  // Nobody saw it yet when the project answers, or words from the chat do: they may be faster than the card.
+  const pending = await (args.byProject || args.said ? postedPrompt(approvalId) : loadPermissionPrompt(approvalId));
   if (!pending) return { ok: false, reason: 'not_found' };
   if (thread && !promptBelongsToThread(pending, thread)) return { ok: false, reason: 'not_found' };
   const requester = !!actor && !!pending.user && actor === pending.user;

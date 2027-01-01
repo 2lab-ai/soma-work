@@ -222,8 +222,10 @@ PJ_ACTS.tsClose = tsClose;
 function tsMove(to) {
   if (_ts.at === to) return;
   var box = pjEl('ts-composer');
-  ntDictateStopIn('ts');
+  pfSilence('ts');
   _ts.moving = true;
+  // A picture that is being marked is for the task it was opened from (imOpen).
+  box._imFor = to;
   if (_ts.at) _ts.drafts[_ts.at] = { text: box.value || '', files: box.files || [], stored: !!_ts.me && [_ts.base, tsStored(_ts.at).text].indexOf(box.value || '') >= 0 };
   if (box.clear) box.clear();
   _ts.at = to;
@@ -251,7 +253,7 @@ PJ_ACTS.tsCard = function (btn) {
   if (id) tsOpen(id);
   _ts.card = id ? true : !_ts.card;
   // The card covers the field, and with it the button that stops the microphone.
-  if (_ts.card) ntDictateStopIn('ts');
+  if (_ts.card) pfSilence('ts');
   tsPaint();
   if (!_ts.card && _ts.told) tsLoad(_ts.told);
 };
@@ -655,6 +657,15 @@ PJ_ACTS.tsPermit = async function (btn) {
   function here() { return btn.isConnected && (at.now() || {}).approvalId === ask.approvalId; }
   if (r.status === 428 && here() && await sure('AI가 실행하지 말라고 권한 요청입니다. 정말 승인할까요?') && here()) tsAnswer(btn, '/permission', { approvalId: ask.approvalId, decision: 'approve_confirmed' }, '답을 보내지 못했습니다');
 };
+// A plan that waits for its start, or a goal that asks whether it goes on: by the numbers it had on the screen.
+PJ_ACTS.tsDecide = function (btn) {
+  var at = tsAskAt(btn);
+  var ask = tsAsked(at, 'card');
+  if (!ask) return;
+  var decision = btn.getAttribute('data-decision');
+  if (ask.what === 'plan') tsAnswer(btn, '/plan', { decision: decision, revision: ask.revision }, '답을 보내지 못했습니다');
+  else tsAnswer(btn, '/goal-decision', { goalId: ask.goalId, decisionId: ask.decisionId, decision: decision }, '답을 보내지 못했습니다');
+};
 // What would run is told only to the person who is asked, and to an admin in their mode, which this read has to say.
 async function tsPermitRead(t, ask) {
   var id = ask.approvalId;
@@ -713,6 +724,14 @@ var TS_ON_CARD = {
 function tsAskHtml(t, ask, where) {
   if (!ask) return '';
   var field = where + '-q';
+  if (ask.kind === 'card' && ask.may) {
+    // One button turns it down, one lets it go on; the whole plan is read beside it.
+    var plan = ask.what === 'plan';
+    var href = t.sessionKey ? '/dashboard/plan/' + encodeURIComponent(t.sessionKey) : '';
+    return '<h3>' + (plan ? '이 계획대로 시작할까요?' : '목표를 계속할까요?') + '</h3>' + (ask.about ? '<p>' + esc(ask.about) + '</p>' : '') + (ask.why ? '<p>' + '아직 끝나지 않은 이유' + ': ' + esc(ask.why) + '</p>' : '')
+      + (plan && href ? '<p><a target="_blank" rel="noopener" data-fk="ask-plan" href="' + escAttr(href) + '">' + '계획 전체 보기' + '</a></p>' : '')
+      + '<div class="pj-actions"><button type="button" class="ui-btn is-sm" data-act="tsDecide" data-decision="cancel" data-fk="ask-no">' + (plan ? '계획 취소' : '그만두기') + '</button><button type="button" class="ui-btn is-sm is-primary" data-act="tsDecide" data-decision="' + (plan ? 'start' : 'continue') + '" data-fk="ask-yes">' + (plan ? '시작' : '계속') + '</button></div>';
+  }
   if (ask.kind === 'card') return '<h3>' + TS_ON_CARD[ask.what] + '</h3><div class="pj-actions"><button type="button" class="ui-btn is-sm is-primary" data-act="tsCard" data-fk="ask-card">작업 카드 열기</button></div>';
   if (ask.kind === 'question') {
     var q = ask.question;

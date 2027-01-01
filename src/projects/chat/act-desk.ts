@@ -80,7 +80,7 @@ export async function doAct(
   { pin, stands = () => true }: { pin?: string; stands?: () => boolean } = {},
 ): Promise<Asked> {
   if (!stands()) return no(NO_MORE);
-  if (name === 'take_in') return host.takeIn(project, task.taskId, userId);
+  if (name === 'take_in') return host.takeIn(project, task.taskId, userId, stands);
   if (name === 'take_out') return host.takeOut(project, task.taskId, userId);
   if (isListAct(name) || !('group' in task)) return no(MISSING);
   const plan = await planAct(host, project, userId, name, task, args);
@@ -88,7 +88,7 @@ export async function doAct(
   if (pin !== undefined && plan.aim?.pin !== pin) return no(CHANGED);
   // What it is about was looked up first.
   if (!stands()) return no(NO_MORE);
-  return host.request(userId, project, task, plan.ask);
+  return host.request(userId, project, task, plan.ask, stands);
 }
 
 const TEXT_MAX = 12_000;

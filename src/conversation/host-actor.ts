@@ -10,13 +10,21 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Socket } from 'node:net';
 import type { FastifyRequest } from 'fastify';
 
-const acting = new AsyncLocalStorage<string | undefined>();
+const acting = new AsyncLocalStorage<{ userId: string; stands?: () => boolean }>();
 
-export const actAs = <T>(userId: string, ask: () => Promise<T>): Promise<T> => {
+/** `stands`: whether the person still wants it (`stillWanted`). */
+export const actAs = <T>(userId: string, ask: () => Promise<T>, stands?: () => boolean): Promise<T> => {
   if (!userId) throw new Error('nobody to act as');
-  return acting.run(userId, ask);
+  return acting.run({ userId, stands }, ask);
 };
 
 /** The person the bot asks this for; undefined for every request from outside. */
 export const hostActorOf = (request: Pick<FastifyRequest, 'raw'>): string | undefined =>
-  request.raw.socket instanceof Socket ? undefined : acting.getStore();
+  request.raw.socket instanceof Socket ? undefined : acting.getStore()?.userId;
+
+/**
+ * Of a request the bot makes for a person: whether they still want it. A route that waits for something before it does
+ * what was asked looks here once more right before it does. None for a request from outside: a press is not taken back.
+ */
+export const stillWantedOf = (request: Pick<FastifyRequest, 'raw'>): (() => boolean) | undefined =>
+  hostActorOf(request) ? acting.getStore()?.stands : undefined;

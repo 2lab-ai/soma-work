@@ -4618,6 +4618,8 @@ export class SlackHandler {
         void this.refreshFollowupSurface(sessionKey);
         return true;
       }
+      // The SDK gave it back and the line could not write that down, or nobody knows: it may still run from there.
+      if (came === 'failed' && find('steered')) throw new Error('the message could not be taken back yet');
     }
     const item = find('queued', 'paused');
     // When the queue cannot be written it throws: the message is still there, and that is not for the sender to guess.
@@ -7061,6 +7063,11 @@ export class SlackHandler {
           what: 'Follow-up sent behind rows waiting for the turn',
         });
         this.logger.debug('Follow-up waits behind rows sent before it', { sessionKey, slotKey, itemId: item.id });
+        await this.cleanupSteerFiles(files);
+        return 'queued';
+      }
+      // It may have waited past the time its approval lasts: then its own dispatch says so, and drops it.
+      if (orderPassed(this.taskIdOf(this.canonicalFollowupKey(sessionKey)), event.dashboardClientRef, { ask: true })) {
         await this.cleanupSteerFiles(files);
         return 'queued';
       }

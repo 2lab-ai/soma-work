@@ -69,6 +69,8 @@ const NOT_UP = '봇이 다시 시작하는 중입니다. 잠시 뒤에 눌러 �
 const NO_ACT = '이 제안은 더는 할 수 없습니다. 채팅에 말하면 합니다';
 const DONE_ACT = '이미 답한 제안입니다';
 const NOT_YOURS = '이 프로젝트에 지시할 수 있는 사람만 답할 수 있습니다';
+const OTHER_ACT =
+  '그사이 이 작업이 닫히고 같은 스레드에서 다른 작업이 이어지고 있어 하지 않았습니다. 채팅에 말하면 다시 봅니다';
 const CUT_ACT = '봇이 도중에 다시 시작했습니다. 됐는지 확인한 뒤 필요하면 다시 눌러 주세요';
 const NO_IDEA = '이 제안은 여기서 시작할 수 없습니다. 채팅에 말하면 시작합니다';
 
@@ -317,6 +319,11 @@ export class ProjectChats {
     const what = actArgsOf(act, this.host.langOf(userId));
     for (const { taskId, title, pin } of act.tasks) {
       const task = byNumber(this.host.board(project)).get(taskId);
+      // Another task goes on in its thread now: nobody was asked about that one.
+      if (task && task.taskId !== taskId && !taskId.startsWith('line:')) {
+        failed.push(act.tasks.length > 1 ? `${title}: ${OTHER_ACT}` : OTHER_ACT);
+        continue;
+      }
       try {
         const done = await doAct(this.host, project, userId, name, task ?? { taskId }, what, { pin });
         if (!done.ok) failed.push(act.tasks.length > 1 ? `${title}: ${done.message}` : done.message);
@@ -518,11 +525,11 @@ export class ProjectChats {
   }
 
   /** Why an order of a project's chat that waited in a task's line is not to start a turn there (`OrderDesk.passed`). */
-  passed(projectId: string, orderId: string): string | undefined {
+  passed(projectId: string, orderId: string, ask = false): string | undefined {
     const project = this.active(projectId);
     const { chat, desk } = this.of(projectId);
-    const no = project && chat.exists() ? desk.passed(project, orderId) : undefined;
-    if (no) this.changed(projectId);
+    const no = project && chat.exists() ? desk.passed(project, orderId, ask) : undefined;
+    if (no && !ask) this.changed(projectId);
     return no;
   }
 
@@ -848,7 +855,12 @@ export class ProjectChats {
     const silent = turn.kind === 'report' && said === NOTHING_NEW && !did;
     const text = silent || said === NOTHING_NEW ? '' : withTaskLinks(said, project.id, tools.met);
     const about = [...tools.about, ...tools.unnamed, ...tools.unmade];
-    const asked = tools.asked.filter(({ taskId }) => namesTask(text, taskId));
+    // Only what the page showed them with it: a task's card has the first thing it waits for, the post names any other.
+    const asked = tools.asked.filter(
+      ({ taskId, id, text: what }) =>
+        namesTask(text, taskId) &&
+        (tools.asked.find((each) => each.taskId === taskId)?.id === id || text.includes(what)),
+    );
     const shown = [
       ...tools.refs,
       ...(turn.kind === 'report' ? reported : [])

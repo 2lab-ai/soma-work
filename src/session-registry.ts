@@ -470,6 +470,7 @@ interface SerializedSession {
   lastPersonStopAtMs?: number;
   personStoppedWorkAt?: number;
   summaryTitle?: string;
+  givenTitle?: string;
   summaryTitleTurnId?: string;
   summaryTitleLastUpdatedAtMs?: number;
   /**
@@ -2263,6 +2264,7 @@ export class SessionRegistry {
       lastActivity: new Date(),
       title: archived.title,
       summaryTitle: archived.summaryTitle,
+      givenTitle: archived.givenTitle,
       model,
       logVerbosity: userSettingsStore.getUserLogVerbosityFlags(archived.ownerId),
       effort: userSettingsStore.getUserDefaultEffort(archived.ownerId),
@@ -2552,6 +2554,15 @@ export class SessionRegistry {
   /** The same by session key (#615 R1). */
   updateSessionTitleByKey(sessionKey: string, title: string): void {
     this.updateSessionTitleOn(this.getSessionByKey(sessionKey), title);
+  }
+
+  /** The title a person gave it: shown before any that is made of its work, until its conversation is emptied. */
+  renameSessionByKey(sessionKey: string, title: string): void {
+    const session = this.getSessionByKey(sessionKey);
+    const clean = sanitizeSessionTitle(title);
+    if (!session || !clean) return;
+    session.givenTitle = clean;
+    this.updateSessionTitleOn(session, clean);
   }
 
   private updateSessionTitleOn(session: ConversationSession | undefined, title: string): void {
@@ -3418,6 +3429,8 @@ export class SessionRegistry {
       // #1535 (bot review of #1571) — a legacy node placement keeps its node: pinned before its CLI session goes.
       pinIfRanOnNode(session);
       session.sessionId = undefined;
+      // What a copy was to be made of was turned down with it: the next turn would only ask for the same again.
+      session.forkFrom = undefined;
       // A fresh model context has not been told the display language (#810).
       session.displayLangTold = false;
       // Clear error retry state so fresh session doesn't inherit exhausted budgets
@@ -3618,6 +3631,7 @@ export class SessionRegistry {
     // session, and the dashboard chat keeps leaving those turns out after new/renew.
     session.rewindRedo = undefined;
     session.summaryTitle = undefined;
+    session.givenTitle = undefined;
     session.summaryTitleTurnId = undefined;
     session.summaryTitleLastUpdatedAtMs = undefined;
 
@@ -4255,6 +4269,7 @@ export class SessionRegistry {
           lastPersonStopAtMs: session.lastPersonStopAtMs,
           personStoppedWorkAt: session.personStoppedWorkAt,
           summaryTitle: session.summaryTitle,
+          givenTitle: session.givenTitle,
           summaryTitleTurnId: session.summaryTitleTurnId,
           summaryTitleLastUpdatedAtMs: session.summaryTitleLastUpdatedAtMs,
           // Typed handoff metadata (issue #695)
@@ -4959,6 +4974,7 @@ export class SessionRegistry {
           lastPersonStopAtMs: finiteStamp(serialized.lastPersonStopAtMs),
           personStoppedWorkAt: finiteStamp(serialized.personStoppedWorkAt),
           summaryTitle: serialized.summaryTitle,
+          givenTitle: serialized.givenTitle,
           summaryTitleTurnId: serialized.summaryTitleTurnId,
           summaryTitleLastUpdatedAtMs: serialized.summaryTitleLastUpdatedAtMs,
           // Typed handoff metadata (issue #695) — present only for sessions

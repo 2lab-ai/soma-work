@@ -25,6 +25,8 @@ export interface TaskWait {
   /** The one that is open now: another one has another id. */
   id: string;
   text: string;
+  /** What it is about in the task's own words, where `text` says only its kind: the plan, the goal. */
+  about?: string;
   /** Of a form that is answered in part, also what is over: what it asked about is asked of all of it. */
   all?: string;
   /** When it was asked, where that is known. */
@@ -44,6 +46,10 @@ export interface TaskWait {
   /** Its person has a Slack DM of it already, from whoever asked. */
   told?: true;
 }
+
+/** What a wait is called for whoever reads what a person meant: two plans of one task are not the same. */
+export const waitName = ({ text, about }: Pick<TaskWait, 'text' | 'about'>): string =>
+  about ? `${text}: “${about}”` : text;
 
 /** What came of the project's answer to a permission. */
 export type PermissionAnswered = { ok: true } | { ok: false; gone?: true; message: string };
@@ -68,7 +74,7 @@ export interface Reminder {
 }
 
 /** One thing a task waits to be permitted, as far as the host has to know it to hold a person's words against it. */
-export interface TaskPermit extends Pick<TaskWait, 'id' | 'text' | 'at' | 'card'> {
+export interface TaskPermit extends Pick<TaskWait, 'id' | 'text' | 'about' | 'at' | 'card'> {
   /** The one person who may, where it is one. */
   by?: string;
   /** What it would do cannot be undone. */
@@ -121,11 +127,15 @@ export interface ChatHost {
   ): Promise<PermissionAnswered>;
   /** How the task stands now, for what can be done with it. One that is over has no `sessionKey`. */
   now(task: ProjectTaskView): TaskNow;
-  /** Ask one of the bot's own routes what this person's page would ask it, with their rights and no more. */
-  request(userId: string, project: Project, task: ProjectTaskView, ask: Ask): Promise<Asked>;
+  /**
+   * Ask one of the bot's own routes what this person's page would ask it, with their rights and no more. `stands`: whether
+   * it is still wanted, for a route that waits for something before it does it (`host-actor.ts`).
+   */
+  request(userId: string, project: Project, task: ProjectTaskView, ask: Ask, stands?: () => boolean): Promise<Asked>;
   /** This person's tasks that are in no project. */
   outside(userId: string): Promise<OutsideTask[]>;
-  takeIn(project: Project, taskId: string, by: string): Promise<Asked>;
+  /** `stands`: asked once more right before it is taken in. */
+  takeIn(project: Project, taskId: string, by: string, stands: () => boolean): Promise<Asked>;
   takeOut(project: Project, taskId: string, by: string): Asked;
   /** The files and pages a task has sent, the newest first. */
   madeBy(taskId: string): ChatResult[];

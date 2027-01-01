@@ -15,7 +15,7 @@ import { doAct } from './act-desk';
 import { cannotBeUndone, isOrdinaryCall } from './grades';
 import { type Ground, INSTRUCTIONS } from './ground';
 import type { OrderDesk } from './orders';
-import type { ChatHost, TaskWait } from './port';
+import { type ChatHost, type TaskWait, waitName } from './port';
 import type { Operation } from './reader';
 import { type ChatDecision, type ChatStore, isOrderOf, isWait, waitId } from './store';
 import { saidPrivate } from './words';
@@ -118,6 +118,7 @@ export async function requestText(scope: RequestScope, task: ProjectTaskView) {
     request: requestNumber(wait),
     kind: wait.kind,
     text: wait.text,
+    ...(wait.about ? { about: wait.about } : {}),
     ...(wait.weighs ? { hangsOnIt: wait.weighs } : {}),
     whose: WHOSE[whose],
     ...(call ? { tool: call.tool, wouldRun: call.input.slice(0, CALL_SHOWN), advice: call.advice ?? 'none' } : {}),
@@ -153,17 +154,21 @@ const LEFT = 'It stays with its person: the page shows it to them with its butto
 export const AGAINST =
   '(The bot’s own check advises against this call. The person did not see that: only words that name this very thing tell to do it, and no general leave.)';
 
+export type AskedOf = Pick<Operation, 'kind' | 'what' | 'at'>;
+
 /** What the second reading is asked: whether the person told to do this. */
-function operationOf({ wait, call }: Request, answer: string): Pick<Operation, 'kind' | 'what'> {
+function operationOf({ wait, call }: Request, answer: string): AskedOf {
+  const at = wait.at === undefined ? {} : { at: wait.at };
   if (wait.kind === 'question') {
-    return { kind: 'answer', what: [wait.text, wait.weighs, `→ ${answer}`].filter(Boolean).join('\n') };
+    return { ...at, kind: 'answer', what: [wait.text, wait.weighs, `→ ${answer}`].filter(Boolean).join('\n') };
   }
   if (answer === 'approve') {
     // They wrote before they could see it: so it is read with all of what it would run.
     const against = call?.advice === 'deny' ? `\n${AGAINST}` : '';
-    return { kind: 'permission', what: call ? `${wait.text}: ${call.input}${against}` : wait.text };
+    return { ...at, kind: 'permission', what: call ? `${wait.text}: ${call.input}${against}` : waitName(wait) };
   }
-  return { kind: 'other', what: wait.card === 'plan' ? 'turn its plan down' : 'give up its goal' };
+  const what = wait.card === 'plan' ? 'turn its plan down' : 'give up its goal';
+  return { ...at, kind: 'other', what: wait.about ? `${what}: “${wait.about}”` : what };
 }
 
 /** Answer what a task waits for, for its person. `ground`: looks whether these words of theirs say it. */
@@ -173,7 +178,7 @@ export async function answerRequest(
   about: readonly string[],
   /** `request`: the one that was read (`requestNumber`). */
   given: { request: string; answer: string; because: string; theirWords?: string },
-  ground: (speaker: string, copied: string, operation: Pick<Operation, 'kind' | 'what'>) => Promise<Grounded>,
+  ground: (speaker: string, copied: string, operation: AskedOf) => Promise<Grounded>,
 ): Promise<Answered> {
   const { project, chat, host, desk, runId, said, signal } = scope;
   const no = (why: string): Answered => ({ ok: false, why });
@@ -269,7 +274,7 @@ export async function answerRequest(
     answers: wait.id,
     decided: true,
     stands: () => wanted() && same(),
-    ...(found ? { leave: found.words } : {}),
+    ...(found ? { leave: found.words, ...(found.onlyIf ? { onlyIf: found.onlyIf } : {}) } : {}),
   });
   if (sent.state === 'refused') return settle('lost', sent.message);
   // What becomes of it is written down with its order (`ChatStore.settleOrder`).

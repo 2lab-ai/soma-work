@@ -729,6 +729,39 @@ describe('SlackHandler — a project’s task', () => {
       await end();
     });
 
+    it('that the SDK gave back and the line could not write down is not taken for read: it may still run', async () => {
+      const { end } = await startTurn();
+      await handler.handleMessage(message({ ts: '9.1', text: 'Merge it', dashboardClientRef: 'o-1' }), say);
+      await tick();
+      inner.claudeHandler.cancelSteeredMessage = vi.fn(async () => 'withdrawn');
+      const failing = vi.spyOn((handler as any).followupQueue, 'cancelSteered').mockReturnValue({ ok: false });
+      await expect(handler.recallSend(KEY, 'o-1')).rejects.toThrow();
+      failing.mockRestore();
+      expect(await handler.recallSend(KEY, 'o-1')).toBe(true);
+      await end();
+    });
+
+    it('whose approval passed is not pushed into a turn that runs either: it waits, and is dropped in its turn', async () => {
+      const passed = vi.fn(() => '승인한 지 하루가 지났습니다');
+      const { end } = await startTurn();
+      setProjectChats({ passed } as never);
+      try {
+        steerTurn.mockClear();
+        await handler.handleMessage(message({ ts: '9.1', text: 'Merge it', dashboardClientRef: 'o-1' }), say);
+        await tick();
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(queued()[0].state).toBe('queued');
+        // Only asked: what becomes of it is written down when its turn comes.
+        expect(passed.mock.calls[0]).toEqual([project.id, 'o-1', true]);
+        await end();
+        await tick();
+      } finally {
+        setProjectChats(undefined);
+      }
+      expect(turn).toHaveBeenCalledTimes(1);
+      expect(told()).toEqual([expect.stringContaining('하루가 지났습니다')]);
+    });
+
     it('whose approval passed while it waited starts no turn, and the thread says so; any other does', async () => {
       const passed = vi.fn((_project: string, ref: string) =>
         ref === 'o-old' ? '승인한 지 하루가 지났습니다' : undefined,
@@ -743,8 +776,8 @@ describe('SlackHandler — a project’s task', () => {
         setProjectChats(undefined);
       }
       expect(passed.mock.calls).toEqual([
-        [project.id, 'o-old'],
-        [project.id, 'o-new'],
+        [project.id, 'o-old', false],
+        [project.id, 'o-new', false],
       ]);
       expect(turn).toHaveBeenCalledTimes(2);
       expect(told()).toEqual([expect.stringContaining('하루가 지났습니다')]);

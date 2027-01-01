@@ -293,6 +293,21 @@ describe("a project's task: when a change of the project reaches it", () => {
     expect(prompt).not.toContain('personal-note-heron');
   });
 
+  it('a prompt that a slow start wrote back after the task was taken out is not the next turn’s', async () => {
+    addMemory(OWNER, 'memory', 'personal-note-heron');
+    const rocket = project({ goal: 'goal-otter' });
+    const task = taskOf(rocket);
+    await build(task);
+    task.sessionId = 'conversation-1';
+    const late = { systemPrompt: task.systemPrompt, systemPromptProject: task.systemPromptProject };
+    expect(late.systemPromptProject).toBe(rocket.id);
+    projectVault().leave(rocket.id, task.taskId as string, OWNER);
+    Object.assign(task, late);
+    const prompt = promptOf(await build(task));
+    expect(prompt).not.toContain('goal-otter');
+    expect(prompt).toContain('personal-note-heron');
+  });
+
   it('an older prompt put back on the session (a goal’s undo) is not used once the project changed', async () => {
     const rocket = project({ goal: 'goal-first' });
     const task = taskOf(rocket);

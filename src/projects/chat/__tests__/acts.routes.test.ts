@@ -95,7 +95,7 @@ describe('what a person can do with a task, on the dashboard’s own routes', ()
   let run: (
     name: ActName,
     args: ActArgs,
-    over?: { line?: true; as?: string },
+    over?: { line?: true; as?: string; stands?: () => boolean },
   ) => Promise<{ ok: boolean; message?: string }>;
   const heard: Record<string, ReturnType<typeof vi.fn>> = {};
   const on = (name: string, answer: unknown = undefined) => {
@@ -222,8 +222,10 @@ describe('what a person can do with a task, on the dashboard’s own routes', ()
       request: web.requestAs,
     } as never);
     const task = { taskId: 'task_1', title: 'Paint', request: 'paint', group: 'resting' } as unknown as ProjectTaskView;
-    run = (name, args, { line, as = OWNER } = {}) =>
-      doAct(host, { id: 'p1' } as Project, as, name, line ? { ...task, taskId: 'line:e1' } : task, args) as never;
+    run = (name, args, { line, as = OWNER, stands } = {}) =>
+      doAct(host, { id: 'p1' } as Project, as, name, line ? { ...task, taskId: 'line:e1' } : task, args, {
+        stands,
+      }) as never;
   });
 
   it.each(NAMES)('%s arrives', async (name) => {
@@ -243,6 +245,16 @@ describe('what a person can do with a task, on the dashboard’s own routes', ()
     if (!byActor) expect(done.ok).toBe(false);
     if (done.ok) expect(JSON.stringify(heard[handler].mock.calls)).toContain('U0STRANGER');
     else expect(heard[handler]).not.toHaveBeenCalled();
+  });
+
+  it('a plan’s own route can ask, right before it sends it, whether the person still wants it', async () => {
+    let wanted = true;
+    heard.plan.mockImplementationOnce((async ({ stands }: { stands?: () => boolean }) => {
+      const before = stands?.();
+      wanted = false;
+      return { status: 200, body: { asked: [before, stands?.()] } };
+    }) as never);
+    expect(await run('plan_start', {}, { stands: () => wanted })).toMatchObject({ body: { asked: [true, false] } });
   });
 
   it('the table has them all; the rest is the project’s own (projects-routes, outside)', async () => {

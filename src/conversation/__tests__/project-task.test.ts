@@ -665,7 +665,8 @@ describe('a task of a project, read beside its chat', () => {
       actionPanel: undefined,
       taskPlan: { state: 'awaiting', revision: 1, updatedAt: 1 },
     });
-    expect((await read()).body.ask).toEqual({ kind: 'card', what: 'plan' });
+    // By the number of the plan that is on the screen, for whoever may decide.
+    expect((await read()).body.ask).toEqual({ kind: 'card', what: 'plan', revision: 1, may: true });
     Object.assign(session as object, { activityState: 'working' });
     expect((await read()).body.ask).toBeUndefined();
   });

@@ -519,7 +519,7 @@ describe('takeOutOfProject', () => {
 
   it('the turn that runs while it is taken out is the project’s to its end: its person’s memory hears nothing of it', () => {
     join('task-1');
-    const live = session({ taskId: 'task-1', turnOfProject: true });
+    const live = session({ taskId: 'task-1', turnOfProject: project.id });
     const kept: string[] = [];
     const ends = (result: string) => leaveOfTurn(live, KEY, result, () => kept.push(result));
     ends('in the project');
@@ -531,6 +531,19 @@ describe('takeOutOfProject', () => {
     live.turnOfProject = undefined;
     ends('an ordinary one');
     expect(kept).toEqual(['an ordinary one']);
+  });
+
+  it('the turn that runs while it is moved to another project tells that one nothing', () => {
+    join('task-1');
+    const live = session({ taskId: 'task-1', turnOfProject: project.id });
+    takeOutOfProject(project.id, 'task-1', OWNER, () => live);
+    const other = make('Other');
+    expect(putIntoProject(live, KEY, other.id, OWNER)).toEqual({ ok: true });
+    leaveOfTurn(live, KEY, 'made on the first one’s instructions', () => {});
+    expect(vault.tasks(other.id)[0].result).toBe('');
+    live.turnOfProject = other.id;
+    leaveOfTurn(live, KEY, 'its own', () => {});
+    expect(vault.tasks(other.id)[0].result).toBe('its own');
   });
 
   it('by its owner or the project’s, and by nobody else', () => {

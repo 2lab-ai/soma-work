@@ -1788,6 +1788,58 @@ describe('a task beside the chat', () => {
     expect(shown('#ch-asks')).toBe(false);
   });
 
+  it('a plan is started and a goal is given up in the chat itself, by the numbers that were on the screen', async () => {
+    const plan = { kind: 'card', what: 'plan', revision: 3, about: 'Paint the door', may: true };
+    const goal = {
+      kind: 'card',
+      what: 'goal',
+      goalId: 'g1',
+      decisionId: 'd1',
+      about: 'Ship it',
+      why: 'No tests yet',
+      may: true,
+    };
+    const byHand = { kind: 'card', what: 'user-action' };
+    const request = (taskId: string, ask: object) => ({ taskId, sessionKey: `C0PRIVATE-${taskId}`, ask });
+    await open(viewOf([task('t1', 'answer'), task('t2', 'answer'), task('t3', 'answer')]), memoryOf(), {
+      chat: { posts: [], more: false, requests: [request('t1', plan), request('t2', goal), request('t3', byHand)] },
+    });
+    await flush();
+    expect(texts('#ch-asks h3').slice(0, 2)).toEqual(['이 계획대로 시작할까요?', '목표를 계속할까요?']);
+    expect($('[data-asks="t1"]').textContent).toContain('Paint the door');
+    expect($('[data-asks="t2"]').textContent).toContain('No tests yet');
+    expect(attr('[data-asks="t1"] p a', 'href')).toBe('/dashboard/plan/C0PRIVATE-t1');
+    expect(all('#ch-asks [data-act="tsCard"]')).toHaveLength(1);
+    $('[data-asks="t1"] [data-decision="start"]').click();
+    expect(last()).toMatchObject({
+      url: '/api/dashboard/session/C0PRIVATE-t1/plan',
+      body: { decision: 'start', revision: 3 },
+    });
+    $('[data-asks="t2"] [data-decision="cancel"]').click();
+    expect(last()).toMatchObject({
+      url: '/api/dashboard/session/C0PRIVATE-t2/goal-decision',
+      body: { goalId: 'g1', decisionId: 'd1', decision: 'cancel' },
+    });
+  });
+
+  it('a recording stops when its field goes out of sight or shuts', async () => {
+    await open(viewOf([task('t1', 'running')]), memoryOf(), { hash: '#task=t1', talks: { t1: { posts: [] } } });
+    const record = (id: string, state: string) =>
+      $(id).dispatchEvent(new dom.CustomEvent('ui-record', { bubbles: true, detail: { state } }));
+    const cancels = ['#ts-composer', '#ch-composer'].map((id) => {
+      const cancel = vi.fn(() => record(id, 'stop'));
+      Object.assign($(id), { cancelRecording: cancel });
+      return cancel;
+    });
+    // The card covers the task's field.
+    record('#ts-composer', 'start');
+    $('#ts-card').click();
+    expect(cancels.map((cancel) => cancel.mock.calls.length)).toEqual([1, 0]);
+    record('#ch-composer', 'start');
+    await newView(viewOf([task('t1', 'running')], { status: 'archived' }));
+    expect(cancels.map((cancel) => cancel.mock.calls.length)).toEqual([1, 1]);
+  });
+
   it('a request that is answered hands the focus to no other request’s button', async () => {
     const permit = (id: string) => ({
       taskId: id,

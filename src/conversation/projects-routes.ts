@@ -409,7 +409,7 @@ export function registerProjectsRoutes(
       if (!key || !live || live.session.ownerId !== userId) {
         return void reply.status(404).send({ error: NO_TASK_TEXT });
       }
-      const atRest = await nothingLeftOf(key, movedAt(live.session));
+      const atRest = await nothingLeftOf(key, () => movedAt(liveCardOf(key)?.session));
       // That took a moment: the thread may have another task by now.
       const { session } = liveCardOf(key) ?? {};
       if (!session || session.taskId !== live.session.taskId)

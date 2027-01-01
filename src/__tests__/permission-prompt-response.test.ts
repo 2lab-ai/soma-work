@@ -52,6 +52,26 @@ afterEach(async () => {
 });
 
 describe('answerPermissionPrompt', () => {
+  it('an answer given for the person waits until the prompt’s card is up, and is none when that fails', async () => {
+    const advice = { recommendation: 'approve', summary: 's', risk: 'r' } as const;
+    const id = await seed({ posted: false, advice });
+    const answer = { approvalId: id, actor: 'U_REQ', decision: 'approve', byProject: true } as const;
+    let over = false;
+    const answering = answerPermissionPrompt(answer).finally(() => (over = true));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(over).toBe(false);
+    const pending = (await sharedStore.getPendingApproval(id)) as PendingApproval;
+    await sharedStore.storePendingApproval(id, { ...pending, posted: true });
+    expect((await answering).ok).toBe(true);
+    const failed = await seed({ posted: false, advice });
+    const late = answerPermissionPrompt({ ...answer, approvalId: failed });
+    await sharedStore.cleanup(failed);
+    expect(await late).toEqual({ ok: false, reason: 'not_found' });
+    // A person who presses has seen it somewhere.
+    const press = await seed({ posted: false });
+    expect((await answerPermissionPrompt({ approvalId: press, actor: 'U_REQ', decision: 'approve' })).ok).toBe(true);
+  });
+
   // Z 2026-11-27 — "관리자 모드 키면 입력 대기중인 다른 사람의 작업에 선택할 수 있게 해줘".
   it('an admin in 관리자 모드 answers a prompt raised for someone else; the mode alone or a non-admin is refused', async () => {
     const prev = process.env.ADMIN_USERS;

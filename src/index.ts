@@ -1481,7 +1481,7 @@ async function start() {
       },
     });
     setDashboardNewTaskProvider(newTasks);
-    setDashboardTitleWriter((key, title) => claudeHandler.updateSessionTitleByKey(key, title));
+    setDashboardTitleWriter((key, title) => claudeHandler.renameSessionByKey(key, title));
 
     // The projects' chats: they start tasks as the new-task composer does, and speak into threads as the panel does.
     const reminderClient = laneThreadPostClient(config.slack.botToken);

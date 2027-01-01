@@ -29,8 +29,8 @@ export interface TaskNow {
   /** The number of the turn that runs. */
   turn?: number;
   goals: { id: string; objective: string; state: 'active' | 'paused' | 'queued' | 'complete' }[];
-  goalDecision?: { goalId: string; decisionId: string; objective: string; why?: string };
-  plan?: { revision: number; state: string };
+  goalDecision?: { goalId: string; decisionId: string; objective: string; why?: string; at?: number };
+  plan?: { revision: number; state: string; summary?: string; at?: number };
   /** What the task has asked its person to do with their own hands. */
   byHand: { id: string; title: string }[];
   /** Messages that wait for the turn that runs. */
@@ -62,6 +62,8 @@ export interface Aim {
   pin: string;
   /** What it says, where the act's own name does not tell which of several it is. */
   shown?: string;
+  /** When it came up, where that is known: words from before mean it only as a rule does. */
+  at?: number;
 }
 
 export interface Act {
@@ -130,10 +132,18 @@ const decide =
       ? post('/goal-decision', { goalId: goalDecision.goalId, decisionId: goalDecision.decisionId, decision })
       : 'It does not ask whether its goal goes on.';
 const decisionAim = ({ goalDecision }: TaskNow): Aim | undefined =>
-  goalDecision && aimAt({ id: goalDecision.decisionId }, goalDecision.objective);
+  goalDecision && {
+    ...{ pin: goalDecision.decisionId, shown: goalDecision.objective },
+    ...(goalDecision.at ? { at: goalDecision.at } : {}),
+  };
 /** One message that waits in the line: when it has gone, another of the same task is another thing. */
 const lineAim = ({ line }: TaskNow): Aim | undefined => (line ? { pin: line } : undefined);
-const planAim = ({ plan }: TaskNow): Aim | undefined => plan && { pin: String(plan.revision) };
+const planAim = ({ plan }: TaskNow): Aim | undefined =>
+  plan && {
+    pin: String(plan.revision),
+    ...(plan.summary ? { shown: plan.summary } : {}),
+    ...(plan.at ? { at: plan.at } : {}),
+  };
 const planAct =
   (decision: 'start' | 'cancel') =>
   ({ plan }: TaskNow): Ask | string =>
@@ -235,7 +245,11 @@ export const ACTS = {
     needsWord: true,
     name: '하던 일 멈춤',
     offer: '하던 일을 멈출까요?',
-    aim: ({ turn }) => ({ pin: String(turn) }),
+    // Its goal stops with it: one that was set since is another thing to stop.
+    aim: ({ turn, goals }) => {
+      const goal = goals.find(({ state }) => state === 'active');
+      return { pin: JSON.stringify([turn, goal?.id]), ...(goal ? { shown: goal.objective } : {}) };
+    },
     ask: ({ taskId, turn, goals }) => {
       const goal = goals.find(({ state }) => state === 'active');
       return post('/stop', {
@@ -306,6 +320,10 @@ export const ACTS = {
     tells: 'order',
     name: '작업 복제',
     offer: '작업을 복제할까요?',
+    aim: (_now, { id }, known) => {
+      const point = id ? pointAt(known, id) : undefined;
+      return point && { pin: point.anchor, shown: point.label };
+    },
     first: () => ({ method: 'GET', path: '/rollback-points' }),
     ask: (_now, args, known) => {
       const { id, value } = args;
@@ -520,8 +538,11 @@ export const ACTS = {
     needsWord: true,
     name: '대화 비우고 새로 시작',
     offer: '대화를 비우고 새로 시작할까요?',
-    ask: ({ taskId }, { value }) =>
-      value === 'renew' || value === 'new' ? post('/command', { message: `/${value}`, task: taskId }) : NO_VALUE,
+    ask: ({ taskId, turn }, { value }) => {
+      // The route says only that it heard the command: in the middle of a turn that is turned down in the thread.
+      if (turn !== undefined) return 'It is in the middle of something: stop it first.';
+      return value === 'renew' || value === 'new' ? post('/command', { message: `/${value}`, task: taskId }) : NO_VALUE;
+    },
   },
   link: {
     about:

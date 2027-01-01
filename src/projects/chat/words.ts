@@ -84,6 +84,11 @@ const quotesApproval = ({ approved }: Frame, words: string): boolean =>
 const inLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /** What a task reads of an approval. It is the host's: the words are the person's, what it is for was looked up. */
+const CONDITION = {
+  ko: '먼저 확인할 조건 (그렇게 됐을 때만 할 것)',
+  en: 'On a condition (do it only when that is so)',
+};
+
 function approvalText(approval: ChatApproval, lang: DisplayLang): string {
   const { quote, merge, onlyIf, deploy, other, choice, after, gone } = approval;
   const line = (ko: string, en: string, what: string | undefined) =>
@@ -99,8 +104,8 @@ function approvalText(approval: ChatApproval, lang: DisplayLang): string {
       choice,
     ),
     ...line(
-      '먼저 확인할 조건 (그렇게 됐을 때만 할 것)',
-      'On a condition (do it only when that is so)',
+      CONDITION.ko,
+      CONDITION.en,
       Object.entries(onlyIf ?? {})
         .map(([what, condition]) => `${what} — ${condition}`)
         .join(' / '),
@@ -165,12 +170,16 @@ export function takenBackText(things: readonly string[], after: readonly string[
 export const answerText = (words: string, lang: DisplayLang): string =>
   `${saidPart(FRAME[lang], words)}${RULE}${FRAME[lang].noLeave}`;
 
-/** An answer the project gives by itself. `leave`: the person's words that allow what was asked. */
-export const decidedText = (answer: string, lang: DisplayLang, leave?: string): string => {
+/**
+ * An answer the project gives by itself. `leave`: the person's words that allow what was asked; `onlyIf`: what has to be so
+ * first, as those words were read: they need not say it themselves.
+ */
+export const decidedText = (answer: string, lang: DisplayLang, leave?: string, onlyIf?: string): string => {
   const { delivered, decided, ownNoLeave, leave: heading } = FRAME[lang];
   // The answer is the model's: what tells the parts apart is quoted in it, so the last one is the host's.
   const quoted = answer.trim().replace(FRAME_LINE, '> ');
-  return `${delivered}\n\n${decided}\n${quoted}${RULE}${leave ? `${heading}\n${leave}` : ownNoLeave}`;
+  const condition = onlyIf ? `\n- ${lang === 'en' ? CONDITION.en : CONDITION.ko}: ${inLine(onlyIf)}` : '';
+  return `${delivered}\n\n${decided}\n${quoted}${RULE}${leave ? `${heading}\n${leave}${condition}` : ownNoLeave}`;
 };
 
 /** Under what the project wrote into a task by itself: a copy's first instruction, a goal. */

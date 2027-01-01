@@ -6,9 +6,9 @@
  */
 
 import type { ProjectTaskView } from '../board';
-import type { Project } from '../vault';
+import { type Project, projectVault } from '../vault';
 import { APPROVAL_LASTS_MS, ownWords, sentencesOf } from './approvals';
-import type { Exchange, Operation, Readings } from './reader';
+import { dated, type Exchange, type Operation, type Readings } from './reader';
 import { type ChatDecision, type ChatPost, type ChatStore, isSaid } from './store';
 import { sameWords } from './words';
 
@@ -49,7 +49,9 @@ export interface EarlierWords {
 
 /** For each thing, the sentences of theirs that tell to do it. */
 export async function earlierGround(from: EarlierWords, operations: readonly Operation[]): Promise<Ground[]> {
-  const { project, chat, speaker, copied } = from;
+  const { chat, speaker, copied } = from;
+  // As they are now: a turn has them from when it began.
+  const project = projectVault().get(from.project.id) ?? from.project;
   const wanted = sameWords(copied);
   // What they have just written too, that no turn has answered yet: it may be a no.
   const theirs = chat
@@ -76,15 +78,18 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
     earlier: at < 0 ? [] : from.before(source.id),
     open: from.open(message.join('\n')),
   };
-  const found = await from.readings().of(said, operations);
+  const found = await from.readings().of(said, dated(operations, sentences));
   return found.map((one, n): Ground => {
     if (!one.yes) return { why: one.why };
-    // The task sees to a condition of an answer: it stands in the words it is told.
+    // The task sees to a condition of an answer: it is told of it with the words (`decidedText`).
     if (one.onlyIf && operations[n].kind !== 'answer') return { why: `${ON_CONDITION}: ${one.onlyIf}.` };
     // Each sentence goes only where its own post may be repeated.
     const open = (id: string) => id === source.id || since.some((post) => post.id === id && from.mayUse(post));
     const says = one.says.map((number) => sentences[number]).filter(({ postId }) => open(postId));
     if (!says.length) return { why: NOT_HERE };
-    return { postId: says[0].postId, at: says[0].at, words: says.map(({ words }) => words).join(' ') };
+    return {
+      ...{ postId: says[0].postId, at: says[0].at, words: says.map(({ words }) => words).join(' ') },
+      ...(one.onlyIf ? { onlyIf: one.onlyIf } : {}),
+    };
   });
 }

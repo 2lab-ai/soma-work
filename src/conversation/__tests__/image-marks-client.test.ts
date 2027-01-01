@@ -2,12 +2,13 @@
 import { describe, expect, it } from 'vitest';
 import { IMAGE_MARKS_JS } from '../image-marks-client';
 
-const page = new Function('document', `${IMAGE_MARKS_JS}\nreturn { imMarkOf, imText, imName, imInto };`)({
+const page = new Function('document', `${IMAGE_MARKS_JS}\nreturn { imMarkOf, imText, imName, imInto, imStands };`)({
   addEventListener() {},
 }) as {
   imMarkOf(from: object, to: object, box: object): { x: number; y: number; w: number; h: number };
   imText(name: string, width: number, height: number, marks: object[]): string;
   imName(name: string): string;
+  imStands(it: object): boolean;
   imInto(box: object, file: unknown, text: string, replace?: unknown): boolean;
 };
 const box = { width: 200, height: 100 };
@@ -46,6 +47,15 @@ describe('a mark', () => {
     expect(field.value).toBe('look\nhere');
     expect(files).toEqual(['a', 'b-marked']);
     expect(events).toEqual(['ui-input']);
+  });
+
+  it('goes into no other task’s field, and not beside a picture that has left it', () => {
+    const composer = { _imFor: 't1', files: ['a'] };
+    expect(page.imStands({ composer, for: 't1', replace: 'a' })).toBe(true);
+    expect(page.imStands({ composer, for: 't1', replace: 'gone' })).toBe(false);
+    composer._imFor = '';
+    expect(page.imStands({ composer, for: 't1' })).toBe(false);
+    expect(page.imStands({ composer: null, for: undefined })).toBe(true);
   });
 
   it('a field that does not take it keeps what it has: the picture it was made of, and no words', () => {

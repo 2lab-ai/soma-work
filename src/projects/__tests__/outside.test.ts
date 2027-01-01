@@ -11,8 +11,15 @@ const { live, archive, processes } = vi.hoisted(() => ({
     since: [] as number[],
     fails: false,
     there: true,
-    meanwhile: () => {},
+    meanwhile: (() => {}) as () => unknown,
+    partial: false,
+    line: [] as string[],
   },
+}));
+vi.mock('../../user-task-queue/active', () => ({
+  getActiveUserTaskQueue: () => ({
+    queue: { snapshot: () => ({ entries: processes.line.map((sessionKey) => ({ sessionKey })) }) },
+  }),
 }));
 vi.mock('../../conversation/dashboard', () => ({ liveCardOf: live, cardGoesOn: (key: string) => key === 'goes' }));
 vi.mock('../../conversation/node-process-routes', () => ({
@@ -22,7 +29,7 @@ vi.mock('../../conversation/node-process-routes', () => ({
           fresh: async () => {
             processes.meanwhile();
             if (processes.fails) throw new Error('no sample');
-            return {};
+            return processes.partial ? { partial: true } : {};
           },
           strayOf: async (since: number) => {
             processes.since.push(since);
@@ -83,6 +90,8 @@ beforeEach(() => {
     fails: false,
     there: true,
     meanwhile: () => {},
+    partial: false,
+    line: [],
   });
   live.mockReturnValue({ column: 'idle', card: {} });
   setOutsideSessions(() => sessions as never);
@@ -122,8 +131,8 @@ describe('which tasks are found', () => {
 
 describe('at rest', () => {
   it('only when nothing of it runs, waits, or was left behind; not known is no', async () => {
-    expect(await nothingLeftOf('a', 1)).toBe(true);
-    expect(await nothingLeftOf('goes', 1)).toBe(false);
+    expect(await nothingLeftOf('a', () => 1)).toBe(true);
+    expect(await nothingLeftOf('goes', () => 1)).toBe(false);
     for (const state of [
       undefined,
       { column: 'working', card: {} },
@@ -131,26 +140,27 @@ describe('at rest', () => {
       { column: 'idle', card: { followups: { items: [{}] } } },
     ]) {
       live.mockReturnValue(state);
-      expect(await nothingLeftOf('a', 1)).toBe(false);
+      expect(await nothingLeftOf('a', () => 1)).toBe(false);
     }
     live.mockReturnValue({ column: 'idle', card: {} });
     processes.tasks = [{ sessionKey: 'a', processCount: 1 }];
-    expect(await nothingLeftOf('a', 1)).toBe(false);
-    expect(await nothingLeftOf('b', 1)).toBe(true);
+    expect(await nothingLeftOf('a', () => 1)).toBe(false);
+    expect(await nothingLeftOf('b', () => 1)).toBe(true);
     // A turn starts while the processes are looked at.
     processes.meanwhile = () => live.mockReturnValue({ column: 'working', card: { turnBusy: true } });
-    expect(await nothingLeftOf('b', 1)).toBe(false);
+    expect(await nothingLeftOf('b', () => 1)).toBe(false);
     processes.meanwhile = () => {};
     live.mockReturnValue({ column: 'idle', card: {} });
     processes.fails = true;
-    expect(await nothingLeftOf('b', 1)).toBe(false);
+    expect(await nothingLeftOf('b', () => 1)).toBe(false);
     processes.there = false;
-    expect(await nothingLeftOf('b', 1)).toBe(false);
+    expect(await nothingLeftOf('b', () => 1)).toBe(false);
   });
 });
 
 describe('in and out', () => {
   it('nothing goes in while a process is left that no tree holds, nor when nobody could look; a closed one neither', async () => {
+    const began = Date.now() - 1;
     session('a', 't1');
     const closed = { channelId: 'C0OPEN', lastActivity: '2026-01-01', archivedAt: 9, title: 'Old', ownerId: ME };
     archive.rows = [{ ...closed, taskId: 't2', sessionKey: 'z' }];
@@ -162,8 +172,43 @@ describe('in and out', () => {
     processes.strays = new Set(['b']);
     expect(await takeIn(project.id, 't1', ME)).toEqual({ ok: true });
     expect(await takeIn(project.id, 't2', ME)).toEqual({ ok: true });
-    // The look has to be younger than the last thing the task did.
-    expect(processes.since).toEqual([5, 9, 5, 9, 5, 9]);
+    // The look is made now: one from before may have been made while the last turn still ran.
+    expect(processes.since.every((since) => since >= began)).toBe(true);
+  });
+
+  it('nothing goes in with a request in its person’s line, a sample that lacks some, or a turn in between', async () => {
+    session('a', 't1');
+    archive.rows = [
+      {
+        ...{ channelId: 'C0OPEN', lastActivity: '2026-01-01', archivedAt: 9 },
+        ownerId: ME,
+        taskId: 't2',
+        sessionKey: 'z',
+      },
+    ];
+    const refused = async () => {
+      for (const id of ['t1', 't2']) expect(await takeIn(project.id, id, ME)).toMatchObject({ ok: false, status: 409 });
+    };
+    processes.line = ['a', 'z'];
+    await refused();
+    processes.line = [];
+    processes.partial = true;
+    await refused();
+    processes.partial = false;
+    processes.meanwhile = () => session('a', 't1', { lastActivity: new Date(6) });
+    expect(await takeIn(project.id, 't1', ME)).toMatchObject({ ok: false, status: 409 });
+  });
+
+  it('a word that is taken back while it is looked at takes nothing in', async () => {
+    session('a', 't1');
+    const closed = { channelId: 'C0OPEN', lastActivity: '2026-01-01', archivedAt: 9, ownerId: ME };
+    archive.rows = [{ ...closed, taskId: 't2', sessionKey: 'z' }];
+    for (const id of ['t1', 't2']) {
+      let wanted = true;
+      processes.meanwhile = () => (wanted = false);
+      expect(await takeIn(project.id, id, ME, () => wanted)).toMatchObject({ ok: false, status: 409 });
+      expect(projectMembershipOf(id)).toBeUndefined();
+    }
   });
 
   it('a thread goes in with its last card only', async () => {

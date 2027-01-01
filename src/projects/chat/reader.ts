@@ -26,7 +26,19 @@ export interface Operation {
   what: string;
   /** Pull requests of other tasks: the host carries it out once these are merged, and not before. */
   onceMerged?: string[];
+  /** When it came up, where that is known. The reader gets `cameAfter` of it. */
+  at?: number;
+  /** So many of the sentences were written before it came up. */
+  cameAfter?: number;
 }
+
+/** With how many of the sentences were there before each of these. */
+export const dated = (operations: readonly Operation[], sentences: readonly { at: number }[]): Operation[] =>
+  operations.map((each) => {
+    const { at } = each;
+    const before = at === undefined ? 0 : sentences.filter((sentence) => sentence.at < at).length;
+    return before ? { ...each, cameAfter: before } : each;
+  });
 
 export interface Exchange {
   /** What the person wrote now, sentence by sentence, without what they quote. */
@@ -66,6 +78,9 @@ export const READER_PROMPT = [
   'An operation with `onceMerged` is held back: it is carried out by itself once those pull requests are merged, and not',
   'before. So for “83 after 81” it is right to have 81 there, also while 81 is open. An operation without it is carried out',
   'at once.',
+  'An operation with `cameAfter` came up only when that many sentences were there already. Those mean it when they set a',
+  'rule or give a leave that it falls under, or order that very thing ahead of time. They do not when they speak of one',
+  'thing that was there then (“start that plan”, “yes, go on with it”): that was another one.',
   '',
   'Say no when',
   '- the message only asks, reports or complains (“머지됐냐”, “check if it merged”), repeats words of somebody else, or',
@@ -93,7 +108,7 @@ export const READER_PROMPT = [
 
 export const readerText = (said: Exchange, operations: readonly Operation[]): string => {
   const numbered = (all: readonly unknown[]) => Object.fromEntries(all.map((each, at) => [at + 1, each]));
-  const shown = operations.map(({ id: _id, ...each }) => each);
+  const shown = operations.map(({ id: _id, at: _at, ...each }) => each);
   return JSON.stringify({ ...said, message: numbered(said.message), operations: numbered(shown) }, null, 1);
 };
 

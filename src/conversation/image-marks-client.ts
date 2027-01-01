@@ -109,10 +109,11 @@ function imClose() {
   if (d && d.open) d.close();
   _im = null;
 }
+// A field that serves several tasks says which it is for now (_imFor): marks made for one go into no other.
 // o: { src, name, composer: the element it goes to, take: instead of it (file, text), replace: the attached file it is }
 function imOpen(o) {
   var d = imDialog();
-  _im = { src: o.src, name: String(o.name || 'image'), composer: o.composer || null, take: o.take || null, replace: o.replace || null, marks: [], from: null, draft: null, busy: false };
+  _im = { src: o.src, name: String(o.name || 'image'), composer: o.composer || null, take: o.take || null, replace: o.replace || null, for: o.composer ? o.composer._imFor : undefined, marks: [], from: null, draft: null, busy: false };
   document.getElementById('im-name').textContent = _im.name;
   var out = document.getElementById('im-out');
   out.hidden = /^blob:/.test(o.src);
@@ -181,6 +182,11 @@ function imDraw(img, marks) {
   });
   return canvas;
 }
+// Whether the field is still the one it was: for the same task, and with the picture that was opened from it.
+function imStands(it) {
+  var box = it.composer;
+  return !box || (box._imFor === it['for'] && (!it.replace || Array.prototype.indexOf.call(box.files || [], it.replace) >= 0));
+}
 async function imPut() {
   var it = _im;
   if (!it || it.busy || !it.marks.length) return;
@@ -199,6 +205,7 @@ async function imPut() {
     if (_im !== it) return;
     var say = document.getElementById('im-say').value.trim();
     var text = (say ? say + '\n' : '') + imText(it.name, width, height, it.marks);
+    if (!imStands(it)) { imStays(it, '그사이 입력창이 바뀌어 넣지 않았습니다. 닫고 그 작업의 그림에서 다시 해 주세요'); return; }
     var went = it.take ? it.take(file, text) : imInto(it.composer, file, text, it.replace);
     if (went === false) { imStays(it, '표시한 그림을 붙이지 못했습니다. 붙인 파일의 수와 크기를 줄인 뒤 다시 해 주세요'); return; }
     imClose();

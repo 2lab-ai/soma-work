@@ -15,6 +15,7 @@ import { setOpenQuestions } from '../../../slack/asked-question';
 import { openTestVault, type TestVault } from '../../../test-utils/project-vault';
 import { setActiveUserTaskQueue } from '../../../user-task-queue/active';
 import type { Project } from '../../vault';
+import { cannotBeUndone } from '../grades';
 import { type ChatHostDeps, createChatHost, waitOf } from '../host';
 import type { ChatOrder } from '../store';
 import { orderText } from '../words';
@@ -353,7 +354,7 @@ describe('a yes to what a task waits for', () => {
       card: { pendingPermissions: [asks('p1')] },
     });
     expect(await permit('p1')).toBeUndefined();
-    const goal = { goalId: 'g1', decisionId: 'd1', ownerId: OWNER };
+    const goal = { goalId: 'g1', decisionId: 'd1', ownerId: OWNER, objective: 'Ship it' };
     live.set('a', { key: 'k', session: {}, card: { pendingGoalDecision: goal } });
     expect(await host.permitsOf('a')).toMatchObject([{ id: 'd1', card: 'goal', by: OWNER }]);
     expect(await permit('d1', 'goal')).toBeUndefined();
@@ -406,7 +407,7 @@ describe('a yes to what a task waits for', () => {
     for (const [session, card] of [
       [{}, { pendingPermissions: [asks('p1')] }],
       [{ taskPlan: { state: 'awaiting', revision: 2 } }, {}],
-      [{}, { pendingGoalDecision: { decisionId: 'd1' } }],
+      [{}, { pendingGoalDecision: { decisionId: 'd1', objective: 'x' } }],
     ]) {
       live.set('a', { key: 'k', session, card });
       await createChatHost(deps).sendToTask(project, again, [], stands);
@@ -502,11 +503,13 @@ describe('what is known of a task', () => {
       id: 'p1',
       text: 'Bash · force push',
     });
-    const goal = of({}, { pendingGoalDecision: { decisionId: 'd1' } });
+    const goal = of({}, { pendingGoalDecision: { decisionId: 'd1', objective: 'Ship it' } });
     // Its DM comes from the goal itself.
-    expect(goal).toMatchObject({ kind: 'permission', id: 'd1', card: 'goal', told: true });
+    expect(goal).toMatchObject({ kind: 'permission', id: 'd1', card: 'goal', told: true, about: 'Ship it' });
     const plan = of({ taskPlan: { state: 'awaiting', revision: 2 } });
     expect(plan).toMatchObject({ kind: 'permission', id: 'plan:2', card: 'plan' });
+    const gate = { state: 'awaiting', revision: 2, plan: { summary: 'Paint it red', submittedAt: 9 } };
+    expect(of({ taskPlan: gate })).toMatchObject({ about: 'Paint it red', at: 9 });
     // What a person asked for is told them, a permission to the one who may give it; a goal and a plan are the owner's.
     expect(of({ currentInitiatorId: GUEST }, { pendingPermissions: [permission] })?.by).toBe(GUEST);
     const raised = { ...permission, requesterId: OWNER, createdAt: 7 };
@@ -525,6 +528,20 @@ describe('what is known of a task', () => {
     expect(first?.id).not.toBe(second?.id);
     // Answered: the work goes on.
     expect(of({ ...asks, activityState: 'working' })).toBeUndefined();
+  });
+
+  it('what stands over the questions of a form belongs to each of them', () => {
+    const ask = (question: string) => ({ id: question, question, choices: [{ id: '1', label: 'A' }] });
+    const question = {
+      type: 'user_choices',
+      title: 'Deploy to production',
+      description: 'It cannot be undone.',
+      questions: [ask('Which region?'), ask('Which window?')],
+    };
+    const session = { activityState: 'waiting', actionPanel: { pendingChoice: { turnId: 'q1', question } } };
+    const wait = waitOf({ session, card: {} } as never);
+    expect(wait?.text).toMatch(/^Deploy to production\n\nIt cannot be undone\.\n\nWhich region\?/);
+    expect(cannotBeUndone(wait?.all ?? wait?.text ?? '', wait as never)).toBe(true);
   });
 
   it('a question says when it was asked, also without a form, and is not hidden by a prompt that was answered', () => {

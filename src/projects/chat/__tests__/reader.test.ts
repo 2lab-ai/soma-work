@@ -1,6 +1,6 @@
 /** What counts as an answer of the second reading: all of it in the shape that was asked for, or none of it. */
 import { describe, expect, it } from 'vitest';
-import { decisionsOf, type Operation, Readings, readerText } from '../reader';
+import { dated, decisionsOf, type Operation, Readings, readerText } from '../reader';
 
 const merge = (id: string, over: Partial<Operation> = {}): Operation => ({
   id,
@@ -46,6 +46,17 @@ describe('the answer', () => {
 });
 
 describe('what is asked', () => {
+  it('says how many of the sentences were there before a thing came up, and not when that was', () => {
+    const [early, late, unknown] = dated(
+      [merge('a', { at: 1 }), merge('b', { at: 5 }), merge('c')],
+      [{ at: 3 }, { at: 5 }],
+    );
+    expect([early.cameAfter, late.cameAfter, unknown.cameAfter]).toEqual([undefined, 1, undefined]);
+    const [shown] = Object.values(JSON.parse(readerText(SAID, [late])).operations);
+    expect(shown).toMatchObject({ cameAfter: 1 });
+    expect(shown).not.toHaveProperty('at');
+  });
+
   it('is each operation once, by the host’s number', async () => {
     const asked: string[] = [];
     const readings = new Readings(async ({ text }) => {

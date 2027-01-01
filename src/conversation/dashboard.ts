@@ -187,6 +187,7 @@ import { buildCronEditPatch, cronJobDetail } from './cron-edit';
 import { buildCronJobsView, type CronRunSessionLookup } from './cron-view';
 import { DICTATION_BROWSER_JS } from './dictation-browser-client';
 import { DICTATION_JS } from './dictation-client';
+import { stillWantedOf } from './host-actor';
 import { IMAGE_MARKS_CSS, IMAGE_MARKS_JS } from './image-marks-client';
 import { DICTATION_PREF_JS } from './dictation-pref';
 import { DICTATION_SERVER_JS } from './dictation-server-client';
@@ -2951,7 +2952,7 @@ export interface DashboardNewTaskProvider {
   ensureChannel?(userId: string, request: NewRepoChannelRequest): Promise<RepoChannelResult>;
 }
 const NOT_FOUND_TASK = '작업을 찾을 수 없습니다';
-/** Gives a session the title a person wrote (`SessionRegistry.updateSessionTitleByKey`). */
+/** Gives a session the title a person wrote (`SessionRegistry.renameSessionByKey`). */
 let _titleWriter: ((sessionKey: string, title: string) => void) | null = null;
 export function setDashboardTitleWriter(write: typeof _titleWriter): void {
   _titleWriter = write;
@@ -6904,6 +6905,7 @@ export async function registerDashboardRoutes(
         reply.status(501).send({ error: 'Task plan handler not configured' });
         return;
       }
+      const stands = stillWantedOf(request);
       try {
         const outcome = await _taskPlanHandlerFn({
           sessionKey: resolved.originalKey,
@@ -6911,6 +6913,7 @@ export async function registerDashboardRoutes(
           revision: revision as number,
           actorUserId: signedInUserId(request) ?? '',
           ...adminModeOpts(request),
+          ...(stands ? { stands } : {}),
         });
         reply.status(outcome.status).send(outcome.body);
         if (outcome.status < 400) broadcastSessionUpdate();

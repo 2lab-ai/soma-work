@@ -25,7 +25,7 @@ import { getProjectChats } from '../projects/chat/active';
 import { actWords } from '../projects/chat/acts';
 import { INSTRUCTIONS } from '../projects/chat/ground';
 import type { ProjectChats } from '../projects/chat/service';
-import type { ChatPost, ChatState, ChatTaskRef } from '../projects/chat/store';
+import type { ChatPost, ChatState, ChatStore, ChatTaskRef } from '../projects/chat/store';
 import { type Project, projectVault } from '../projects/vault';
 import { adminModeOpts, ownerNameOf } from './dashboard';
 import { NEW_TASK_BODY_LIMIT, NEW_TASK_LIMITS, parseAttachments } from './new-task';
@@ -169,14 +169,16 @@ function requestsSeen(chats: ProjectChats, { viewer, project, tasks }: Seeing) {
   const open = new Set([...chats.requests(project.id).keys()].map((name) => tasks.get(name)?.taskId ?? name));
   return [...new Set(tasks.values())].flatMap((task) => {
     if (task.group !== 'answer' || !seesTask(viewer, project, task)) return [];
-    const asked = askOfTask(viewer, task.taskId);
+    const asked = askOfTask(viewer, project, task.taskId);
     if (!asked) return [];
     const { ask } = asked;
     const byHand = ask.kind === 'card' && ask.what === 'user-action';
     const may =
       ask.kind === 'permission'
         ? ask.mine === true || viewer.isAdmin === true
-        : projectVault().mayInstruct(project, viewer.userId, task.taskId);
+        : ask.kind === 'card' && ask.what !== 'user-action'
+          ? ask.may === true
+          : projectVault().mayInstruct(project, viewer.userId, task.taskId);
     return may && (byHand || open.has(task.taskId)) ? [{ taskId: task.taskId, ...asked }] : [];
   });
 }
@@ -234,6 +236,28 @@ const headerWord = (name: string): string =>
 const NO_CHAT = '프로젝트 채팅이 아직 준비되지 않았습니다. 잠시 뒤에 다시 시도해 주세요';
 const PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
+/** The last words of each person that are on their way into each chat. */
+const arriving = new WeakMap<ChatStore, Map<string, Promise<void>>>();
+
+/** Words are sent and not written down yet: nothing goes on by earlier ones until they are (`ChatStore.awaits`). */
+function arrives(chat: ChatStore, userId: string): { before: Promise<void> | undefined; done(): void } {
+  const people = arriving.get(chat) ?? new Map<string, Promise<void>>();
+  arriving.set(chat, people);
+  const before = people.get(userId);
+  const there = chat.awaits(userId);
+  let over = () => {};
+  const mine = Promise.all([before, new Promise<void>((resolve) => (over = resolve))]).then(() => {});
+  people.set(userId, mine);
+  return {
+    before,
+    done: () => {
+      there();
+      over();
+      if (people.get(userId) === mine) people.delete(userId);
+    },
+  };
+}
+
 export function registerProjectChatRoutes(
   server: FastifyInstance,
   read: object,
@@ -283,22 +307,30 @@ export function registerProjectChatRoutes(
       if (refused) return refuse(refused.status, refused.message);
       // What they said aloud on this page is theirs as what they write: the project reads it, and it counts as their word.
       // Of any other recording nobody knows who speaks: the project reads that as what they quote (`ownWords`).
-      const spoken = await Promise.all(
-        files.value.map(async (file, at) => {
-          if (!file.mimetype.startsWith('audio/')) return undefined;
-          const words = await saidInVoiceNote(file);
-          if (!words || (attachments as { spoken?: unknown }[])[at].spoken === true) return words;
-          return [file.name, ...words.split('\n')].map((line) => `> ${line}`).join('\n');
-        }),
-      );
-      const may = projectVault().mayInstruct(project, viewer.userId);
-      const said = chats.say(project, {
-        userId: viewer.userId,
-        text: [text.trim(), ...spoken].filter(Boolean).join('\n\n'),
-        requestId,
-        files: files.value,
-        ...(may ? {} : adminModeOpts(request) ? { letInBy: viewer.userId } : { held: true }),
-      });
+      const arrived = arrives(chats.chat(project.id), viewer.userId);
+      let said: ReturnType<ProjectChats['say']>;
+      try {
+        const spoken = await Promise.all(
+          files.value.map(async (file, at) => {
+            if (!file.mimetype.startsWith('audio/')) return undefined;
+            const words = await saidInVoiceNote(file);
+            if (!words || (attachments as { spoken?: unknown }[])[at].spoken === true) return words;
+            return [file.name, ...words.split('\n')].map((line) => `> ${line}`).join('\n');
+          }),
+        );
+        // What they sent before this is written down before it: of two words on one thing the later one counts.
+        await arrived.before;
+        const may = projectVault().mayInstruct(project, viewer.userId);
+        said = chats.say(project, {
+          userId: viewer.userId,
+          text: [text.trim(), ...spoken].filter(Boolean).join('\n\n'),
+          requestId,
+          files: files.value,
+          ...(may ? {} : adminModeOpts(request) ? { letInBy: viewer.userId } : { held: true }),
+        });
+      } finally {
+        arrived.done();
+      }
       if (!said) return refuse(409, NO_CHAT);
       taken(said.post);
     }),

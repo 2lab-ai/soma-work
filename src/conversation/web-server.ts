@@ -941,15 +941,16 @@ export async function requestAs(
   method: 'GET' | 'POST',
   url: string,
   body?: object,
+  stands?: () => boolean,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  const answer = await actAs(userId, () =>
+  const ask = () =>
     injectWebServer({
       method,
       url,
       headers: { accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) },
       ...(body ? { payload: JSON.stringify(body) } : {}),
-    }),
-  );
+    });
+  const answer = await actAs(userId, ask, stands);
   let parsed: unknown;
   try {
     parsed = JSON.parse(answer.body);

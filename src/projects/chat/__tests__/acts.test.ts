@@ -62,6 +62,13 @@ describe('which one of several an act is about', () => {
     expect(ACTS.by_hand_done.ask(two, {})).toMatch(/Say in `id`/);
   });
 
+  it('a copy is made from the point that was named, and not from the one that has its number by now', () => {
+    const points = (...anchors: string[]) => ({ inputs: anchors.map((anchor, at) => ({ anchor, label: anchor, at })) });
+    const aim = (...anchors: string[]) => ACTS.fork.aim(NOW, { id: '1', value: 'x' }, points(...anchors));
+    expect(aim('n1', 'n2')).toEqual({ pin: 'n1', shown: 'n1' });
+    expect(aim('n2', 'n3')?.pin).toBe('n2');
+  });
+
   it('a goal that waited and runs by now is another thing to drop', () => {
     const goal = { id: 'g', objective: 'x' };
     const pinOf = (state: 'queued' | 'active') =>

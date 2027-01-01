@@ -44,6 +44,8 @@ const TAKE_MS = 60_000;
 const SAID_SHOWN = 6;
 /** Of what a task has sent, each in its last version. */
 const MADE_SHOWN = 30;
+/** Of a plan or a goal, to tell it from another one. */
+const ABOUT_MAX = 300;
 const SAID_MAX = 2_000;
 const GONE = 'it does not wait for this any more';
 const NO_MORE = 'the yes was taken back';
@@ -72,6 +74,7 @@ export interface ChatHostDeps {
     method: 'GET' | 'POST',
     url: string,
     body?: object,
+    stands?: () => boolean,
   ): Promise<{ status: number; body: Record<string, unknown> }>;
   outside: ChatHost['outside'];
   takeIn: ChatHost['takeIn'];
@@ -173,7 +176,11 @@ function questionOf(session: LiveSession): TaskWait | undefined {
   const question = pendingQuestion ?? pendingChoice?.question;
   if (session.activityState !== 'waiting' || !question) return undefined;
   const asked = question.type === 'user_choices' ? openQuestionsOf(session, question.questions) : [question];
-  const text = questionText(asked);
+  // What stands over the questions of a form says what they are for: it weighs as much as they do.
+  const head = question.type === 'user_choices' ? [question.title, question.description] : [];
+  const whole = (questions: Parameters<typeof questionText>[0]): string =>
+    [...head, questionText(questions)].filter(Boolean).join('\n\n');
+  const text = whole(asked);
   // By the turn that asked, and what is still open of it: the same words asked again are another question.
   const turn = pendingChoice?.turnId ?? questionTurnId;
   const parts = pendingChoice?.formIds?.length ? pendingChoice.formIds : undefined;
@@ -195,7 +202,7 @@ function questionOf(session: LiveSession): TaskWait | undefined {
     .flatMap(({ blockedWork, stakes, reversibleWhy }) => [blockedWork, stakes, reversibleWhy])
     .filter(Boolean)
     .join('\n');
-  const all = question.type === 'user_choices' ? questionText(question.questions) : text;
+  const all = question.type === 'user_choices' ? whole(question.questions) : text;
   const form = parts ? (turn ?? createHash('sha256').update(all).digest('hex')) : undefined;
   return {
     ...{ kind: 'question', id, text, choices },
@@ -227,6 +234,7 @@ export function waitsOf({ session, card }: { session: LiveSession; card: Card })
       kind: 'permission',
       id: goal.decisionId,
       text,
+      about: goal.objective.slice(0, ABOUT_MAX),
       card: 'goal',
       at: goal.askedAt,
       by: goal.ownerId,
@@ -237,7 +245,12 @@ export function waitsOf({ session, card }: { session: LiveSession; card: Card })
   if (plan?.state === 'awaiting' && session.activityState !== 'working') {
     const at = plan.plan?.submittedAt ?? plan.updatedAt;
     const text = 'whether its plan may start';
-    waits.push({ kind: 'permission', id: `plan:${plan.revision}`, text, card: 'plan', ...(at ? { at } : {}) });
+    const about = plan.plan?.summary.slice(0, ABOUT_MAX);
+    waits.push({
+      ...{ kind: 'permission', id: `plan:${plan.revision}`, text, card: 'plan' },
+      ...(about ? { about } : {}),
+      ...(at ? { at } : {}),
+    });
   }
   return waits;
 }
@@ -303,12 +316,12 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       return deps.answerCall(live.key, approvalId, userId, decision, on);
     },
     now: (task) => taskNowOf(task, deps.live(task.taskId)),
-    request: async (userId, project, task, { method, path, body }) => {
+    request: async (userId, project, task, { method, path, body }, stands) => {
       const key = deps.live(task.taskId)?.key ?? '';
       const url = path.startsWith('/api')
         ? path.replace(':project', encodeURIComponent(project.id))
         : `/api/dashboard/session/${encodeURIComponent(key)}${path}`;
-      const answer = await deps.request(userId, method, url, body);
+      const answer = await deps.request(userId, method, url, body, stands);
       const { error, message, unfulfilled } = answer.body;
       // The route was heard, and what was asked for did not come about: a message taken back that had just been read.
       if (unfulfilled === true) return { ok: false, message: typeof message === 'string' ? message : '(unfulfilled)' };
@@ -340,9 +353,9 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       const live = deps.live(taskId);
       if (!live) return [];
       const { pendingPermissions = [], pendingGoalDecision: goal } = live.card;
-      const read = waitsOf(live).map(async ({ kind, id, text, at, card }): Promise<TaskPermit[]> => {
+      const read = waitsOf(live).map(async ({ kind, id, text, about, at, card }): Promise<TaskPermit[]> => {
         if (kind !== 'permission') return [];
-        const permit = { id, text, ...(at ? { at } : {}) };
+        const permit = { id, text, ...(about ? { about } : {}), ...(at ? { at } : {}) };
         if (card) return [{ ...permit, card, ...(card === 'goal' && goal?.ownerId ? { by: goal.ownerId } : {}) }];
         const asked = pendingPermissions.find((each) => each.approvalId === id);
         const pending = asked && (await deps.prompt(id));

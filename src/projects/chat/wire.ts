@@ -253,7 +253,7 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
     },
     request: requestAs,
     outside: tasksOutside,
-    takeIn: async (project, taskId, by) => moved(taskId, await takeIn(project.id, taskId, by)),
+    takeIn: async (project, taskId, by, stands) => moved(taskId, await takeIn(project.id, taskId, by, stands)),
     takeOut: (project, taskId, by) => moved(taskId, takeOut(project.id, taskId, by)),
     goesOn: cardGoesOn,
     taskAt: (sessionKey) => liveCardOf(sessionKey)?.session.taskId,
@@ -309,7 +309,7 @@ const ENDED: Partial<Record<NonNullable<ReturnType<typeof chainEndOf>>['outcome'
  * that dies before that finds the end there (`ProjectChats.boot`). A question is seen on the task's card instead.
  */
 export function tellProjectChat(
-  session: Pick<ConversationSession, 'taskId' | 'lastTurnError'>,
+  session: Pick<ConversationSession, 'taskId' | 'lastTurnError' | 'turnOfProject'>,
   end: ReturnType<typeof chainEndOf>,
 ): void {
   const { taskId } = session;
@@ -322,7 +322,9 @@ export function tellProjectChat(
     const { turn, unheard } = projectVault().recordOf(taskId) ?? {};
     // A turn the bot's own stop cuts stays open: the next start finds it, and it is this one.
     const ended = (kind === 'interrupted' ? turn?.at : undefined) ?? unheard;
-    if (kind) {
+    // It was another project's turn: what came of that is not told here.
+    const its = session.turnOfProject ?? membership.project.id;
+    if (kind && its === membership.project.id) {
       const event = { id: endId(taskId, ended ?? at), taskId, kind, at, ...(detail ? { detail } : {}) };
       getProjectChats()?.taskNews(membership.project.id, event, ended);
     }
