@@ -99,7 +99,7 @@ describe('haltSessionOnSafeguardFlag', () => {
 });
 
 describe('ClaudeHandler — safeguard halt wiring', () => {
-  it("the permission advisor's blocked guardian halts the session through the handler's ports", async () => {
+  it("the permission prompt's blocked guardian halts the session through the handler's ports", async () => {
     const handler = new ClaudeHandler({ getPluginManager: () => null } as unknown as McpManager);
     const session: Record<string, unknown> = { channelId: 'C905', threadTs: '1700000000.0905' };
     const registry = (handler as unknown as { sessionRegistry: Record<string, unknown> }).sessionRegistry;
@@ -114,12 +114,19 @@ describe('ClaudeHandler — safeguard halt wiring', () => {
     (handler as unknown as { safetyClassifierCache: unknown }).safetyClassifierCache = {
       classify: vi.fn(async () => ({ verdict: 'ask', reason: 'blocked', safeguardFlag: FLAG })),
     };
-    const advisor = (
-      handler as unknown as { mcpConfigBuilder: { permissionAdvisor?: (r: unknown) => Promise<unknown> } }
-    ).mcpConfigBuilder.permissionAdvisor;
+    const settle = (
+      handler as unknown as { mcpConfigBuilder: { permissionSettler?: (r: unknown) => Promise<unknown> } }
+    ).mcpConfigBuilder.permissionSettler;
     await expect(
-      advisor?.({ scope: KEY, user: 'U1', toolName: 'Bash', input: { command: 'rm -rf /x' }, ruleIds: [] }),
-    ).resolves.toBeNull();
+      settle?.({
+        scope: KEY,
+        mode: 'auto',
+        user: 'U1',
+        toolName: 'Bash',
+        input: { command: 'rm -rf /x' },
+        ruleIds: [],
+      }),
+    ).resolves.toMatchObject({ decision: 'ask', advice: null });
     expect(session.safeguardHalt).toMatchObject(FLAG);
     expect(ports.abortSession).toHaveBeenCalledWith(KEY, 'safeguard');
     expect(ports.postNotice).toHaveBeenCalled();

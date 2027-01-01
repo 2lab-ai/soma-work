@@ -41,7 +41,7 @@ describe('buildSafetyClassifier', () => {
 
 describe('dispatch-backed classifier', () => {
   it('calls dispatch with the reviewer system prompt + the command, and parses allow', async () => {
-    const dispatch = vi.fn().mockResolvedValue('{"verdict":"allow","reason":"scoped to user tmp"}');
+    const dispatch = vi.fn().mockResolvedValue('{"recommendation":"approve","reason":"scoped to user tmp"}');
     const classifier = buildSafetyClassifier({ dispatch });
     const v = await classifier.classify(REQ);
     expect(v.verdict).toBe('allow');
@@ -55,7 +55,7 @@ describe('dispatch-backed classifier', () => {
   });
 
   it('escalates (ask) when dispatch returns ask', async () => {
-    const dispatch = vi.fn().mockResolvedValue('{"verdict":"ask","reason":"host-wide"}');
+    const dispatch = vi.fn().mockResolvedValue('{"recommendation":"deny","reason":"host-wide"}');
     expect((await buildSafetyClassifier({ dispatch }).classify(REQ)).verdict).toBe('ask');
   });
 
@@ -65,7 +65,7 @@ describe('dispatch-backed classifier', () => {
   });
 
   it('honours the env model override', async () => {
-    const dispatch = vi.fn().mockResolvedValue('{"verdict":"allow","reason":"ok"}');
+    const dispatch = vi.fn().mockResolvedValue('{"recommendation":"approve","reason":"ok"}');
     await buildSafetyClassifier({ env: { PERMISSION_AUTO_CLASSIFIER_MODEL: 'custom-model' }, dispatch }).classify(REQ);
     expect(dispatch.mock.calls[0][2].model).toBe('custom-model');
   });
@@ -74,7 +74,7 @@ describe('dispatch-backed classifier', () => {
   // CURRENT model's provider (threaded via req.model): never the session model
   // itself (rules/permission.md) and never a Claude model in a GPT/Grok session. ──
   it('defaults to the haiku tier of the session model carried on the request', async () => {
-    const dispatch = vi.fn().mockResolvedValue('{"verdict":"allow","reason":"ok"}');
+    const dispatch = vi.fn().mockResolvedValue('{"recommendation":"approve","reason":"ok"}');
     await buildSafetyClassifier({ dispatch }).classify({ ...REQ, model: 'claude-opus-4-8[1m]' });
     const claude = dispatch.mock.calls[0][2].model;
     expect(claude).toBe(auxModelFor('haiku', { mainModel: 'claude-opus-4-8[1m]' }).model);
@@ -89,7 +89,7 @@ describe('dispatch-backed classifier', () => {
   // the Grok pin at low effort — the effort must reach the dispatch, or the
   // classifier runs at the session's (xhigh) effort.
   it('carries the tier effort: Grok low, Claude/Codex medium, env model override none', async () => {
-    const dispatch = vi.fn().mockResolvedValue('{"verdict":"allow","reason":"ok"}');
+    const dispatch = vi.fn().mockResolvedValue('{"recommendation":"approve","reason":"ok"}');
     await buildSafetyClassifier({ dispatch }).classify({ ...REQ, model: 'grok-4.7' });
     expect(dispatch.mock.calls[0][2]).toMatchObject({ model: expect.stringMatching(/^grok-/), effort: 'low' });
     await buildSafetyClassifier({ dispatch }).classify({ ...REQ, model: 'claude-opus-4-8[1m]' });
@@ -104,7 +104,7 @@ describe('dispatch-backed classifier', () => {
   });
 
   it('env override beats the session model when both are present', async () => {
-    const dispatch = vi.fn().mockResolvedValue('{"verdict":"ask","reason":"x"}');
+    const dispatch = vi.fn().mockResolvedValue('{"recommendation":"deny","reason":"x"}');
     await buildSafetyClassifier({ env: { PERMISSION_AUTO_CLASSIFIER_MODEL: 'forced' }, dispatch }).classify({
       ...REQ,
       model: 'claude-opus-4-8[1m]',
@@ -142,7 +142,7 @@ describe('buildSafetyClassifier — abort', () => {
 // dispatch carries their id (production meters it under their llmux key).
 describe('buildSafetyClassifier — llmux tenant user', () => {
   it("forwards the request's user to dispatch as the tenant user (with and without an abort signal)", async () => {
-    const dispatch = vi.fn().mockResolvedValue('{"verdict":"ask","reason":"x"}');
+    const dispatch = vi.fn().mockResolvedValue('{"recommendation":"deny","reason":"x"}');
     const c = buildSafetyClassifier({ env: {}, dispatch });
 
     await c.classify({ ...REQ, user: 'U_DAN' });
@@ -154,7 +154,7 @@ describe('buildSafetyClassifier — llmux tenant user', () => {
   });
 
   it('no user on the request → no tenant user (the shared key)', async () => {
-    const dispatch = vi.fn().mockResolvedValue('{"verdict":"ask","reason":"x"}');
+    const dispatch = vi.fn().mockResolvedValue('{"recommendation":"deny","reason":"x"}');
     await buildSafetyClassifier({ env: {}, dispatch }).classify({ ...REQ, user: '' });
     expect('tenantUserId' in dispatch.mock.calls[0][2]).toBe(false);
   });

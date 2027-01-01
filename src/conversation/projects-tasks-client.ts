@@ -48,6 +48,9 @@ function ppPaint() {
   pjPaint(pjEl('pp-name'), esc(p.name));
   pjPaint(pjEl('pp-goal'), esc(p.goal));
   pjShow('pp-goal', !!p.goal);
+  // A small screen has no line for it above. The context has it as well, for whoever may read that.
+  pjPaint(pjEl('pp-goal-in').querySelector('p'), esc(p.goal));
+  pjShow('pp-goal-in', !!p.goal && !ppCan('inside'));
   pjPaint(pjEl('pp-cost'), '누적 비용 <b>' + pjMoney(v.costUsd) + '</b>');
   pjShow('pp-owner', !ppCan('own'));
   pjPaint(pjEl('pp-owner'), '만든 사람 <b>' + esc(ppOwnerName()) + '</b>');
@@ -151,6 +154,8 @@ function ppSlackHtml(href, id) {
 function ppLost(t) {
   return '봇이 종료되어 답을 만들지 못했습니다' + (t.lost ? ': ' + t.lost : '');
 }
+// tabindex -1 on the summary: a browser moves a finger's press to the nearest thing that takes one, and without it that
+// was the link below. The keyboard needs no stop there: it reads the whole text while it is in the row.
 function ppRow(t) {
   var name = ppTaskName(t);
   var href = ppTaskHref(t);
@@ -160,7 +165,7 @@ function ppRow(t) {
   return '<span class="pt-mark" aria-hidden="true">' + (PP_MARKS[t.note] || PP_MARKS[t.group] || '') + '</span><div class="pt-main">'
     + '<div class="pt-line">' + (href ? '<a class="pt-title" href="' + escAttr(href) + '" title="' + escAttr(name) + '" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('task:' + t.taskId) + '">' + esc(name) + '</a>' : '<span class="pt-title" title="' + escAttr(name) + '">' + esc(name) + '</span>')
     + (note ? ppChip(note.label, note.tone) : '') + (t.joinedLate ? ppChip('중간에 넣은 작업', 'idle') : '') + (t.damaged ? ppChip('기록을 읽지 못한 작업', 'fail') : '') + '</div>'
-    + (say ? '<p class="pt-say" title="' + escAttr(say) + '" data-act="ppSay">' + esc(say) + '</p>' : '')
+    + (say ? '<p class="pt-say" tabindex="-1" title="' + escAttr(say) + '" data-act="ppSay">' + esc(say) + '</p>' : '')
     + '<div class="pt-foot">' + ppLinksHtml(t) + (t.ownerName ? '<span>' + esc(t.ownerName) + '</span>' : '') + '<span>' + pjMoney(t.costUsd) + '</span><span>' + pjAgo(t.lastActivityAt) + '</span>' + ppSlackHtml(pjHref(t.threadUrl), t.taskId)
     + (t.reopen ? '<button type="button" class="ui-btn is-sm pt-more" data-act="ppReopen" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('pick:' + t.taskId) + '">다시 열기</button>' : '')
     + '</div></div>';
@@ -194,7 +199,14 @@ PJ_ACTS.ppDoneAll = function () {
   _pp.allDone = !_pp.allDone;
   ppPaintTasks();
 };
-PJ_ACTS.ppSay = function (el) { el.classList.toggle('is-open'); };
+var PP_TOUCH = window.matchMedia ? window.matchMedia('(pointer: coarse)') : { matches: false };
+// Cut, it is read in full by a press. On a touch screen the row around it opens the task, and so does one that is whole.
+PJ_ACTS.ppSay = function (el) {
+  var title = el.parentNode.querySelector('a.pt-title');
+  var cut = el.classList.contains('is-open') || el.scrollWidth > el.clientWidth + 1;
+  if (PP_TOUCH.matches && !cut && title) title.click();
+  else el.classList.toggle('is-open');
+};
 // A closed task goes on with its own conversation. It opens beside the chat: what comes next is said there.
 PJ_ACTS.ppReopen = async function (btn) {
   var id = btn.getAttribute('data-task');
@@ -274,10 +286,17 @@ async function ppDelete() {
 // ── What stands beside the chat, a tab each. On a narrow page the chat is the first of them ──
 var PP_TABS = ['chat', 'tasks', 'context', 'crons', 'usage', 'people'];
 var PP_WIDE = window.matchMedia ? window.matchMedia('(min-width: 900px)') : { matches: true };
+// Room for an empty field of two lines. A phone that is unfolded or turned changes both while the page is open.
+var PP_ROOMY = window.matchMedia ? window.matchMedia('(min-width: 900px) and (min-height: 701px)') : { matches: true };
 // The row may be wider than its place, and scrolls: the tab that is chosen is always in sight.
 function ppShowTab() {
   var on = pjEl('pp-tabs').querySelector('[aria-selected="true"]');
   if (on && !on.hidden && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  ppTabsMore();
+}
+function ppTabsMore() {
+  var row = pjEl('pp-tabs');
+  row.toggleAttribute('data-more', row.scrollWidth - row.clientWidth - row.scrollLeft > 4);
 }
 function ppTab(id, focus) {
   _pp.tab = id;
@@ -357,6 +376,8 @@ function ppInit() {
   ppFromHash();
   window.addEventListener('hashchange', ppFromHash);
   if (PP_WIDE.addEventListener) PP_WIDE.addEventListener('change', function () { ppTab(_pp.tab); });
+  if (PP_ROOMY.addEventListener) PP_ROOMY.addEventListener('change', chPaintField);
+  pjEl('pp-tabs').addEventListener('scroll', ppTabsMore, { passive: true });
   pjEl('pp-del-name').addEventListener('input', function () { pjEl('pp-del-ok').disabled = !ppSameName(); });
   pjEl('pp-del-form').addEventListener('submit', function (e) { e.preventDefault(); ppDelete(); });
   window.addEventListener('resize', pjMeasureClamps);
@@ -364,7 +385,7 @@ function ppInit() {
   // may get narrower.
   if (window.ResizeObserver) {
     // Whoever has scrolled the row themselves is looking for another tab.
-    var grown = new ResizeObserver(function () { if (!_pp.rowMoved) ppShowTab(); });
+    var grown = new ResizeObserver(function () { if (_pp.rowMoved) ppTabsMore(); else ppShowTab(); });
     ['wheel', 'touchmove', 'pointerdown'].forEach(function (move) {
       pjEl('pp-tabs').addEventListener(move, function (e) {
         // A wheel that only goes up and down does not move the row.

@@ -822,9 +822,12 @@ function tsPaintField(t, talk) {
     : t.asks && !tsShut(t) ? '<p>' + (admin ? '관리자 모드라서 묻지 않고 바로 지시합니다.' : '프로젝트를 만든 ' + esc(ppOwnerName()) + '님에게 먼저 묻습니다. 허락하면 내 계정과 비용으로 실행합니다.') + '</p>' : '');
 }
 function tsPaint() {
+  var read = pjEl('pp').classList.contains('is-reading');
   pjEl('pp').classList.toggle('is-reading', !!_ts.id);
   pjShow('ts', !!_ts.id);
   if (!_ts.id) tsMove('');
+  // The list is back, and the page may have another width than when it went.
+  if (read && !_ts.id) pjMeasureClamps();
   if (!_ts.id || !_pp.view) { tsPaintCard(null); return; }
   var t = tsRow();
   // It has left the line and goes on under a number of its own, in the same thread.
@@ -926,12 +929,7 @@ function tsInit() {
     var own = e.target.closest('[data-own]');
     if (own) own.closest('label').querySelector('input[type="radio"]').checked = true;
   });
-  var list = pjEl('ts-scroll');
-  list.addEventListener('scroll', function () {
-    _ts.follow = list.scrollHeight - list.scrollTop - list.clientHeight < TS_NEAR;
-    if (_ts.follow) pjShow('ts-down', false);
-  }, { passive: true });
-  if (window.ResizeObserver) new ResizeObserver(function () { if (_ts.follow) tsEnd(); }).observe(pjEl('ts-posts'));
+  pjFollow(_ts, pjEl('ts-scroll'), pjEl('ts-posts'), TS_NEAR, tsEnd, 'ts-down');
   var page = pjEl('pp');
   // A task someone is about to open is read already when they press.
   ['pointerover', 'focusin', 'pointerdown'].forEach(function (what) {

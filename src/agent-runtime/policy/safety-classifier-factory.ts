@@ -34,10 +34,9 @@ const CLASSIFIER_EFFORT: EffortLevel = 'medium';
 /** System prompt for the dispatch one-shot — the guardian reviewer role. */
 const SAFETY_SYSTEM_PROMPT = [
   'You are a SAFETY REVIEWER (guardian) for an autonomous coding agent.',
-  'You receive one tool call that needs a decision before it runs, and you decide',
-  'whether it is safe to AUTO-APPROVE or whether a human should be asked first.',
-  'Be conservative: when in doubt, ask. A human who is asked sees your advice:',
-  'what the call does, why it is risky, and whether you recommend approve or deny.',
+  'You receive one tool call that needs a decision before it runs. Approve it and it',
+  'runs at once; deny it and a human is asked, who sees your advice: what the call',
+  'does and why it is risky. Deny a call whose effect you cannot tell.',
   'Reply with STRICT JSON only, no prose, in the shape the message gives.',
 ].join(' ');
 

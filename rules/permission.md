@@ -25,6 +25,12 @@ evaluateToolPolicy(tool, ctx, mode)         ← 유일한 결정 함수
    └─ ④ 그 외                                                     → ASK(사용자 프롬프트)
    │
    ▼
+settlePermissionPrompt (policy/permission-advice.ts)  ← CLI가 띄운 프롬프트를 사람에게 보낼지
+   ├─ 훅이 통과시킨 바로 그 Bash 호출(id + 입력 기록) + bypass     → ALLOW
+   ├─ 〃 + auto + classifier 승인(훅에서 이미, 아니면 지금)        → ALLOW
+   └─ 그 외(legacy · 훅이 올린 것 · 기록 없음 · 반대 · 무응답)     → 사람
+   │
+   ▼
 PreToolUse 훅 / MCP 권한서버 = 위 결정의 **집행자**일 뿐, 독자 판단 금지
 ```
 
@@ -33,7 +39,8 @@ PreToolUse 훅 / MCP 권한서버 = 위 결정의 **집행자**일 뿐, 독자 �
 | 결정 종류 | 올바른 위치 | 비고 |
 |---|---|---|
 | 정적 hard-deny 규칙 | `policy/tool-policy.ts` | 모드 무관 1순위 |
-| 위험 Bash 동적 판정 | `policy/safety-classifier.ts` | fail-closed, timeout=abort |
+| 위험 Bash 동적 판정 | `policy/safety-classifier.ts` | fail-closed, timeout=abort. 답은 하나(`approve` = 바로 실행, `deny` = 사람) — "승인 추천인데 물어봄" 상태를 다시 만들지 않는다 |
+| CLI가 스스로 띄운 프롬프트 | `policy/permission-advice.ts` `settlePermissionPrompt` | CLI의 삭제 검사는 `bypassPermissions`와 훅의 allow를 무시한다. 모드만 보고 허용하지 말고 훅의 통과 기록으로만 |
 | 모드/기본값 해석 | `policy/permission-mode.ts` | 단일 정의 |
 | grant 영속 | 단일 grant store | CAS + atomic |
 | 집행(프롬프트/차단) | hooks · MCP 권한서버 · action handler | **결정 금지, 집행만** |

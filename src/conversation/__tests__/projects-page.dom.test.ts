@@ -27,6 +27,8 @@ interface El {
   readOnly: boolean;
   open: boolean;
   isConnected: boolean;
+  scrollTop: number;
+  getBoundingClientRect(): object;
   selectionStart: number;
   data: { items: Array<{ value: string; danger?: boolean }> };
   options: ArrayLike<{ value: string; text: string }>;
@@ -2732,6 +2734,306 @@ describe('what stands beside the chat', () => {
     } finally {
       narrow.mockRestore();
     }
+  });
+
+  it('where there is little room the empty field has one line, and the tabs say that there are more of them', async () => {
+    await open();
+    expect(($('#ch-composer').data as unknown as { minRows: number }).minRows).toBe(2);
+    const row = $('#pp-tabs');
+    let left = 0;
+    const wide: [string, () => number][] = [
+      ['scrollWidth', () => 500],
+      ['clientWidth', () => 380],
+      ['scrollLeft', () => left],
+    ];
+    for (const [name, get] of wide) Object.defineProperty(row, name, { configurable: true, get });
+    $('#pp-tab-tasks').click();
+    expect(row.getAttribute('data-more')).toBe('');
+    left = 120;
+    row.dispatchEvent(new dom.Event('scroll'));
+    expect(row.getAttribute('data-more')).toBeNull();
+  });
+
+  /** The page's own media queries and size observers, for a phone that is folded and unfolded with the page open. */
+  const folding = async (
+    run: (fold: { to: (roomy: boolean) => void; resized: (id: string) => void }) => Promise<void>,
+  ) => {
+    const win = dom.window as unknown as { matchMedia: (query: string) => object; ResizeObserver?: unknown };
+    let room = true;
+    const heard = new Map<string, () => void>();
+    const asked = vi.spyOn(win, 'matchMedia');
+    asked.mockImplementation((query) => ({
+      get matches() {
+        return room;
+      },
+      addEventListener: (_what: string, tell: () => void) => heard.set(query, tell),
+    }));
+    const watched: [{ id: string }, () => void][] = [];
+    win.ResizeObserver = class {
+      constructor(private readonly tell: () => void) {}
+      observe(element: { id: string }) {
+        watched.push([element, this.tell]);
+      }
+    };
+    try {
+      await run({
+        to: (roomy) => {
+          room = roomy;
+          for (const tell of heard.values()) tell();
+        },
+        resized: (id) => {
+          for (const [element, tell] of watched) if (element.id === id) tell();
+        },
+      });
+      await flush();
+    } finally {
+      asked.mockRestore();
+      delete win.ResizeObserver;
+    }
+  };
+
+  it('a phone that is folded with the page open: the empty field has one line, and two again', async () => {
+    await folding(async (fold) => {
+      await open();
+      const rows = () => ($('#ch-composer').data as unknown as { minRows: number }).minRows;
+      expect(rows()).toBe(2);
+      fold.to(false);
+      expect(rows()).toBe(1);
+      fold.to(true);
+      expect(rows()).toBe(2);
+    });
+  });
+
+  it('when the place of the tabs grows, the fade goes also for whoever has moved the row themselves', async () => {
+    await folding(async (fold) => {
+      await open();
+      const row = $('#pp-tabs');
+      let wide = 380;
+      Object.defineProperty(row, 'scrollWidth', { configurable: true, get: () => 500 });
+      Object.defineProperty(row, 'clientWidth', { configurable: true, get: () => wide });
+      row.dispatchEvent(new dom.Event('touchmove'));
+      fold.resized('pp-tabs');
+      expect(row.getAttribute('data-more')).toBe('');
+      wide = 500;
+      fold.resized('pp-tabs');
+      expect(row.getAttribute('data-more')).toBeNull();
+    });
+  });
+
+  it('when the conversation gets less room, its end stays in sight; not for whoever reads further up', async () => {
+    await folding(async (fold) => {
+      await open();
+      const list = $('#ch-scroll');
+      let top = 0;
+      Object.defineProperty(list, 'scrollHeight', { configurable: true, get: () => 1000 });
+      Object.defineProperty(list, 'clientHeight', { configurable: true, get: () => 300 });
+      Object.defineProperty(list, 'scrollTop', { configurable: true, get: () => top, set: (to: number) => (top = to) });
+      fold.resized('ch-scroll');
+      expect(top).toBe(1000);
+      top = 200;
+      list.dispatchEvent(new dom.Event('scroll'));
+      fold.resized('ch-scroll');
+      expect(top).toBe(200);
+    });
+  });
+
+  it('on a small screen the goal is with the tasks for whoever has no context to read it in', async () => {
+    const goal = 'Fewer steps.\nNothing else changes.';
+    const guest = guestView();
+    (guest.project as Json).goal = goal;
+    await open(guest);
+    expect([shown('#pp-goal-in'), $('#pp-goal-in p').textContent]).toEqual([true, goal]);
+    // A long one is cut, and read in full by its button: the tasks are what this tab is for.
+    Object.defineProperty($('#pp-goal-in p'), 'scrollHeight', { configurable: true, get: () => 900 });
+    dom.window.dispatchEvent(new dom.Event('resize'));
+    expect(shown('#pp-goal-in-more')).toBe(true);
+    $('#pp-goal-in-more').click();
+    expect($('#pp-goal-in p').classList.contains('is-clamped')).toBe(false);
+    await open(viewOf([], { goal }));
+    expect(shown('#pp-goal-in')).toBe(false);
+  });
+
+  it('on a touch screen a summary that is cut is read in full by a press, and one that is not opens the task', async () => {
+    const win = dom.window as unknown as { matchMedia: (query: string) => object };
+    const asked = vi.spyOn(win, 'matchMedia');
+    asked.mockImplementation((query) => ({ matches: !query.includes('max-width'), addEventListener: () => {} }));
+    try {
+      await open(viewOf([task('1', 'resting', { result: 'A long one' }), task('2', 'resting', { result: 'Done' })]));
+      const [long, short] = all('.pt-say');
+      // What takes a press by itself: a browser moves a finger's press to the nearest such thing, else the link below.
+      expect(long.getAttribute('tabindex')).toBe('-1');
+      Object.defineProperty(long, 'scrollWidth', { configurable: true, get: () => 900 });
+      long.click();
+      expect([long.classList.contains('is-open'), shown('#ts')]).toEqual([true, false]);
+      long.click();
+      expect([long.classList.contains('is-open'), shown('#ts')]).toEqual([false, false]);
+      short.click();
+      expect([$('#ts-name').textContent, shown('#ts')]).toEqual(['Task 2', true]);
+      await flush();
+    } finally {
+      asked.mockRestore();
+    }
+  });
+
+  /** The chat as a browser lays it out: 9 posts of `post` px in a place of `tall` px. It clamps as a browser does. */
+  const laidOut = () => {
+    const at = { top: 0, tall: 300, post: 100 };
+    const list = $('#ch-scroll');
+    $('#ch-posts').innerHTML = Array.from({ length: 9 }, (_, i) => `<li data-k="p${i}"></li>`).join('');
+    const most = () => Math.max(0, 9 * at.post - at.tall);
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, get: () => Math.max(9 * at.post, at.tall) });
+    Object.defineProperty(list, 'clientHeight', { configurable: true, get: () => at.tall });
+    Object.defineProperty(list, 'scrollTop', {
+      configurable: true,
+      get: () => Math.min(at.top, most()),
+      set: (to: number) => (at.top = Math.max(0, Math.min(to, most()))),
+    });
+    list.getBoundingClientRect = () => ({ top: 0, bottom: at.tall, height: at.tall });
+    all('#ch-posts > li').forEach((li, i) => {
+      li.getBoundingClientRect = () => {
+        const top = i * at.post - list.scrollTop;
+        return { top, bottom: top + at.post, height: at.post };
+      };
+    });
+    return {
+      list,
+      at,
+      /** What the browser does by itself: it clamps, and says so. */
+      resize: (tall: number, post: number) => {
+        Object.assign(at, { tall, post });
+        at.top = Math.min(at.top, most());
+      },
+      scrolled: () => list.dispatchEvent(new dom.Event('scroll')),
+    };
+  };
+
+  it('whoever reads further up sees the same words when the page is unfolded and folded again', async () => {
+    await folding(async (fold) => {
+      await open();
+      const { list, resize, scrolled } = laidOut();
+      fold.resized('ch-scroll');
+      list.scrollTop = 250;
+      scrolled();
+      // Wider and taller: all of it fits, and the browser moves it to the top. It may say so before or after the
+      // page hears of the new size.
+      resize(1000, 50);
+      scrolled();
+      fold.resized('ch-scroll');
+      scrolled();
+      expect(list.scrollTop).toBe(0);
+      resize(300, 100);
+      fold.resized('ch-scroll');
+      scrolled();
+      expect(list.scrollTop).toBe(250);
+      // Half of the third post was above: half of it still is where it is less high.
+      resize(320, 60);
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(150);
+    });
+  });
+
+  it('a tab that hides the conversation for a while does not move whoever reads further up', async () => {
+    await folding(async (fold) => {
+      await open();
+      const { list, at, resize, scrolled } = laidOut();
+      fold.resized('ch-scroll');
+      list.scrollTop = 250;
+      scrolled();
+      at.tall = 0;
+      fold.resized('ch-scroll');
+      resize(300, 50);
+      at.top = 0;
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(125);
+    });
+  });
+
+  it('whoever scrolls up just as the page is turned is not taken back to the end', async () => {
+    await folding(async (fold) => {
+      await open();
+      const { list, resize, scrolled } = laidOut();
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(600);
+      resize(350, 100);
+      list.dispatchEvent(new dom.Event('wheel'));
+      list.scrollTop = 200;
+      scrolled();
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(200);
+    });
+  });
+
+  it('whoever scrolled just before the page was unfolded is not taken to where the browser had to move it', async () => {
+    await folding(async (fold) => {
+      await open();
+      const { list, resize, scrolled } = laidOut();
+      fold.resized('ch-scroll');
+      list.dispatchEvent(new dom.Event('touchmove'));
+      list.scrollTop = 250;
+      scrolled();
+      resize(1000, 50);
+      scrolled();
+      fold.resized('ch-scroll');
+      resize(300, 100);
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(250);
+    });
+  });
+
+  it('what is added under the words someone reads does not move them when the page is turned', async () => {
+    await folding(async (fold) => {
+      await open();
+      const { list, at, resize, scrolled } = laidOut();
+      fold.resized('ch-scroll');
+      list.scrollTop = 250;
+      scrolled();
+      // The third post, of which half was above, is twice as high, and the same words are at the top.
+      const grown = all('#ch-posts > li')[2];
+      grown.getBoundingClientRect = () => ({ top: 200 - at.top, bottom: 400 - at.top, height: 200 });
+      fold.resized('ch-posts');
+      resize(320, 100);
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(250);
+    });
+  });
+
+  it('an answer that was read while it was written, and is done when the chat is seen again: the newest is in sight', async () => {
+    const busy = (turn: string) => ({ more: false, posts: [], busy: { turn, kind: 'person', at: 1 } });
+    await folding(async (fold) => {
+      await open(viewOf([]), memoryOf(), { chat: busy('one') });
+      await flush();
+      const key = () => all('#ch-posts > li').map((li) => li.getAttribute('data-k'));
+      const first = key();
+      await push({ type: 'chat', chat: busy('two') });
+      expect([first, key()]).toEqual([['reply one'], ['reply two']]);
+      const { list, at, resize, scrolled } = laidOut();
+      fold.resized('ch-scroll');
+      list.scrollTop = 250;
+      scrolled();
+      at.tall = 0;
+      fold.resized('ch-scroll');
+      $('#ch-posts').innerHTML = '<li data-k="done"></li>';
+      resize(300, 100);
+      at.top = 0;
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(600);
+    });
+  });
+
+  it('the goal of a guest gets its button when they come back from a task, without another read', async () => {
+    const guest = guestView();
+    (guest.project as Json).goal = 'A long goal';
+    guest.tasks = [task('1', 'resting')];
+    await open(guest, memoryOf(), { hash: '#task=1' });
+    const goal = $('#pp-goal-in p');
+    Object.defineProperty(goal, 'scrollHeight', {
+      configurable: true,
+      get: () => ($('#pp').classList.contains('is-reading') ? 0 : 900),
+    });
+    dom.window.dispatchEvent(new dom.Event('resize'));
+    expect(shown('#pp-goal-in-more')).toBe(false);
+    $('#ts-back').click();
+    expect(shown('#pp-goal-in-more')).toBe(true);
   });
 
   it('the instructions and the memory are no tab for someone who may not read them', async () => {

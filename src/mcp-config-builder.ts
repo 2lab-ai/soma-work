@@ -9,7 +9,7 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import {
   createPermissionPromptHandler,
-  type PermissionAdviceRequest,
+  type PermissionPromptRequest,
   type PermissionRequestContext,
 } from '@soma/mcp-server-permission';
 import type { SlackMcpContext, SlackMcpHost } from '@soma/mcp-server-slack-mcp';
@@ -22,10 +22,10 @@ import {
   type McpToolPermissionConfig,
   type PermissionLevel,
 } from 'somalib/permission/mcp-tool-permission-config';
-import type { PermissionAdvice } from 'somalib/permission/shared-store';
 import { z } from 'zod';
 import { getAdminUsers, isAdminUser } from './admin-utils';
 import type { ExecutionContext } from './agent-runtime/execution-context';
+import type { PermissionPromptSettlement } from './agent-runtime/policy/permission-advice';
 import { NO_CONTEXT_PERMISSION_MODE, type PermissionMode } from './agent-runtime/policy/permission-mode';
 import { substituteEnvVars } from './config-env-substitution';
 import { getArtifactStore } from './conversation/artifacts';
@@ -340,14 +340,14 @@ export interface McpConfig {
 }
 
 /**
- * SSOT 2026-11-02 T2 — the AI's advice for one permission prompt of one turn:
- * the session (`scope`, the key the policy hook used), its user and directory,
- * and the call. Null when there is none. Wired by `ClaudeHandler` to the
- * guardian (`resolvePermissionAdvice`).
+ * What becomes of one permission prompt of one turn (it runs, or the person is
+ * asked with the AI's advice): the session (`scope`, the key the policy hook
+ * used), the turn's permission mode, its user and directory, and the call. Wired
+ * by `ClaudeHandler` to the policy (`settlePermissionPrompt`).
  */
-export type PermissionAdvisor = (
-  req: PermissionAdviceRequest & { scope: string; user: string; cwd?: string },
-) => Promise<PermissionAdvice | null>;
+export type PermissionSettler = (
+  req: PermissionPromptRequest & { scope: string; mode: PermissionMode; user: string; cwd?: string },
+) => Promise<PermissionPromptSettlement>;
 
 /**
  * McpConfigBuilder assembles MCP server configuration
@@ -358,16 +358,16 @@ export type PermissionAdvisor = (
 export class McpConfigBuilder {
   private logger = new Logger('McpConfigBuilder');
   private mcpManager: McpManager;
-  private permissionAdvisor?: PermissionAdvisor;
+  private permissionSettler?: PermissionSettler;
   private threadOutput?: ThreadOutput;
 
   constructor(mcpManager: McpManager) {
     this.mcpManager = mcpManager;
   }
 
-  /** SSOT 2026-11-02 T2 — where every permission prompt gets the AI's advice (set once by ClaudeHandler). */
-  setPermissionAdvisor(advisor: PermissionAdvisor): void {
-    this.permissionAdvisor = advisor;
+  /** What settles every permission prompt (set once by ClaudeHandler). */
+  setPermissionSettler(settler: PermissionSettler): void {
+    this.permissionSettler = settler;
   }
 
   /** .prd/49 §3 — the one sender of a Slack thread (set once by the Slack handler): slack-mcp says things through it. */
@@ -589,9 +589,8 @@ export class McpConfigBuilder {
     slackContext: SlackContext,
     executionContext?: ExecutionContext,
   ): Record<string, McpSdkServerConfigWithInstance> {
-    // The advice is looked up under the key the policy hook left it at: the turn's session key.
-    const advisor = this.permissionAdvisor;
-    const scope = executionContext?.sessionKey;
+    // Settled under the key and the mode the policy hook judged by: the turn's session key and its context's mode.
+    const settler = this.permissionSettler;
     const user = executionContext?.userId ?? slackContext.user;
     const cwd = executionContext?.workingDirectory;
     const handler = createPermissionPromptHandler({
@@ -601,7 +600,18 @@ export class McpConfigBuilder {
         threadTs: slackContext.threadTs,
         user: slackContext.user,
       },
-      ...(advisor && scope ? { resolveAdvice: (req) => advisor({ ...req, scope, user, cwd }) } : {}),
+      ...(settler && executionContext
+        ? {
+            settle: (req) =>
+              settler({
+                ...req,
+                scope: executionContext.sessionKey,
+                mode: executionContext.permissionMode,
+                user,
+                cwd,
+              }),
+          }
+        : {}),
     });
     const permissionPrompt = tool(
       'permission_prompt',
@@ -609,6 +619,7 @@ export class McpConfigBuilder {
       {
         tool_name: z.string().describe('Name of the tool requesting permission'),
         input: z.record(z.string(), z.unknown()).describe('Input parameters for the tool'),
+        tool_use_id: z.string().optional().describe('Id of the tool call'),
         channel: z.string().optional().describe('Slack channel ID'),
         thread_ts: z.string().optional().describe('Slack thread timestamp'),
         user: z.string().optional().describe('User ID requesting permission'),
