@@ -1074,6 +1074,117 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     expect(after.queue.snapshot().entries).toEqual([]);
   });
 
+  // Bot review of #1768 at 3f3a7689: a turn may wait long for its node, and the host may be killed meanwhile. The start
+  // after that finds a card that was at work and its first request in the line. What ran first would pin the card, and
+  // the request would be taken for one that already ran.
+  describe('a restart while a card’s first request waits for its node', () => {
+    const FILES = [{ id: 'F1', name: 'report.pdf' }];
+    /** The records the killed host left: its ledger, and the cards as `sessions` has them. */
+    async function killedWhileItWaited(first: Record<string, unknown>, workThread?: string) {
+      placeOnPlan();
+      if (workThread) {
+        const place = initialize.getMockImplementation() as (event: any) => Promise<any>;
+        // As the initializer does with a mention: the card is made in a work thread of its own.
+        initialize.mockImplementation((event: any) =>
+          place(event.thread_ts === '800.0' ? { ...event, thread_ts: workThread } : event),
+        );
+      }
+      installPlanner(NODE);
+      let left: UserTaskLedger | undefined;
+      startWithContinuation.mockImplementationOnce(async () => {
+        left = structuredClone(ledger);
+        return { hasPendingChoice: false };
+      });
+      await handler.handleMessage(message('800.0', { ts: '800.01', files: FILES, ...first }), vi.fn());
+      await slotFree('C123:800.0');
+      if (!left) throw new Error('the request never came to its turn');
+      const card = sessions.get(`C123:${workThread ?? '800.0'}`);
+      card.activityState = 'working';
+      initialize.mockClear();
+      startWithContinuation.mockClear();
+      return { card, left };
+    }
+    /** What the next start does with the cards that were at work. */
+    async function recover(card: any): Promise<void> {
+      const key = keyOf(card.channelId, card.threadTs);
+      const record = { ...card, sessionKey: key, activityState: 'working', shouldAutoResume: true };
+      Object.assign(handlerAny.claudeHandler, {
+        getCrashRecoveredSessions: () => [record],
+        clearCrashRecoveredSessions: () => undefined,
+      });
+      handlerAny.app.client = { chat: { postMessage: vi.fn().mockResolvedValue({ ts: '900.9' }) } };
+      await handler.notifyCrashRecovery();
+      await tick();
+      await tick();
+    }
+
+    it.each([
+      ['in its own thread', undefined],
+      ['in a work thread of its own', '801.0'],
+    ])('%s: the request runs, once, with its files; nothing of the host goes before it', async (_where, workThread) => {
+      const { card, left } = await killedWhileItWaited({}, workThread);
+      const boot = restartFrom(left);
+      await recover(card);
+      expect(startWithContinuation).not.toHaveBeenCalled();
+      expect(card.activityState).toBe('idle');
+      boot.queue.release(OWNER);
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(boot.ledger().entries).toEqual([]));
+      expect(initialize.mock.calls.map(([e]: any[]) => e)).toEqual([
+        expect.objectContaining({ ts: '800.01', thread_ts: workThread ?? '800.0', text: '할 일', files: FILES }),
+      ]);
+      expect([...sessions.values()].filter((one) => one.nodePlacement)).toEqual([card]); // no second card of it
+    });
+
+    it('a card that came with its goal: the goal is set once, and its first run is what goes', async () => {
+      handlerAny.commandRouter = { routesToGoal: (t: string) => t.startsWith('goal ') };
+      handlerAny.inputProcessor.routeCommand.mockImplementation(async (e: any) =>
+        e.text === 'goal ship it' ? { handled: false, setGoalObjective: 'ship it' } : { handled: false },
+      );
+      const { card, left } = await killedWhileItWaited({ text: 'goal ship it' });
+      const boot = restartFrom(left);
+      await recover(card);
+      boot.queue.release(OWNER);
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
+      await tick();
+      expect(card.goal?.objective).toBe('ship it');
+      expect(card.goalQueue ?? []).toEqual([]);
+      expect(handlerAny.inputProcessor.routeCommand).toHaveBeenCalledTimes(1);
+    });
+
+    it('what its person sends meanwhile runs after it, though another task holds their only main slot', async () => {
+      const main = await startBusy('100.0');
+      const { card, left } = await killedWhileItWaited({});
+      const boot = restartFrom(left);
+      await recover(card);
+      expect(handler.isHostTurnFree(CHANNEL, '800.0')).toBe(false); // pr-watch and the like keep theirs
+      await handler.handleMessage(message('800.0', { ts: '800.05', text: 'and the totals' }), vi.fn());
+      expect(startWithContinuation).not.toHaveBeenCalled();
+      boot.queue.release(OWNER);
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
+      expect(initialize.mock.calls.map(([e]: any[]) => e.text)).toEqual(['할 일', 'and the totals']);
+      await vi.waitFor(() => expect(boot.ledger().entries).toEqual([]));
+      expect(handler.isHostTurnFree(CHANNEL, '800.0')).toBe(true);
+      await main.settle();
+    });
+
+    it('… and after it on the main host too, when the node did not come back', async () => {
+      const { card, left } = await killedWhileItWaited({});
+      const boot = restartFrom(left);
+      await recover(card);
+      await handler.handleMessage(message('800.0', { ts: '800.05', text: 'and the totals' }), vi.fn());
+      online = false;
+      for (let i = 0; i < 4; i += 1) {
+        boot.queue.release(OWNER);
+        await tick();
+        await tick();
+      }
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
+      expect(initialize.mock.calls.map(([e]: any[]) => e.text)).toEqual(['할 일', 'and the totals']);
+      expect(card.nodePlacement).toBeUndefined();
+    });
+  });
+
   it('golden: switch off, nothing held — a main card’s turn opening its CLI writes nothing to the line', async () => {
     let saves = 0;
     const plain = new UserTaskQueue({

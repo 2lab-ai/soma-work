@@ -14,7 +14,8 @@
  *   holds no slot — the main cards keep their limit. 내 맥에서 실행 (`runOnNode`) sends a waiting request there.
  *
  * A thread that has an entry waiting holds everything sent to it: a goal continuation is dropped (the waiting entry
- * carries the task on), anything else waits behind it.
+ * carries the task on), anything else waits behind it. So does a node card's whose first request a restart put back in
+ * line, outside the limit as it is: the first turn there is that request's, and nothing else may take its place.
  *
  * 먼저 진행 (bypass): the person lets a waiting task go first. If no slot is free, the task that started last is
  * stopped and put first in line (`resume`), and the waiting task starts now; the stopped one carries on when it ends.
@@ -104,6 +105,8 @@ export interface GateInput extends UserTaskThread {
    * (A scheduled fire whose job already has a fire waiting is dropped as well.)
    */
   continuation: 'none' | 'pass' | 'drop';
+  /** A `pass` that only takes up what a restart or an error cut (auto-resume): nothing to do while that waits itself. */
+  takesUp?: boolean;
   /** The message carried an admission that `takeAdmission` took. */
   admitted: boolean;
   /**
@@ -230,6 +233,8 @@ export type UserTaskGatePort = Pick<UserTaskQueue, 'gate' | 'takeAdmission' | 'd
       UserTaskQueue,
       | 'entry'
       | 'holdForNode'
+      | 'nodeRequestOnCard'
+      | 'firstRequestWaits'
       | 'nodeRequestStarted'
       | 'startedNodeRequests'
       | 'handOffToMain'
@@ -318,8 +323,8 @@ export class UserTaskQueue {
         return { action: 'run' };
       }
       // #1535 (D5, review round 1 of #1571) — a personal node card's host turn: outside the limit, it needs no slot
-      // (pr-watch sends it without reserving one).
-      if (input.offLimit) return { action: 'run' };
+      // (pr-watch sends it without reserving one, and not while the card's first request waits — `firstRequestWaits`).
+      if (input.offLimit) return { action: this.firstRequestWaits([input.sessionKey]) ? 'drop' : 'run' };
       // Its reservation is gone (taken, or expired on the way): it runs only into a free slot. It never lines up as a
       // request — in the ledger a merged PR or a closed session could no longer take it back.
       return this.hasFreeSlot(input.userId, input.sessionKey) ? { action: 'run' } : { action: 'drop' };
@@ -344,10 +349,15 @@ export class UserTaskQueue {
         if (claimed.length > 0 && free.length === 0) return this.refuseSameWork(input, keys, claimed);
       }
     }
-    // #1535 (D5) — a personal node card is outside the limit: it neither waits for a slot nor takes one.
-    if (input.offLimit) return { action: 'run' };
     const limit = this.deps.limitFor(input.userId);
-    if (limit === UNLIMITED) return { action: 'run' };
+    // Bot review of #1768 at 3f3a7689 — whatever ran now would be the card's first turn on its node, and the request that
+    // waits would be taken for done (`alreadyStarted`): it goes first, whoever asks.
+    if (this.firstRequestWaits([input.sessionKey])) {
+      if (input.continuation === 'drop' || input.takesUp) return { action: 'drop' };
+      return this.enqueue(input, limit, [], input.continuation === 'none' && limit !== UNLIMITED);
+    }
+    // #1535 (D5) — a personal node card is outside the limit: it neither waits for a slot nor takes one.
+    if (input.offLimit || limit === UNLIMITED) return { action: 'run' };
 
     // The thread already waits in line: what is sent to it waits too (a goal continuation is dropped — the waiting
     // entry carries the task on).
@@ -417,6 +427,36 @@ export class UserTaskQueue {
     };
     this.commit(append(this.ledger, entry));
     return entry.id;
+  }
+
+  /**
+   * The request held for these threads has its card: from here a restart sends it to that card, as the run has it after
+   * routing (`rewrite`) — not once more to the thread it came from, which would open a second card, and not its command
+   * again. `to` — the card's own thread (a bot-thread migration moved it).
+   */
+  nodeRequestOnCard(
+    sessionKeys: readonly string[],
+    to: { readonly sessionKey: string; readonly channel: string; readonly threadTs: string },
+    rewrite: (message: Record<string, unknown>) => Record<string, unknown>,
+  ): void {
+    const held = this.ledger.entries.find((e) => e.nodeRequest === 'taken' && sessionKeys.includes(e.sessionKey));
+    if (!held?.message) return;
+    const message = JSON.parse(JSON.stringify(rewrite(held.message))) as Record<string, unknown>;
+    this.commit(update(this.ledger, held.id, { ...to, message }));
+    this.rememberLeft(held); // A late Slack resend still comes to the thread it was sent in.
+  }
+
+  /**
+   * A node card's first request waits in line for these threads: a restart put it back before its turn began there. Its
+   * node turn is the card's first (one handed back to main: the main card's).
+   */
+  firstRequestWaits(sessionKeys: readonly string[]): boolean {
+    return this.ledger.entries.some(
+      (e) =>
+        e.state === 'waiting' &&
+        (e.node !== undefined || e.nodeRequest === 'handedToMain') &&
+        sessionKeys.includes(e.sessionKey),
+    );
   }
 
   /**
@@ -900,7 +940,14 @@ export class UserTaskQueue {
     // #1535 (review round 1 of #1571) — a request its owner sent to their node before a restart: tried on that node
     // again, once, outside the limit (the ingress checks the node is still theirs and online).
     for (const entry of waitingOf(this.ledger, userId)) {
-      if (entry.kind === 'request' && entry.node) this.startOnNode(entry, entry.node);
+      if (entry.kind !== 'request' || !entry.node) continue;
+      this.startOnNode(entry, entry.node);
+      // What came to its thread meanwhile goes with it, outside the limit too: to the follow-up queue of the turn that
+      // starts. (Handed back to main instead: it waits behind that, for a main slot.)
+      const runs = this.deps.runningTasks(userId).some((t) => t.sessionKey === entry.sessionKey && t.offLimit);
+      if (!runs) continue;
+      for (const behind of waitingOf(this.ledger, userId))
+        if (behind.sessionKey === entry.sessionKey && !behind.node) this.admitAndStart(behind, 'turn', false);
     }
     const limit = this.deps.limitFor(userId);
     // Bounded: every pass admits or drops one entry.

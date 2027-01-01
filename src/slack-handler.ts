@@ -3622,6 +3622,8 @@ export class SlackHandler {
         }
       }
 
+      this.nodeRequestOnCard(sessionResult.sessionKey, sessionResult.session);
+
       // The user's own word in this turn. Not every turn is: a host turn (synthetic, or a
       // post-compaction replay of one — `routeContext.hostTurn`) and a maintenance turn
       // (`/compact`, forwarded to the SDK as a local slash command) are not. Only the user's word
@@ -11475,8 +11477,12 @@ export class SlackHandler {
   isHostTurnFree(channel: string, threadTs?: string): boolean {
     const sessionKey = this.resolveFollowupSessionKey({ channel, thread_ts: threadTs, ts: threadTs } as MessageEvent);
     if (!sessionKey) return false;
-    // No run holds the slot and no request runs — the same fence `handleMessage` applies to a synthetic event.
-    return this.occupancy.runPhase(sessionKey) === 'none';
+    // No run holds the slot and no request runs — the same fence `handleMessage` applies to a synthetic event. A node
+    // card whose first request waits in line (a restart) is that request's: the gate lets no host turn go before it.
+    return (
+      this.occupancy.runPhase(sessionKey) === 'none' &&
+      this.userTaskQueue?.firstRequestWaits?.(this.nodeRunKeys(sessionKey)) !== true
+    );
   }
 
   /** Expose request coordinator for dashboard stop handler */
@@ -11827,26 +11833,15 @@ export class SlackHandler {
   private handOffHeldRequest(workKey: string, event?: MessageEvent, session?: ConversationSession): boolean {
     const queue = this.userTaskQueue;
     if (!queue || typeof queue.handOffToMain !== 'function') return false;
-    const keys = this.nodeRunKeys(workKey);
-    const prompt = keys.map((k) => this.nodeRunPrompts.get(k)).find(Boolean);
     const channel = session?.channelId || event?.channel;
     const threadTs = session?.threadTs || event?.thread_ts || event?.ts;
     if (!channel || !threadTs) return false;
     let handed = false;
     try {
-      handed = queue.handOffToMain(keys, { sessionKey: workKey, channel, threadTs }, (message) => {
-        const {
-          nodeRun: _node,
-          userTaskEntryId: _entry,
-          ...route
-        } = (message.routeContext ?? {}) as Record<string, unknown>;
-        return {
-          ...message,
-          channel,
-          thread_ts: threadTs,
-          ...(prompt?.routed ? { text: prompt.text } : {}),
-          routeContext: { ...route, mainFallback: true, ...(prompt?.routed ? { verbatimPrompt: true } : {}) },
-        };
+      const routed = this.routedNodeRequest(workKey, channel, threadTs);
+      handed = queue.handOffToMain(this.nodeRunKeys(workKey), { sessionKey: workKey, channel, threadTs }, (message) => {
+        const again = routed(message);
+        return { ...again, routeContext: { ...again.routeContext, mainFallback: true } };
       });
     } catch (error) {
       this.logger.error('A node card’s request could not be handed back to the line', {
@@ -11868,6 +11863,53 @@ export class SlackHandler {
         ?.catch?.(() => undefined);
     }
     return handed;
+  }
+
+  /** A held request as its run has it after routing (the command it came with is done), on its card's own thread. */
+  private routedNodeRequest(workKey: string, channel: string, threadTs: string) {
+    const prompt = this.nodeRunKeys(workKey)
+      .map((k) => this.nodeRunPrompts.get(k))
+      .find(Boolean);
+    return (message: Record<string, unknown>): Record<string, unknown> & { routeContext: Record<string, unknown> } => {
+      const {
+        nodeRun: _node,
+        userTaskEntryId: _entry,
+        ...route
+      } = (message.routeContext ?? {}) as Record<string, unknown>;
+      return {
+        ...message,
+        channel,
+        thread_ts: threadTs,
+        ...(prompt?.routed ? { text: prompt.text } : {}),
+        routeContext: { ...route, ...(prompt?.routed ? { verbatimPrompt: true } : {}) },
+      };
+    };
+  }
+
+  /**
+   * Bot review of #1768 at 3f3a7689 — the card of the first request the line holds is there, with the goal it came with:
+   * a turn may wait long for its node, and a restart meanwhile sends the request again. It goes to this card then (not to
+   * the thread it came from, where it would open a second one), and the card's other senders wait for it.
+   */
+  private nodeRequestOnCard(workKey: string, card: { channelId?: string; threadTs?: string }): void {
+    const { channelId: channel, threadTs } = card;
+    const queue = this.userTaskQueue;
+    if (!this.nodeRunPlanner || typeof queue?.nodeRequestOnCard !== 'function' || !channel || !threadTs) return;
+    const keys = this.nodeRunKeys(workKey);
+    if (keys.length === 1 && !keys.some((k) => this.nodeRunPrompts.get(k)?.routed)) return; // It is as it was sent.
+    try {
+      this.claudeHandler.saveSessions?.(); // The card first: the request must find it.
+      queue.nodeRequestOnCard(
+        keys,
+        { sessionKey: workKey, channel, threadTs },
+        this.routedNodeRequest(workKey, channel, threadTs),
+      );
+    } catch (error) {
+      this.logger.warn('A node card’s held request could not be moved to its card', {
+        sessionKey: workKey,
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
   }
 
   /** Review round 2 of #1571 — the run is over: its prompt is forgotten (its hold ended with its own run). */
@@ -11948,6 +11990,7 @@ export class SlackHandler {
         text: event.text,
         message: JSON.parse(JSON.stringify(stored)) as Record<string, unknown>,
         continuation,
+        ...(route?.autoResume ? { takesUp: true } : {}),
         admitted,
         // pr-watch reserved this event's slot as it sent it (`reserveHostTurn`): it runs on that reservation.
         hostReserved: route?.userTaskReady === true,
