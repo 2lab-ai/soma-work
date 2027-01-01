@@ -506,6 +506,27 @@ describe('channel tokens (C2 · C3)', () => {
     expect(otherEnded).toBe(false);
   });
 
+  // Nothing of a turn that waits is on its node: it asks again when the node is back (`ClaudeHandler.streamOrdinaryTurn`).
+  it.each([
+    ['the node’s agent stops or restarts', (peer: Peer) => peer.send({ type: 'bye', reason: 'agent stopping' }), true],
+    ['the node closes the connection', (peer: Peer) => peer.socket.close(1000), true],
+    ['the node is removed', (_peer: Peer, node: Node) => main.services.hub.revoke(node.id), false],
+    ['the node breaks the protocol', (peer: Peer) => peer.socket.send('not a frame'), false],
+  ])('not used yet when %s: is it a lost connection?', async (_what, end, lost) => {
+    for (const spent of [false, true]) {
+      const node = addNode();
+      const peer = await login(node, { agentVersion: '0.7.1' });
+      await peer.next('pong');
+      const { promise, frame } = await asked(peer, node);
+      if (spent) {
+        const claim = main.services.hub.claimChannel(frame.channelId, `Bearer ${frame.token}`);
+        if ('refused' in claim) throw new Error(`refused: ${claim.refused}`);
+      }
+      end(peer, node);
+      await expect(promise).rejects.toMatchObject({ lost, offline: false });
+    }
+  });
+
   // Bot review of #1768 at 81d8b134. From 0.6.0 on a turn link holds the spawn until the node has said something.
   it('used by an agent before 0.6.0: the spawn is on the wire at once, so a cut there is no turn that never started', async () => {
     for (const stopped of [false, true]) {

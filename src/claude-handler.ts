@@ -859,8 +859,9 @@ export class ClaudeHandler implements TurnSteeringPort {
        */
       speaker?: string;
       /**
-       * #1768 — a node turn whose CLI has not opened yet: it may wait for its node for minutes, and a try that does not
-       * start takes what was pushed into it along. A push is refused, and the message waits for the turn to open (#956).
+       * #1768 — a node turn whose CLI has not said anything yet: it may wait for its node for minutes, and a try that
+       * does not start takes what was pushed into it along. A push is refused, and the message waits for the turn to open
+       * (#956): the CLI's first frame.
        */
       opening?: boolean;
     }
@@ -1720,7 +1721,6 @@ export class ClaudeHandler implements TurnSteeringPort {
           session.pendingRewind = pendingRewind;
           session.rewindRedo = rewindRedo;
         }
-        if (nodeUploads && !session.nodeUploads) session.nodeUploads = nodeUploads;
         const over = () => new NodeTurnUnavailableError(nodeTurnNotStartedText(why), { whole: true });
         if (tries >= NODE_TURN_TRIES) throw over();
         this.logger.info('A turn did not start on its node — it asks again', { sessionKey, why, tries });
@@ -1735,6 +1735,8 @@ export class ClaudeHandler implements TurnSteeringPort {
         // Placed elsewhere meanwhile (a card before its first turn there may go to the main host with the next message):
         // these words were made for that node.
         if (session.nodePlacement?.nodeId !== nodeId) throw over();
+        // Its files only for a next try: the bot's copies go with the turn, and a request sent again brings its own.
+        if (nodeUploads) session.nodeUploads = nodeUploads;
         run.nodeAskedBefore = true;
       }
     }
@@ -2139,6 +2141,12 @@ export class ClaudeHandler implements TurnSteeringPort {
         queryFrames(activeQuery),
         (frame) => {
           arrivedFrames += 1;
+          if (arrivedFrames === 1 && steerKey) {
+            // The CLI runs: this try is the turn. Its first frame, whatever it is — the host offers the messages that wait
+            // for the turn to open at that one, once (#956), and `system/init` is not it (`command_lifecycle` is).
+            const live = this.activeQueries.get(steerKey);
+            if (live?.query === activeQuery) live.opening = false;
+          }
           const raw = frame as unknown as Record<string, unknown>;
           if (raw.type === 'result') {
             channel.holdPushes();
@@ -2613,8 +2621,6 @@ export class ClaudeHandler implements TurnSteeringPort {
             // The CLI opens every main-thread turn with `system`/`init`.
             if (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null) {
               turnStartSeq = frameSeq;
-              const live = steerKey ? this.activeQueries.get(steerKey) : undefined;
-              if (live?.query === activeQuery) live.opening = false;
             }
             if (session && (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null)) {
               resetChainTracking(session);

@@ -1020,7 +1020,9 @@ export class RemoteNodeHub {
       this.writeLastSeen(state, control.nodeId, true);
       logger.info('Remote node control connection ended', { nodeId: control.nodeId, reason });
     }
-    const lost = { lost: opts.cause === 'lost' };
+    // A turn that waits for its node has nothing there yet. A node that leaves (its agent stops, or restarts) is lost for
+    // it as one whose connection went: it asks again when the node is back. Not when this side ends it, nor `broken`.
+    const lost = { lost: opts.cause === 'lost' || (opts.cause === undefined && opts.close === 'bye') };
     for (const pending of [...state.pending.values()]) this.dropPending(state, pending, reason, lost);
     for (const claim of [...state.claimed.values()]) this.abandonClaim(claim, reason, lost);
     // A plain channel's turn ends with it; a resumable turn's link only detaches (the window starts).

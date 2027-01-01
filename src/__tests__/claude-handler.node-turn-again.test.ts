@@ -83,7 +83,9 @@ function card(over: Partial<ConversationSession> = {}, ran = true): Conversation
 }
 
 /** Each try does the next of these; `opens`: the CLI opens the turn and answers. */
-function tries(...plan: Array<NodeTurnNotStarted | 'offline' | 'opens' | 'fails' | 'opens, then fails'>): void {
+function tries(
+  ...plan: Array<NodeTurnNotStarted | 'offline' | 'opens' | 'is at work' | 'fails' | 'opens, then fails'>
+): void {
   queryMock.mockImplementation(({ prompt, options }: { prompt: AsyncIterable<any>; options: any }) => {
     const step = plan.shift();
     const frames = (async function* () {
@@ -99,6 +101,9 @@ function tries(...plan: Array<NodeTurnNotStarted | 'offline' | 'opens' | 'fails'
         throw new Error('the connection to the node was lost, and what the CLI said of it');
       }
       if (step === 'fails' || step === undefined) throw new Error('refused on purpose');
+      // As the CLI does (2.1.354): its first frame is not the init.
+      yield { type: 'command_lifecycle', state: 'started', command_uuid: opening.uuid, session_id: SID };
+      if (step === 'is at work') await new Promise(() => undefined);
       yield { type: 'system', subtype: 'init', session_id: SID, model: 'claude-test', tools: [] };
       if (step === 'opens, then fails') {
         noteNodeTurnNotStarted(KEY, 'lost');
@@ -200,7 +205,7 @@ describe('a turn that did not start on its node', () => {
     expect(asked.map((one) => one.text)).toEqual(['send the report', 'send the report', 'send the report']);
     expect(built.map((one) => one.uploads)).toEqual([UPLOADS, UPLOADS, UPLOADS]);
     expect(session.nodeUploads).toBeUndefined();
-    expect(turn.frames.map((frame) => frame.type)).toEqual(['system', 'result']);
+    expect(turn.frames.map((frame) => frame.type)).toEqual(['command_lifecycle', 'system', 'result']);
     // The node's owner hears of someone else's turn once.
     expect(prepared.map((request) => request.ownerTold)).toEqual([undefined, true, true]);
   });
@@ -299,7 +304,7 @@ describe('a turn that did not start on its node', () => {
       await pass(5_000);
       expect(turn.error).toBeInstanceOf(NodeTurnUnavailableError);
       expect(asked).toHaveLength(1);
-      expect(session.nodeUploads).toEqual(UPLOADS); // not taken: nothing of the turn ran
+      expect(session.nodeUploads).toBeUndefined(); // gone with the turn: a request sent again brings its own
     }
   });
 
@@ -369,7 +374,7 @@ describe('a turn that did not start on its node', () => {
   });
 
   it('a message sent while it waits is not taken into a try that may not start: only once the CLI opened the turn', async () => {
-    tries('lost', 'opens');
+    tries('lost', 'is at work');
     const steer = () => handler.steerTurn(KEY, { uuid: U(1), text: 'and one more thing' });
     const taken: boolean[] = [];
     const query = queryMock.getMockImplementation() as (args: any) => any;
@@ -390,8 +395,10 @@ describe('a turn that did not start on its node', () => {
     await pass(1_000);
     expect(steer()).toBe(false); // between two tries
     await pass(2_000);
-    expect((await first).value).toMatchObject({ subtype: 'init' });
+    // The CLI's first frame: the host offers what waits now, and only now (`onTurnReachedModel`, once for each run).
+    expect((await first).value).toMatchObject({ type: 'command_lifecycle' });
     expect(taken[0]).toBe(false);
+    expect(steer()).toBe(true);
     void stream.return(undefined);
     await pass(10_000);
   });

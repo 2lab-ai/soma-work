@@ -113,7 +113,7 @@ const words = (node: RecordingChannel) =>
     .filter((line) => line.type === 'user')
     .map((line) => JSON.stringify(line.message.content));
 
-/** The CLI at the node's end: it opens the turn at its first message, and answers when `answer` is called. */
+/** The CLI at the node's end: its first frame comes with the turn's words, the turn opens with `open`, `answer` ends it. */
 async function runCli(node: RecordingChannel) {
   const say = (line: unknown) =>
     node.send({ type: 'stdout', data: toWireData(Buffer.from(`${JSON.stringify(line)}\n`)) });
@@ -130,8 +130,13 @@ async function runCli(node: RecordingChannel) {
     },
   });
   const opening = await until(() => heard(node).find((line) => line.type === 'user'), 'the turn’s words');
-  say({ type: 'system', subtype: 'init', session_id: SID, model: 'claude-opus-5-6[1m]', tools: [], uuid: STEER });
+  // In this order (measured, SDK 0.3.354): the message's own lifecycle first, then the init.
+  for (const state of ['queued', 'started']) {
+    say({ type: 'command_lifecycle', state, command_uuid: opening.uuid, session_id: SID });
+  }
   return {
+    open: () =>
+      say({ type: 'system', subtype: 'init', session_id: SID, model: 'claude-opus-5-6[1m]', tools: [], uuid: STEER }),
     answer: () => {
       say({
         type: 'result',
@@ -194,8 +199,10 @@ describe('a turn whose connection goes before it starts on its node', () => {
     expect(steer()).toBe(false);
     second.open();
     const cli = await runCli(second.node);
-    await until(() => frames.some((frame) => frame.subtype === 'init'), 'the turn to open');
-    expect(steer()).toBe(true); // the handler's row waited for this moment (#956)
+    await until(() => frames.length > 0, 'the CLI’s first frame');
+    expect(steer()).toBe(true); // the handler's row waited for this moment (#956): it is offered once, at this frame
+    expect(frames.some((frame) => frame.subtype === 'init')).toBe(false);
+    cli.open();
     await until(() => words(second.node).length === 2, 'the message sent meanwhile');
     cli.answer();
     await over;
