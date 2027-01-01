@@ -11596,7 +11596,7 @@ export class SlackHandler {
     reported: RunReport['outcome'],
     turnEpoch?: number,
   ): RunReport['outcome'] {
-    const newest = this.followupDispatcher?.snapshot(slotKey).turnEpoch;
+    const newest = this.followupDispatcher?.snapshot?.(slotKey)?.turnEpoch;
     if (turnEpoch !== undefined && newest !== undefined && turnEpoch < newest) return reported;
     const sessionKey = this.canonicalFollowupKey(slotKey);
     // Until now its card stood in RUNNING.
