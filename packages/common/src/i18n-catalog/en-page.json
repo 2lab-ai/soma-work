@@ -3074,6 +3074,8 @@
   "답이 필요한 요청": "Requests that need your answer",
   "\"><kbd>Tab</kbd><span>제안 입력</span></button>": "\"><kbd>Tab</kbd><span>Use the suggestion</span></button>",
   "모델을 바꾸지 못했습니다": "The model was not changed",
+  "대화를 압축한 뒤 모델을 바꿉니다": "The model changes once the conversation is compacted",
+  "지금 대화가 그 모델에 담기에 깁니다": "The conversation is too long for that model as it is",
   "추론 강도를 바꾸지 못했습니다": "The effort was not changed",
   "<span>대신 한 답</span>": "<span>Answered for them</span>",
   "이 답의 근거": "What this answer rests on",

@@ -505,7 +505,12 @@ const heldText = (orders: readonly ChatOrder[]): string =>
   [
     'Approved by the person to come after other pull requests. The host sees to these; do not give them again:',
     ...orders.map(({ title, state, approval }) => {
-      const stands = state === 'held' ? `held until ${approval?.after?.join(', ')} are merged` : 'passed on';
+      const stands =
+        state === 'held'
+          ? `held until ${approval?.after?.join(', ')} are merged`
+          : state === 'sent'
+            ? 'passed on'
+            : 'let go; whether the task has it is not known yet';
       return `- “${title}”: ${stands}`;
     }),
   ].join('\n');

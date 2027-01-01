@@ -299,8 +299,10 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
         ? path.replace(':project', encodeURIComponent(project.id))
         : `/api/dashboard/session/${encodeURIComponent(key)}${path}`;
       const answer = await deps.request(userId, method, url, body);
+      const { error, message, unfulfilled } = answer.body;
+      // The route was heard, and what was asked for did not come about: a message taken back that had just been read.
+      if (unfulfilled === true) return { ok: false, message: typeof message === 'string' ? message : '(unfulfilled)' };
       if (answer.status < 400) return { ok: true, body: answer.body };
-      const { error } = answer.body;
       return { ok: false, message: typeof error === 'string' && error ? error : `(${answer.status})` };
     },
     outside: deps.outside,

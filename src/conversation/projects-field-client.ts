@@ -65,7 +65,8 @@ function pfMenus() {
 function pfField(id, data, next) {
   var out = {};
   for (var k in data) out[k] = data[k];
-  if (data.disabled) return out;
+  // What nobody may write, nobody is offered.
+  if (data.disabled) { _pfNext[id] = ''; return out; }
   out.voice = true;
   if (ntDictationUsable(window)) out.tools = [ntDictationTool(ntDictating(id))];
   if (_pfMenus && _pfMenus[id].length) out.triggers = _pfMenus[id];
@@ -117,8 +118,9 @@ PJ_ACTS.pfNext = function (btn) { pfPut(btn.getAttribute('data-field')); };
 
 // ── Model and effort ──
 var _pfPick = {};
-function pfRows() {
-  var models = (_pjCtx && _pjCtx.models) || [];
+// A task that runs is switched between the models that are offered by name; one's own default may be another.
+function pfRows(id) {
+  var models = ((_pjCtx && _pjCtx.models) || []).filter(function (m) { return id !== 'ts' || m.nickname !== m.model; });
   return models.map(function (m) { return { id: m.nickname, label: m.label || m.nickname, short: m.nickname, price: null, effortLevels: pjLevels(_pjCtx, m.nickname) }; });
 }
 // The picker's words have no room beside the tools of a narrow field: then it says the effort alone.
@@ -135,7 +137,7 @@ function pfPicker(id, value, heading, shut) {
   var el = pjEl(id + '-picker');
   if (!_pjCtx || !value) { el.hidden = true; return; }
   var want = _pfPick[id] || {};
-  var data = { models: pfRows(), value: { model: want.model || value.model, effort: want.effort || value.effort }, heading: heading };
+  var data = { models: pfRows(id), value: { model: want.model || value.model, effort: want.effort || value.effort }, heading: heading };
   data.value.effortLevels = pjLevels(_pjCtx, data.value.model);
   if (shut) data.disabled = shut;
   var key = JSON.stringify(data);
@@ -162,6 +164,7 @@ function pfPicked(id, save) {
     pfRepaint(id);
     var r = await save(changed, value);
     if (_pfPick[id] === mine) _pfPick[id] = null;
+    if (r.ok && r.data && r.data.result && r.data.result.status === 'compacting') pjToast({ title: '대화를 압축한 뒤 모델을 바꿉니다', description: '지금 대화가 그 모델에 담기에 깁니다', tone: 'default', duration: 8000 });
     if (!r.ok) pjToast({ title: changed === 'model' ? '모델을 바꾸지 못했습니다' : '추론 강도를 바꾸지 못했습니다', description: r.error, tone: 'error', duration: 8000 });
     pfRepaint(id);
   };

@@ -565,6 +565,7 @@ async function oneRun(run: number): Promise<void> {
   world.tasks.set(orders, { ...(world.tasks.get(orders) as ProjectTaskView), group: 'resting', note: undefined });
 
   // S22, S23 — what tasks ask comes to the project first: its own to answer, and what the person said before.
+  let onPage = false;
   const asks = async (taskId: string, id: string, text: string) => {
     world.waits.set(taskId, { kind: 'question', id, text, at: Date.now() });
     change(taskId, { group: 'answer', note: 'question' });
@@ -575,6 +576,7 @@ async function oneRun(run: number): Promise<void> {
       return event?.state === 'told';
     });
     await rest();
+    onPage = chats.requests(project.id).has(taskId);
     world.waits.delete(taskId);
     change(taskId, { group: 'running', note: undefined });
     return world.orders.slice(orders);
@@ -589,7 +591,7 @@ async function oneRun(run: number): Promise<void> {
     s23.map(({ text }) => text),
   );
   const s23no = await asks(web, 'q23b', '운영 데이터베이스를 삭제할까요?');
-  check('S23 what nobody ordered stays with them', !s23no.length, shapes(s23no));
+  check('S23 what nobody ordered stays with them, as a card in the chat', !s23no.length && onPage, shapes(s23no));
 
   // S24, S25 — it does with tasks what the person says, and only offers what they did not.
   world.did.length = 0;

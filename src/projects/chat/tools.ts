@@ -560,7 +560,9 @@ export class TurnTools {
         found.push({ taskId: number, title: other.title });
       } else if (task) {
         this.meet(task);
-        found.push({ taskId: task.taskId, title: task.title || task.request, task });
+        // Two numbers may name one task: its thread's earlier card, too.
+        if (!found.some(({ taskId }) => taskId === task.taskId))
+          found.push({ taskId: task.taskId, title: task.title || task.request, task });
       } else return refuse(outside ? NO_OUTSIDE : NO_TASK);
     }
     const base = {

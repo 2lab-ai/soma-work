@@ -420,6 +420,7 @@ const open = (
     hash?: string;
     talks?: Record<string, Json>;
     meGone?: boolean;
+    context?: Json;
   } = {},
 ) => {
   server = { view, memory, context: CONTEXT, reads: [], ...more };
@@ -1879,6 +1880,32 @@ describe('a task beside the chat', () => {
     box.value = '';
     await push({ type: 'chat', chat: { ...chat, busy: { turn: 't', kind: 'person', at: 1 } } });
     expect(box.data.placeholder).not.toBe('머지하고 배포해');
+    // Nor in a field that nobody may write in any more.
+    await push({ type: 'chat', chat });
+    expect(box.data.placeholder).toBe('머지하고 배포해');
+    await push({ type: 'view', view: viewOf([], { status: 'archived' }) });
+    expect(tab()).toBe(false);
+    expect(box.value).toBe('');
+  });
+
+  it('a task is switched between the models it can take, and one that waits for the conversation to shrink says so', async () => {
+    const own = { nickname: 'claude-own-1', model: 'claude-own-1', label: 'Own' };
+    await open(viewOf([task('t1', 'resting')]), memoryOf(), {
+      hash: '#task=t1',
+      talks: { t1: { posts: [asked('a')], model: 'opus', effort: 'high', switches: true } },
+      context: { ...CONTEXT, models: [own, ...CONTEXT.models] },
+    });
+    await flush();
+    const names = (id: string) => ($(id) as unknown as { data: { models: Json[] } }).data.models.map(({ id: n }) => n);
+    expect(names('#ch-picker')).toEqual(['claude-own-1', 'opus', 'haiku']);
+    expect(names('#ts-picker')).toEqual(['opus', 'haiku']);
+    $('#ts-picker').dispatchEvent(
+      new dom.CustomEvent('ui-change', { cancelable: true, detail: { changed: 'model', model: 'haiku' } }),
+    );
+    expect(last()).toMatchObject({ body: { model: 'haiku' } });
+    await last().answer(200, { ok: true, result: { status: 'compacting', nickname: 'haiku' } });
+    await flush();
+    expect(toasts()).toContain('대화를 압축한 뒤 모델을 바꿉니다');
   });
 
   it('the chat’s model and effort are changed at the field, by the project’s owner', async () => {

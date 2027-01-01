@@ -594,7 +594,7 @@ function tsAskAt(el) {
   var id = root.getAttribute('data-asks');
   if (!id) return { root: root, chat: false, t: tsRow(), asked: _ts.asked, now: function () { return (tsTalk(tsRow()) || {}).ask; } };
   var r = pjFind(_ch.requests, 'taskId', id);
-  return { root: root, chat: true, t: ppTask(id) || { taskId: id, sessionKey: r && r.sessionKey }, asked: _ch.asked[id], now: function () { return (pjFind(_ch.requests, 'taskId', id) || {}).ask; } };
+  return { root: root, chat: true, t: Object.assign({ taskId: id }, ppTask(id), r ? { sessionKey: r.sessionKey } : {}), asked: _ch.asked[id], now: function () { return (pjFind(_ch.requests, 'taskId', id) || {}).ask; } };
 }
 // What a button answers is the question that was on the screen. When another took its place meanwhile, that is shown first.
 function tsAsked(at, kind) {

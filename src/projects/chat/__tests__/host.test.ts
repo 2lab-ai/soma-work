@@ -132,6 +132,21 @@ afterEach(() => {
   test.close();
 });
 
+describe('what is done with a task', () => {
+  it('is not done when its route was heard and it did not come about', async () => {
+    const ask = { method: 'POST', path: '/queue/i/cancel' } as const;
+    const does = () => createChatHost(deps).request(OWNER, project, { taskId: 'a' } as never, ask);
+    expect(await does()).toEqual({ ok: true, body: {} });
+    deps.request = async () => ({
+      status: 200,
+      body: { ok: true, message: 'It was read already.', unfulfilled: true },
+    });
+    expect(await does()).toEqual({ ok: false, message: 'It was read already.' });
+    deps.request = async () => ({ status: 409, body: { error: 'busy' } });
+    expect(await does()).toEqual({ ok: false, message: 'busy' });
+  });
+});
+
 describe('a new task', () => {
   it('starts in the project’s channel, on its model, with the order’s number and the files that came along', async () => {
     const picture = { id: 'f-1', name: 'a.png', mimetype: 'image/png', size: 1, data: Buffer.from('x') };

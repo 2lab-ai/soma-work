@@ -3210,6 +3210,14 @@ describe('what a person can do with a task, the project does for them (O29, O30)
   };
   const paths = () => requested.map(({ path }) => path);
 
+  it('a task named twice, by an earlier number too, is done once', async () => {
+    live('a2');
+    put('a2', { earlier: ['a'] });
+    await orders('그 작업 닫아', { act: 'close', tasks: ['a', 'a2'] });
+    expect(paths()).toEqual(['/close']);
+    expect(acts()).toMatchObject([{ state: 'done', tasks: [{ taskId: 'a2' }] }]);
+  });
+
   it('what the person ordered is done at once, as them, and the post says so', async () => {
     live(
       'a',
