@@ -94,8 +94,8 @@ export interface CronJob {
   runAllowlist?: string[];
   /**
    * #1584 — channels beside its own thread that a turn of this job may read and post in, through slack-mcp (the bot's
-   * token never reaches the turn). Only a person sets them (`cron output`): no cron tool of the model's does, and a new
-   * job has none. Absent = its own thread only.
+   * token never reaches the turn). A person's id among them is that person's DM with the bot. Only a person sets them
+   * (`cron output`): no cron tool of the model's does, and a new job has none. Absent = its own thread only.
    */
   outputChannels?: string[];
   /** Host-only gate run before each SCHEDULED fire (a manual run skips it). See {@link CronPrecheck}. */
@@ -130,12 +130,16 @@ const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null)
 /** How many channels `cron output` takes for one job, and how many its card names. */
 export const MAX_OUTPUT_CHANNELS = 10;
 
+/** Where a job may post: a channel (`C…`, `G…`), or a person (`U…`, `W…`) — their DM with the bot. */
+export const isOutputId = (id: unknown): id is string => typeof id === 'string' && /^[CGUW][A-Z0-9_]+$/.test(id);
+export const isPersonId = (id: string): boolean => /^[UW]/.test(id);
+
 /**
- * Output channels as they are kept, compared and read: a set of channel ids, in one order; none is unset. The jobs file
- * is edited by hand too: what is no list of ids declares nothing.
+ * Output channels as they are kept, compared and read: a set of ids, in one order; none is unset. The jobs file is
+ * edited by hand too: what is no list of ids declares nothing.
  */
 export function outputChannelsOf(channels: unknown): string[] | undefined {
-  if (!Array.isArray(channels) || !channels.every((c) => typeof c === 'string' && /^[CG][A-Z0-9_]+$/.test(c))) {
+  if (!Array.isArray(channels) || !channels.every(isOutputId)) {
     return undefined;
   }
   return channels.length > 0 ? [...new Set<string>(channels)].sort() : undefined;

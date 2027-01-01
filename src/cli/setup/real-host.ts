@@ -47,8 +47,17 @@ import {
 
 const redactText = (value: string, sensitive: readonly string[]): string => redactForDisplay(value, sensitive);
 
-/** Broken-pipe style errors: the child closed its end, which is not our failure. */
-const BROKEN_PIPE_CODES = new Set(['EPIPE', 'ECONNRESET', 'ERR_STREAM_DESTROYED', 'ERR_STREAM_WRITE_AFTER_END']);
+/**
+ * Broken-pipe style errors: the child closed its end, which is not our failure. ENOTCONN is macOS's word for it: a
+ * child's stdin is a socket pair there.
+ */
+const BROKEN_PIPE_CODES = new Set([
+  'EPIPE',
+  'ECONNRESET',
+  'ENOTCONN',
+  'ERR_STREAM_DESTROYED',
+  'ERR_STREAM_WRITE_AFTER_END',
+]);
 
 function isBrokenPipe(err: NodeJS.ErrnoException): boolean {
   return BROKEN_PIPE_CODES.has(err.code ?? '');

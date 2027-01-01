@@ -191,6 +191,15 @@ describe('a project’s cron jobs', () => {
     expect(after).toMatchObject({ waits: true, outputs: ['C0TEAM'] });
     expect((await call('POST', `${base}/crons/${id}/let-in`, { rev: before.rev })).status).toBe(409);
     expect((await call('POST', `${base}/crons/${id}/let-in`, { rev: after.rev })).status).toBe(200);
+    // A person it writes to by DM is shown by name; adding them is a change to let in again.
+    storage.updateJob(target.owner, target.name, { outputChannels: ['C0TEAM', GUEST] }, GUEST);
+    const [direct] = await seen();
+    expect(direct).toMatchObject({
+      waits: true,
+      outputs: ['C0TEAM', GUEST],
+      outputNames: { [GUEST]: expect.any(String) },
+    });
+    expect((await call('POST', `${base}/crons/${id}/let-in`, { rev: direct.rev })).status).toBe(200);
 
     // And again when it changes.
     expect((await call('PATCH', `${base}/crons/${id}`, { expression: '* * * * *' }, GUEST)).body.waits).toBe(true);
