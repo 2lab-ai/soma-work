@@ -25,6 +25,7 @@ import { auxModelFor } from './agent-runtime/aux-model';
 import { getCronPrecheckDir } from './config';
 import { type CronVariablesRead, readCronVariables } from './cron-condition-vars';
 import { type CronPrecheckOutcome, runCronPrecheck } from './cron-precheck';
+import { HostTurnNotTakenError } from './host-turn-not-taken';
 import { Logger } from './logger';
 import { projectStopOf } from './projects/crons';
 import { projectMembershipOf } from './projects/turn';
@@ -36,6 +37,8 @@ import { MODEL_ALIASES, userSettingsStore } from './user-settings-store';
 
 const logger = new Logger('CronScheduler');
 const POLL_INTERVAL_MS = 60_000; // 1 minute
+/** How often a queued fire looks whether its card's slot is free, once the card went idle. */
+const SLOT_LOOK_MS = 1_000;
 /**
  * How far back a tick catches up on minutes it did not evaluate (a tick dropped
  * while the previous one was still running, or a timer that fired late across a
@@ -124,6 +127,8 @@ export interface CronSchedulerDeps {
   dmSender?: DmSender;
   /** Optional: posts reply in existing thread. Required for target='thread'. */
   threadReplier?: ThreadReplier;
+  /** Whether a host turn would start in the thread now: its slot is free (default: yes). */
+  isHostTurnFree?: (channel: string, threadTs: string | undefined) => boolean;
   /** Reads the values a condition or a prompt value names (default: the clock + llmux capacity). */
   readVariables?: (names: readonly string[], at: Date) => Promise<CronVariablesRead>;
 }
@@ -144,6 +149,8 @@ type FilledPrompt = { ok: true; job: CronJob; vars?: Record<string, number> } | 
  */
 interface QueuedFire {
   job: CronJob;
+  /** The card it waits for: closed, or replaced by another one in its thread, the fire goes with it. */
+  card: ConversationSession;
   vars?: Record<string, number>;
   pressedBy?: string;
 }
@@ -226,6 +233,13 @@ function keptOut(job: CronJob, session: ConversationSession): boolean {
   return !!job.editedByOther && projectMembershipOf(session.taskId) !== undefined;
 }
 
+/** Whether a fire of this job may go into this session: awake, and the job's own ({@link CronScheduler.findSession}). */
+function isOwn(job: CronJob, session: ConversationSession): boolean {
+  if (session.ownerId !== job.owner || session.channelId !== job.channel || !isAwake(session)) return false;
+  if (keptOut(job, session) || !ofItsProject(job, session)) return false;
+  return job.threadTs ? session.threadTs === job.threadTs : openedByJob(session, job);
+}
+
 const KEPT_OUT_DETAIL =
   '다른 사람이 고친 잡이라 프로젝트 작업에서 실행하지 않습니다. 잡의 주인이 프롬프트를 고쳐 저장하면 다시 실행합니다';
 
@@ -271,6 +285,9 @@ export class CronScheduler {
   private deps: CronSchedulerDeps;
   private timer: ReturnType<typeof setInterval> | null = null;
   private pendingCronQueue: Map<string, QueuedFire[]> = new Map();
+  /** The next look at a card whose queued fires wait for its slot, by session key: one at a time. */
+  private slotLooks: Map<string, ReturnType<typeof setTimeout>> = new Map();
+  private stopped = false;
   private isRunning = false;
   /**
    * Jobs whose scheduled fire is still running (its turn has not ended). A tick launches a fire and moves on — it
@@ -293,6 +310,7 @@ export class CronScheduler {
    */
   start(): void {
     if (this.timer) return;
+    this.stopped = false;
     logger.info('CronScheduler started');
     // Fire immediately on start, then every 60s
     this.tick().catch((err) => logger.error('Initial tick failed', { error: err?.message }));
@@ -303,6 +321,9 @@ export class CronScheduler {
    * Stop the scheduler.
    */
   stop(): void {
+    this.stopped = true;
+    for (const look of this.slotLooks.values()) clearTimeout(look);
+    this.slotLooks.clear();
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -466,9 +487,10 @@ export class CronScheduler {
   }
 
   /** Run one scheduled fire in the background; the job counts as running until its turn ends. */
-  private launch(job: CronJob, now: Date): void {
+  private launch(job: CronJob, now: Date, fire: () => Promise<unknown> = () => this.fireScheduled(job, now)): void {
     this.inFlight.add(job.id);
-    const run: Promise<void> = this.fireScheduled(job, now)
+    const run: Promise<void> = fire()
+      .then(() => undefined)
       .catch((error: any) => this.recordTickFailure(job, now, error))
       .finally(() => {
         this.inFlight.delete(job.id);
@@ -816,14 +838,21 @@ export class CronScheduler {
       const why = keptOutOfTask ? KEPT_OUT_DETAIL : undefined;
       return { ok: await this.executeWithNewThread(job, now, triggeredBy, why), detail: 'new_thread' };
     }
-    if (session.activityState === 'idle' || session.activityState === 'waiting') {
+    const idle = session.activityState === 'idle' || session.activityState === 'waiting';
+    const line = this.lineOf(buildWorkSessionKey(session.channelId, session.threadTs));
+    if (idle && line.length === 0) {
       // Scenario 4: Idle → inject immediately. #1292 — so does a session waiting on its user's answer: it runs no
       // turn, and a job queued behind it used to wait for that answer (a self-poll cron never ran). The injected
-      // turn is a host turn: the open question stays open (only the user's own word answers it).
-      await this.injectMessage(job, session, now, triggeredBy);
-      return { ok: true, detail: 'idle_inject' };
+      // turn is a host turn: the open question stays open (only the user's own word answers it). Not ahead of a fire
+      // that waits for the card (its slot is held, or an auto-retry comes first).
+      try {
+        await this.injectMessage(job, session, now, triggeredBy);
+        return { ok: true, detail: 'idle_inject' };
+      } catch (error) {
+        if (!(error instanceof HostTurnNotTakenError)) throw error; // else a turn holds the thread's slot: it queues
+      }
     }
-    // Scenario 5: Busy (a turn is running) → queue and wait for it to end (idle or waiting)
+    // Scenario 5: Busy (a turn is running, or others wait) → queue and wait for it to end (idle or waiting)
     this.enqueueForIdle(job, session, now, triggeredBy, firedWith);
     return { ok: true, detail: 'busy_queue' };
   }
@@ -841,13 +870,9 @@ export class CronScheduler {
   private findSession(job: CronJob): ConversationSession | undefined {
     let own: ConversationSession | undefined;
     for (const [, session] of this.deps.sessionRegistry.getAllSessions()) {
-      if (session.ownerId !== job.owner || session.channelId !== job.channel || !isAwake(session)) continue;
-      if (keptOut(job, session) || !ofItsProject(job, session)) continue;
-      if (job.threadTs) {
-        if (session.threadTs === job.threadTs) return session;
-      } else if (openedByJob(session, job) && (!own || activityMs(session) > activityMs(own))) {
-        own = session;
-      }
+      if (!isOwn(job, session)) continue;
+      if (job.threadTs) return session;
+      if (!own || activityMs(session) > activityMs(own)) own = session;
     }
     return own;
   }
@@ -906,9 +931,21 @@ export class CronScheduler {
     vars?: Record<string, number>,
   ): void {
     const sessionKey = buildWorkSessionKey(session.channelId, session.threadTs);
-    const queue = this.pendingCronQueue.get(sessionKey) || [];
+    const queue = this.lineOf(sessionKey);
+    const waiting = queue.find((fire) => fire.job.id === job.id && fire.pressedBy === undefined);
+    if (waiting && triggeredBy === undefined) {
+      // One scheduled fire of a job waits, with the latest values: not one for each minute of a long turn.
+      Object.assign(waiting, { job, vars });
+      this.deps.storage.updateLastRun(job.id, now);
+      return;
+    }
     const isFirstInQueue = queue.length === 0;
-    queue.push({ job, ...(vars ? { vars } : {}), ...(triggeredBy !== undefined ? { pressedBy: triggeredBy } : {}) });
+    queue.push({
+      job,
+      card: session,
+      ...(vars ? { vars } : {}),
+      ...(triggeredBy !== undefined ? { pressedBy: triggeredBy } : {}),
+    });
     this.pendingCronQueue.set(sessionKey, queue);
 
     logger.info('Queued cron for idle', {
@@ -921,9 +958,11 @@ export class CronScheduler {
     // Subsequent jobs piggyback on the existing callback.
     // drainQueue() pops one and re-registers if more remain.
     if (isFirstInQueue) {
-      this.deps.sessionRegistry.registerOnIdle(sessionKey, () => {
-        this.drainQueue(sessionKey, new Date());
-      });
+      if (session.activityState === 'working') {
+        this.deps.sessionRegistry.registerOnIdle(sessionKey, () => {
+          this.drainQueue(sessionKey, new Date());
+        });
+      } else this.lookAgain(sessionKey); // idle already, only its slot is held: no switch to idle will come
     }
 
     // Mark as run to prevent re-queueing next tick
@@ -937,9 +976,17 @@ export class CronScheduler {
    * Trace: docs/archive/features/cron-scheduler/trace.md, Scenario 5, Section 3d
    */
   private drainQueue(sessionKey: string, now: Date): void {
-    const queue = this.pendingCronQueue.get(sessionKey);
-    if (!queue || queue.length === 0) {
-      this.pendingCronQueue.delete(sessionKey);
+    const queue = this.lineOf(sessionKey);
+    if (queue.length === 0) return;
+    // The switch to idle comes from inside the turn that ends: it still holds the thread's slot, and a host turn sent
+    // now is dropped there. Nor is a card free whose error auto-retry is armed: that is its next turn. From here to the
+    // injection nothing is awaited.
+    const card = this.deps.sessionRegistry.getSessionByKey(sessionKey);
+    if (
+      card?.pendingRetryAt !== undefined ||
+      (card && this.deps.isHostTurnFree?.(card.channelId, card.threadTs) === false)
+    ) {
+      this.lookAgain(sessionKey);
       return;
     }
 
@@ -993,6 +1040,12 @@ export class CronScheduler {
       return;
     }
     const fired = ready.job;
+    if ((fired.target || 'channel') !== 'channel' || fired.mode === 'fastlane' || !isOwn(fired, session)) {
+      // Pointed elsewhere while it waited: it goes where the job goes now, its new words never to the old thread.
+      this.launch(fired, now, () => this.executeJob(fired, now, entry.pressedBy, entry.vars));
+      this.drainQueue(sessionKey, now);
+      return;
+    }
 
     // Fire-and-forget injection
     const syntheticEvent: SyntheticMessageEvent = {
@@ -1010,6 +1063,12 @@ export class CronScheduler {
     };
 
     this.deps.messageInjector(syntheticEvent).catch((err: any) => {
+      if (err instanceof HostTurnNotTakenError) {
+        // A person's message took the slot at the last moment: the fire goes back to the head of its line.
+        this.pendingCronQueue.set(sessionKey, [entry, ...(this.pendingCronQueue.get(sessionKey) ?? [])]);
+        this.lookAgain(sessionKey);
+        return;
+      }
       logger.error('Drain inject failed', { name: fired.name, error: err?.message });
     });
 
@@ -1018,9 +1077,33 @@ export class CronScheduler {
       this.deps.sessionRegistry.registerOnIdle(sessionKey, () => {
         this.drainQueue(sessionKey, new Date());
       });
+      this.lookAgain(sessionKey); // the fire may start no turn (a person's own line of tasks takes it): no idle then
     } else {
       this.pendingCronQueue.delete(sessionKey);
     }
+  }
+
+  /** The line of the card of this key, the stored one; what waited for a card that is gone from there is dropped. */
+  private lineOf(sessionKey: string): QueuedFire[] {
+    const all = this.pendingCronQueue.get(sessionKey) ?? [];
+    const card = this.deps.sessionRegistry.getSessionByKey(sessionKey);
+    const line = all.filter((fire) => fire.card === card);
+    if (line.length === all.length) return all;
+    const names = all.filter((fire) => fire.card !== card).map((fire) => fire.job.name);
+    logger.warn('Session gone before drain, dropping its queued fires', { names, sessionKey });
+    if (line.length > 0) this.pendingCronQueue.set(sessionKey, line);
+    else this.pendingCronQueue.delete(sessionKey);
+    return line;
+  }
+
+  private lookAgain(sessionKey: string): void {
+    if (this.stopped || this.slotLooks.has(sessionKey)) return;
+    const look = setTimeout(() => {
+      this.slotLooks.delete(sessionKey);
+      this.drainQueue(sessionKey, new Date());
+    }, SLOT_LOOK_MS);
+    look.unref?.();
+    this.slotLooks.set(sessionKey, look);
   }
 
   /** The stored job a queued fire belongs to, as it is now; undefined when it was deleted. */

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAdminUsersCache } from '../admin-utils';
 import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-process-registry';
+import { HostTurnNotTakenError } from '../host-turn-not-taken';
 
 // No autoskills — keeps the dispatch text free of <invoked_skills> noise.
 vi.mock('../slack/autoskill-fire', () => ({
@@ -3782,6 +3783,24 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(startWithContinuation).not.toHaveBeenCalled();
 
       saveError = undefined;
+    });
+
+    it('a cron fire that meets a held slot is told so — any other host turn is dropped there, as before', async () => {
+      const { settle } = await startBusyTurn();
+      const fire = { ts: '333.906', synthetic: true, cron: { jobId: 'j1', name: 'job' } } as any;
+      await expect(handler.handleMessage(message(fire), say())).rejects.toThrow(HostTurnNotTakenError);
+      await expect(
+        handler.handleMessage(message({ ts: '333.907', synthetic: true } as any), say()),
+      ).resolves.toBeUndefined();
+      expect(startWithContinuation).toHaveBeenCalledTimes(1);
+      await settle();
+    });
+
+    it('… also when the slot goes in the very tick of its dispatch', async () => {
+      const run = vi.spyOn(handlerAny.followupDispatcher, 'runInitial').mockReturnValue({ status: 'busy' });
+      const fire = { ts: '333.908', synthetic: true, cron: { jobId: 'j1', name: 'job' } } as any;
+      await expect(handler.handleMessage(message(fire), say())).rejects.toThrow(HostTurnNotTakenError);
+      run.mockRestore();
     });
 
     // #1474 round 3 (astra): once stored, the answer is kept — a Slack failure after it is not a refusal.

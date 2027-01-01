@@ -59,6 +59,7 @@ import { assistantThreadVoice, captureUserMedia, getConversation, recordUserTurn
 import { isLastSaid } from './conversation/turns-left';
 import { readWorkLog } from './conversation/work-log';
 import { FileHandler, type ProcessedFile } from './file-handler';
+import { HostTurnNotTakenError } from './host-turn-not-taken';
 import { buildIncidentAttemptOutput } from './incident/attempt-output';
 import {
   ADMIN_MODE_ROUTE,
@@ -2539,6 +2540,7 @@ export class SlackHandler {
         // (`pipeline/types.ts:64-79`, goalContinuation/compactRedispatch).
         this.logger.info('Synthetic turn blocked — session already dispatching', { sessionKey });
         this.holdDroppedGoalContinuation(sessionKey, event);
+        if (event.cron) throw new HostTurnNotTakenError(sessionKey);
         return;
       }
       // `!{prompt}` = explicit steer. It must still cut the running turn, but
@@ -2715,6 +2717,7 @@ export class SlackHandler {
         }
         this.logger.info('Synthetic turn dropped — slot taken in the same tick', { sessionKey });
         this.holdDroppedGoalContinuation(sessionKey, event);
+        if (event.cron) throw new HostTurnNotTakenError(sessionKey);
         return;
       }
       // Durable open failed (the turn generation could not be committed). Fail

@@ -3,10 +3,11 @@
  * Trace: docs/archive/features/cron-scheduler/trace.md, Scenarios 4-6
  */
 
+import * as fs from 'node:fs';
 import * as os from 'os';
 import * as path from 'path';
 import { type CronJob, CronStorage } from 'somalib/cron/cron-storage';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   CronScheduler,
   type CronSchedulerDeps,
@@ -14,6 +15,7 @@ import {
   resolveModelOverride,
   type SyntheticMessageEvent,
 } from '../cron-scheduler';
+import { HostTurnNotTakenError } from '../host-turn-not-taken';
 import { SessionRegistry } from '../session-registry';
 import { ConversationSession } from '../types';
 import { MODEL_ALIASES, userSettingsStore } from '../user-settings-store';
@@ -268,6 +270,222 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
     expect(injectedMessages).toHaveLength(1);
     expect(injectedMessages[0].text).toContain('[cron:drain-test]');
     expect(injectedMessages[0].synthetic).toBe(true);
+  });
+
+  describe('the thread’s slot, which the turn that ends still holds at the switch to idle', () => {
+    const KEY = 'work:C456:thread-1';
+    let slotFree: boolean;
+    let deps: CronSchedulerDeps;
+    let storage: CronStorage;
+    let scheduler: CronScheduler;
+    /** The jobs whose fires were sent, in order. */
+    const sent = () => vi.mocked(deps.messageInjector).mock.calls.map(([e]) => /^\[cron:([^\]]+)\]/.exec(e.text)?.[1]);
+    const turn = (state: 'working' | 'idle') => deps.sessionRegistry.setActivityState('C456', 'thread-1', state);
+    const seconds = (n: number) => vi.advanceTimersByTimeAsync(n * 1_000);
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      onTestFinished(() => void vi.useRealTimers());
+      storage = new CronStorage(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cron-slot-')), 'cron-jobs.json'));
+      const where = { owner: 'U123', channel: 'C456', threadTs: 'thread-1' };
+      for (const name of ['first', 'second']) {
+        storage.addJob({ ...where, name, expression: '* * * * *', prompt: name });
+      }
+      deps = createMockDeps(storage).deps;
+      slotFree = false;
+      deps.isHostTurnFree = (channel, thread) => channel === 'C456' && thread === 'thread-1' && slotFree;
+      deps.messageInjector = vi.fn(async () => {});
+      deps.sessionRegistry.createSession('U123', 'TestUser', 'C456', 'thread-1');
+      deps.sessionRegistry.transitionToMain('C456', 'thread-1', 'default');
+      turn('working');
+      scheduler = new CronScheduler(deps);
+    });
+
+    it('a queued fire goes once the slot is free, not at the switch; the next one after its turn', async () => {
+      await scheduler.tick();
+      await scheduler.settled();
+      turn('idle');
+      await seconds(3);
+      expect(sent()).toEqual([]);
+      slotFree = true;
+      await seconds(1);
+      expect(sent()).toEqual(['first']);
+      slotFree = false;
+      turn('working');
+      turn('idle');
+      await seconds(3);
+      expect(sent()).toEqual(['first']);
+      slotFree = true;
+      await seconds(1);
+      expect(sent()).toEqual(['first', 'second']);
+      expect(scheduler.getPendingQueueSize(KEY)).toBe(0);
+    });
+
+    it('a person’s message takes the slot at the last moment: the fire goes back to the head, and runs once', async () => {
+      vi.mocked(deps.messageInjector).mockImplementationOnce(async () => {
+        slotFree = false;
+        throw new HostTurnNotTakenError(KEY);
+      });
+      await scheduler.tick();
+      await scheduler.settled();
+      turn('idle');
+      slotFree = true;
+      await seconds(5);
+      expect(sent()).toEqual(['first']); // the try that was not taken
+      expect(scheduler.getPendingQueueSize(KEY)).toBe(2);
+      turn('working');
+      turn('idle'); // the person's turn ends
+      slotFree = true;
+      await seconds(1);
+      expect(sent()).toEqual(['first', 'first']); // one fire, though the switch and the look both came
+      turn('working');
+      turn('idle');
+      await seconds(1);
+      expect(sent()).toEqual(['first', 'first', 'second']);
+    });
+
+    it('a fire alone in its line that a person’s message overtook is looked at again', async () => {
+      await scheduler.runJobNow('U123', 'first');
+      vi.mocked(deps.messageInjector).mockRejectedValueOnce(new HostTurnNotTakenError(KEY));
+      slotFree = true;
+      turn('idle');
+      await seconds(1);
+      expect(sent()).toEqual(['first', 'first']);
+      expect(scheduler.getPendingQueueSize(KEY)).toBe(0);
+    });
+
+    it('a fire of an idle card whose slot is held waits for it too, though no switch to idle will come', async () => {
+      turn('idle');
+      vi.mocked(deps.messageInjector).mockRejectedValueOnce(new HostTurnNotTakenError(KEY));
+      expect(await scheduler.runJobNow('U123', 'first')).toEqual({ ok: true, message: 'busy_queue' });
+      expect(storage.getExecutionHistory('first').map((row) => row.status)).toEqual(['queued']);
+      slotFree = true;
+      await seconds(1);
+      expect(sent()).toEqual(['first', 'first']);
+      expect(scheduler.getPendingQueueSize(KEY)).toBe(0);
+    });
+
+    it('any other failure of the injection is the fire’s own', async () => {
+      turn('idle');
+      vi.mocked(deps.messageInjector).mockRejectedValueOnce(new Error('disk full'));
+      expect(await scheduler.runJobNow('U123', 'first')).toEqual({ ok: false, message: 'disk full' });
+      expect(scheduler.getPendingQueueSize(KEY)).toBe(0);
+    });
+
+    it('an armed error auto-retry is the card’s next turn: a queued fire waits behind it', async () => {
+      await scheduler.runJobNow('U123', 'first');
+      const card = deps.sessionRegistry.getSessionByKey(KEY)!;
+      card.pendingRetryAt = Date.now() + 30_000;
+      turn('idle');
+      slotFree = true;
+      await seconds(5);
+      expect(sent()).toEqual([]);
+      card.pendingRetryAt = undefined;
+      await seconds(1);
+      expect(sent()).toEqual(['first']);
+    });
+
+    it('a job due each minute of a long turn waits once, with its latest words; a press is a run of its own', async () => {
+      await scheduler.runJobNow('U123', 'first');
+      for (const prompt of ['one', 'two', 'three']) {
+        storage.updateJob('U123', 'first', { prompt }, 'U123');
+        await scheduler.tick();
+        await scheduler.settled();
+        expect(storage.getAll()[1].lastRunMinute).toBe(new Date().toISOString().slice(0, 16));
+        await seconds(60);
+      }
+      await scheduler.runJobNow('U123', 'first');
+      expect(scheduler.getPendingQueueSize(KEY)).toBe(4); // a press, first, second, a press
+      expect(storage.getExecutionHistory('second')).toHaveLength(1);
+      slotFree = true;
+      turn('idle');
+      expect(vi.mocked(deps.messageInjector).mock.calls[0][0].text).toBe('[cron:first] three');
+    });
+
+    it('while a fire waits behind an armed retry, the next minute’s fires of the idle card join the line', async () => {
+      await scheduler.tick();
+      await scheduler.settled();
+      const card = deps.sessionRegistry.getSessionByKey(KEY)!;
+      card.pendingRetryAt = Date.now() + 300_000;
+      turn('idle');
+      slotFree = true;
+      storage.updateJob('U123', 'first', { prompt: 'newer' }, 'U123');
+      await seconds(60);
+      await scheduler.tick();
+      await scheduler.settled();
+      expect(sent()).toEqual([]);
+      expect(scheduler.getPendingQueueSize(KEY)).toBe(2);
+      card.pendingRetryAt = undefined;
+      await seconds(1);
+      expect(vi.mocked(deps.messageInjector).mock.calls.map(([e]) => e.text)).toEqual(['[cron:first] newer']);
+    });
+
+    it('a fire goes with the card it waited for: another card in the same thread does not get it', async () => {
+      turn('idle');
+      vi.mocked(deps.messageInjector).mockRejectedValueOnce(new HostTurnNotTakenError(KEY));
+      await scheduler.runJobNow('U123', 'first');
+      await deps.sessionRegistry.terminateSession(KEY);
+      deps.sessionRegistry.createSession('U123', 'TestUser', 'C456', 'thread-1');
+      deps.sessionRegistry.transitionToMain('C456', 'thread-1', 'default');
+      turn('idle');
+      slotFree = true;
+      await seconds(5);
+      expect(sent()).toEqual(['first']); // the try the closed card did not take
+      expect(scheduler.getPendingQueueSize(KEY)).toBe(0);
+      expect(await scheduler.runJobNow('U123', 'second')).toEqual({ ok: true, message: 'idle_inject' });
+    });
+
+    it.each([
+      ['a DM', { target: 'dm' as const }],
+      ['a new thread each time', { mode: 'fastlane' as const }],
+      ['another channel', { channel: 'C789', threadTs: null }],
+      ['another thread', { threadTs: 'thread-9' }],
+    ])('a job pointed at %s while its fire waits goes there, not to the card; the next in line goes on', async (_, to) => {
+      const dm = vi.fn(async () => {});
+      deps.dmSender = dm;
+      await scheduler.tick();
+      await scheduler.settled();
+      storage.updateJob('U123', 'first', { ...to, prompt: 'private report' }, 'U123');
+      slotFree = true;
+      turn('idle');
+      await scheduler.settled();
+      const inCard = vi.mocked(deps.messageInjector).mock.calls.filter(([e]) => e.thread_ts === 'thread-1');
+      expect(inCard.map(([e]) => e.text)).toEqual(['[cron:second] second']);
+      const elsewhere = [...dm.mock.calls, ...vi.mocked(deps.messageInjector).mock.calls].filter((call) =>
+        JSON.stringify(call).includes('private report'),
+      );
+      expect(elsewhere).toHaveLength(1);
+      expect(scheduler.getPendingQueueSize(KEY)).toBe(0);
+    });
+
+    it('a fire that starts no turn (a person’s own line of tasks took it) does not strand the next one', async () => {
+      await scheduler.tick();
+      await scheduler.settled();
+      slotFree = true;
+      turn('idle');
+      expect(sent()).toEqual(['first']);
+      await seconds(1); // no turn, so no switch to idle
+      expect(sent()).toEqual(['first', 'second']);
+    });
+
+    it('a stopped scheduler arms no new look when a turn ends after the stop', async () => {
+      await scheduler.runJobNow('U123', 'first');
+      scheduler.stop();
+      turn('idle');
+      slotFree = true;
+      await seconds(5);
+      expect(sent()).toEqual([]);
+    });
+
+    it('a stopped scheduler looks no more', async () => {
+      await scheduler.runJobNow('U123', 'first');
+      turn('idle');
+      await seconds(1);
+      scheduler.stop();
+      slotFree = true;
+      await seconds(5);
+      expect(sent()).toEqual([]);
+    });
   });
 
   // Trace: S5, Section 3d — Contract (one per idle)
