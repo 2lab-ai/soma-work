@@ -3287,6 +3287,36 @@ describe('what stands beside the chat', () => {
     });
   });
 
+  it('a request that is read under the posts stays at the top when the page is turned, and is not taken for the next', async () => {
+    await folding(async (fold) => {
+      await open();
+      const { list, at, resize, scrolled } = laidOut();
+      $('#ch-asks').innerHTML = '<li data-k="r1"></li><li data-k="r2"></li>';
+      $('#ch-asks').hidden = false;
+      // Two of them under the nine posts, each as high as four.
+      const most = () => 17 * at.post - at.tall;
+      Object.defineProperty(list, 'scrollHeight', { configurable: true, get: () => 17 * at.post });
+      Object.defineProperty(list, 'scrollTop', {
+        configurable: true,
+        get: () => Math.min(at.top, most()),
+        set: (to: number) => (at.top = Math.max(0, Math.min(to, most()))),
+      });
+      all('#ch-asks > li').forEach((li, i) => {
+        li.getBoundingClientRect = () => {
+          const top = (9 + 4 * i) * at.post - at.top;
+          return { top, bottom: top + 4 * at.post, height: 4 * at.post };
+        };
+      });
+      fold.resized('ch-scroll');
+      list.scrollTop = 1000;
+      scrolled();
+      resize(300, 200);
+      at.top = 1000;
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(2000);
+    });
+  });
+
   it('an answer that was read while it was written, and is done when the chat is seen again: the newest is in sight', async () => {
     const busy = (turn: string) => ({ more: false, posts: [], busy: { turn, kind: 'person', at: 1 } });
     await folding(async (fold) => {
