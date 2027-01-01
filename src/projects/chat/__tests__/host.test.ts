@@ -12,6 +12,7 @@ vi.mock('../../../channel-registry', async (original) => ({
 import { type NewTaskContext, NewTaskError, type NewTaskSubmission } from '../../../conversation/new-task';
 import type { ConversationTurn } from '../../../conversation/types';
 import { setOpenQuestions } from '../../../slack/asked-question';
+import { followUpTurnText } from '../../../slack/follow-up-continue';
 import { openTestVault, type TestVault } from '../../../test-utils/project-vault';
 import { setActiveUserTaskQueue } from '../../../user-task-queue/active';
 import type { Project } from '../../vault';
@@ -489,6 +490,13 @@ describe('what is known of a task', () => {
       { role: 'user', timestamp: 1, userId: OWNER, rawContent: orderText('paint it', 'Blue.', 'ko') },
       { role: 'assistant', timestamp: 2, rawContent: 'ok' },
       { role: 'user', timestamp: 3, rawContent: 'go on', origin: { by: 'system' } },
+      // The host going on with what was left unfinished: nobody said that, and ten of them would hide what was.
+      ...[4, 5].map((timestamp) => ({
+        role: 'user' as const,
+        timestamp,
+        rawContent: followUpTurnText({ reason: 'CI red', run: timestamp, same: 0 }),
+        origin: { by: 'system' as const },
+      })),
     ]);
     const host = createChatHost(deps);
     expect(await host.lastAnswer('a')).toEqual({ text: 'All done.', clipped: false });

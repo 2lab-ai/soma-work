@@ -51,11 +51,13 @@ const next = (s: any, hostActs = false) => nextStep(s, { hostActs, now: NOW });
 const RUNS = expect.objectContaining({ run: expect.any(Number) });
 /** The person has the word: nothing starts, and who waits hears that the work is unfinished. */
 const PERSONS = { leave: 'person', reason: REASON };
+/** Something acts already: its own turn takes the work, and tells its end. */
+const ACTS = { wait: true };
 
 /** One look of the host: the run it would start (its turn takes the verdict), the end it would tell, or work it leaves. */
 function look(s: any): 'run' | 'told' | 'quiet' | 'left' | undefined {
   const step = next(s);
-  if (!step) return undefined;
+  if (!step || 'wait' in step) return undefined;
   if ('leave' in step) return 'left';
   if ('stop' in step) return noteRunsEnded(s, step) ? 'told' : 'quiet';
   noteRunStarted(s, step);
@@ -183,6 +185,8 @@ describe('it does not repeat for ever', () => {
       { user, saidBy: user, synthetic: true },
       { user, saidBy: user, routeContext: { hostTurn: true } },
       { user, synthetic: true, routeContext: FOLLOW_UP_TURN_ROUTE },
+      // The prompt of a job that somebody else worded.
+      { user, synthetic: true, routeContext: { cronFire: true, othersWords: true } },
     ])
       expect(isWord(event)).toBe(false);
   });
@@ -199,7 +203,27 @@ describe('it does not repeat for ever', () => {
     // … and the work is theirs again, whoever wrote before.
     const s = idle({ goal: { goalId: 'g1', signedBy: 'U1' }, autoContinue: { since: WORD, runs: 3, by: 'U2' } });
     noteTurnFor(s, { user: 'U1', routeContext: { goalOpeningId: 'g1' } }, NOW);
-    expect(s.autoContinue).toEqual({ since: NOW, runs: 0, by: 'U1' });
+    expect(s.autoContinue).toEqual({ since: NOW, runs: 0, by: 'U1', goal: 'g1' });
+  });
+
+  it('a goal’s turns are its signer’s work, whoever let it start, and its start is their word once', () => {
+    const s = idle({ goal: { goalId: 'g1', signedBy: 'U2' }, autoContinue: { since: WORD, runs: 3, by: 'U1' } });
+    // The owner's `goal done` let the guest's goal start.
+    noteTurnFor(s, { user: 'U1', routeContext: { goalOpeningId: 'g1' } }, NOW);
+    expect(s.autoContinue).toEqual({ since: NOW, runs: 0, by: 'U2', goal: 'g1' });
+    // The judge let the next one start, which has no opening turn: the loop's first turn is it, and only the first.
+    s.goal = { goalId: 'g2', signedBy: 'U1' };
+    const loop = { user: 'U1', synthetic: true, routeContext: { goalContinuation: true } };
+    noteTurnFor(s, loop, NOW + 1);
+    expect(s.autoContinue).toEqual({ since: NOW + 1, runs: 0, by: 'U1', goal: 'g2' });
+    s.autoContinue.runs = 2;
+    noteTurnFor(s, loop, NOW + 2);
+    expect(s.autoContinue).toMatchObject({ since: NOW + 1, runs: 2 });
+    // … nor does it after the person wrote meanwhile.
+    noteUserWord(s, NOW + 3);
+    s.autoContinue.runs = 1;
+    noteTurnFor(s, loop, NOW + 4);
+    expect(s.autoContinue).toMatchObject({ since: NOW + 3, runs: 1 });
   });
 
   it('whose work it is: whoever wrote last, signed or not; a host turn carries on what was there', () => {
@@ -224,7 +248,7 @@ describe('it does not repeat for ever', () => {
     // Another agent's mail is its words, though it runs as the owner.
     expect(turnFor({ user: 'U1', synthetic: true, routeContext: { hostTurn: true, othersWords: true } })).toEqual({
       ...count,
-      by: 'agent',
+      by: 'other',
     });
     expect(turnFor({ user: 'U2', synthetic: true, routeContext: FOLLOW_UP_TURN_ROUTE })).toEqual({
       ...count,
@@ -281,6 +305,9 @@ describe('a person’s decision or a permission only a person can give', () => {
     summary(s, REASON);
     const step = next(s);
     expect(step).toMatchObject({ stop: true, runs: 1 });
+    // One try for a reason: another reason is another blocker, within the limit of all runs.
+    summary(s, '배포가 IAM을 읽지 못함');
+    expect(next(s)).toMatchObject({ run: 2, same: 0 });
     const told = stopNotice('ko', step as any);
     expect(told).toContain('IAM API 켜기');
     expect(told).not.toMatch(/<@/);
@@ -326,22 +353,22 @@ describe('what holds it', () => {
   });
 
   it('a turn, a session that is not idle, a plan that waits for its start', () => {
-    expect(next(idle(), true)).toBeUndefined();
-    expect(next(idle({ activityState: 'working' }))).toBeUndefined();
-    expect(next(idle({ activityState: 'waiting' }))).toBeUndefined();
+    expect(next(idle(), true)).toEqual(ACTS);
+    expect(next(idle({ activityState: 'working' }))).toEqual(ACTS);
+    expect(next(idle({ activityState: 'waiting' }))).toEqual(ACTS);
     expect(next(idle({ taskPlan: { state: 'awaiting' } }))).toEqual(PERSONS);
   });
 
   it('the agent about to act again: goal eval, eval backoff, error retry', () => {
     const goal = { status: 'active', goalId: 'g1' };
-    expect(next(idle({ goal: { ...goal, pendingEval: { requestedAt: NOW } } }))).toBeUndefined();
-    expect(next(idle({ goal: { ...goal, evalBackoffUntil: NOW + 1000 } }))).toBeUndefined();
-    expect(next(idle({ sessionId: 's1', pendingRetryAt: NOW + 1000, pendingRetrySessionId: 's1' }))).toBeUndefined();
+    expect(next(idle({ goal: { ...goal, pendingEval: { requestedAt: NOW } } }))).toEqual(ACTS);
+    expect(next(idle({ goal: { ...goal, evalBackoffUntil: NOW + 1000 } }))).toEqual(ACTS);
+    expect(next(idle({ sessionId: 's1', pendingRetryAt: NOW + 1000, pendingRetrySessionId: 's1' }))).toEqual(ACTS);
     // an active goal whose loop is not about to act: goes on
     expect(next(idle({ goal }))).toEqual(RUNS);
   });
 
-  it('the goal loop’s own limits: its cap or stall question, a loop that stopped itself', () => {
+  it('the goal loop’s own limits are the person’s to answer: its cap or stall question, a loop that stopped itself', () => {
     const goal = { status: 'active', goalId: 'g1' };
     for (const over of [
       { stall: { stallId: 'x' } },
@@ -349,7 +376,7 @@ describe('what holds it', () => {
       { capDmPendingAt: NOW },
       { phase: { kind: 'stopped', why: 'start-failed', at: NOW } },
     ]) {
-      expect(next(idle({ goal: { ...goal, ...over } }))).toBeUndefined();
+      expect(next(idle({ goal: { ...goal, ...over } }))).toEqual(PERSONS);
     }
   });
 

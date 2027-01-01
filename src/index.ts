@@ -2633,8 +2633,10 @@ async function start() {
       },
       logger,
     });
-    // That result goes before the work the session left unfinished goes on by itself.
-    slackHandler.setHostResultProbe((sessionKey) => envSkillDelivery.waiting(sessionKey));
+    // That result, and a CI or review result, go before the work the session left unfinished goes on by itself.
+    slackHandler.setHostResultProbe(
+      (sessionKey) => envSkillDelivery.waiting(sessionKey) || prWatchDelivery?.waiting(sessionKey) === true,
+    );
     // agent-mailbox — this instance reads its own inbox and hands each new mail to a session (src/mailbox/poller.ts).
     // A cheap long poll to the local mailbox server; a model runs only when mail arrives. Absent `mailbox` = off.
     const mailboxParsed = parseMailboxConfig(appConfig.mailbox);

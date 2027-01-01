@@ -388,8 +388,9 @@ export interface MessageEvent {
      */
     personsOrder?: boolean;
     /**
-     * With `hostTurn`: another agent's words (its mail), which are not the work of who the turn runs as. Nothing goes on
-     * by itself with what it leaves unfinished. Host-only (`HOST_ONLY_ROUTE_FIELDS`).
+     * Somebody else's words: another agent's mail, or a cron prompt that not its owner worded. They are not the work of
+     * who the turn runs as: nothing goes on by itself with what it leaves unfinished. Host-only
+     * (`HOST_ONLY_ROUTE_FIELDS`).
      */
     othersWords?: boolean;
   };

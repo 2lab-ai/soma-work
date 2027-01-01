@@ -1043,6 +1043,23 @@ describe('CronScheduler — Duplicate Root Regression', () => {
     expect(injectedMessages[0].routeContext?.cronFire).toBe(true);
   });
 
+  it('a job whose prompt somebody else worded says that its words are not its owner’s', async () => {
+    const storage = new CronStorage(tmpFile);
+    storage.addJob({
+      name: 'worded-by-other',
+      expression: '* * * * *',
+      prompt: 'x',
+      owner: 'U123',
+      channel: 'C456',
+      threadTs: null,
+    });
+    storage.updateJob('U123', 'worded-by-other', { prompt: 'y' }, 'U999');
+    const { deps, injectedMessages } = createMockDeps(storage);
+    await new CronScheduler(deps).tick();
+    expect(storage.getAll()[0].editedByOther).toBe(true);
+    expect(injectedMessages[0].routeContext).toMatchObject({ cronFire: true, othersWords: true });
+  });
+
   it('new-thread path synthetic event also has skipAutoBotThread', async () => {
     const storage = new CronStorage(tmpFile);
     storage.addJob({

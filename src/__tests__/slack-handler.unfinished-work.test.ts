@@ -289,6 +289,49 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
   });
 
+  it('a run whose answer was cut off did not do the work, though its result says success', async () => {
+    const ended = waits();
+    onTurn = (n) => {
+      session.turnEndedWell = n === 1;
+      if (n === 1) summary(REASON);
+    };
+    await send();
+    await settle();
+    expect(turns).toHaveLength(2);
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining('cut off') }]]);
+  });
+
+  it('while something else acts next (a wake on its way) who waits hears no end yet', async () => {
+    const ended = waits();
+    let waiting = true;
+    handler.setHostResultProbe(() => waiting);
+    onTurn = (n) => void summary(n === 1 ? REASON : undefined);
+    sweep();
+    await send();
+    await wait();
+    expect(turns).toHaveLength(1);
+    expect(ended).not.toHaveBeenCalled();
+    waiting = false;
+    await wait();
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
+  });
+
+  it('its progress line follows the thread’s verbosity; the end of the runs is told at every level', async () => {
+    session.logVerbosity = 0;
+    onTurn = () => void summary(REASON);
+    await send();
+    await settle();
+    expect(turns).toHaveLength(3);
+    expect(notices.map((n) => n.slice(0, 2))).toEqual(['⏹️']);
+  });
+
+  it('a stop in the very millisecond the run was sent still stops a parked one', async () => {
+    session.lastPersonStopAtMs = 1_798_791_075_793;
+    await host('[unfinished-work 1] x', { compactRedispatch: true, hostTurn: true }, { ts: '1798791075.793001' });
+    await settle();
+    expect(turns).toHaveLength(0);
+  });
+
   it('a person who stops it on its way ends it there: that is the end who waits hears', async () => {
     const ended = waits();
     onTurn = () => void summary(REASON);
@@ -736,6 +779,7 @@ describe('SlackHandler — work a summary left unfinished', () => {
   });
 
   it('the late end of a run does not touch what a newer one left meanwhile', async () => {
+    const ended = waits();
     const between = any.sweepSteerBucketsIfIdle.bind(handler);
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
@@ -763,6 +807,12 @@ describe('SlackHandler — work a summary left unfinished', () => {
     await settle();
     expect(turns).toHaveLength(2);
     expect(handler.unfinishedWorkGoesOn(KEY)).toBe(true);
+    // Nor does who waits hear of it: that the newer work was set aside is still to be told.
+    expect(ended).not.toHaveBeenCalled();
+    any.noteSessionStop(KEY, 'user-stop');
+    sweep();
+    await wait();
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'interrupted', reason: 'user-stop' }]]);
   });
 
   it('a host wake that finishes what the verdict waited for is not followed by a run for the old reason', async () => {
@@ -839,12 +889,13 @@ describe('SlackHandler — work a summary left unfinished', () => {
 
     it('takes a child’s end first: its wake carries the result', async () => {
       handler.setEpicStarts({ refusal: () => undefined, record: () => undefined, waking: () => true });
-      const ended = waits();
+      const heard: unknown[] = [];
+      handler.setChainSettledListener((_key, outcome) => void heard.push(chainEndOf(outcome)));
       await send();
       await settle();
       expect(handed).toHaveLength(0);
-      // … and hears of its own chain's end, which starts that wake.
-      expect(ended).toHaveBeenCalledTimes(1);
+      // … which its own chain's end starts. The work is not over by that, so there is no end in it.
+      expect(heard).toEqual([undefined]);
     });
   });
 
@@ -952,12 +1003,11 @@ describe('SlackHandler — work a summary left unfinished', () => {
     it('holds that slot from its send to its turn: what comes in between does not take it', async () => {
       handler.setUserTaskQueue(queue);
       running = [];
-      const reserve = queue.reserveHostTurn.bind(queue);
-      vi.spyOn(queue, 'reserveHostTurn').mockImplementation((...args) => {
-        const held = reserve(...args);
+      const handle = handler.handleMessage;
+      handler.handleMessage = async (event: any, say: any) => {
         running = [other];
-        return held;
-      });
+        return handle(event, say);
+      };
       summary(REASON);
       stopSweep = handler.startUnfinishedWorkSweep(1_000_000);
       handler.continueUnfinishedWork(KEY);
@@ -1102,6 +1152,26 @@ describe('SlackHandler — work a summary left unfinished', () => {
   });
 
   describe('a restart', () => {
+    it('the end that was held back before it is still owed: a person sets the work aside before it goes on', async () => {
+      const queue = { waitingEntryFor: () => undefined, hasFreeSlot: () => false, mayGoOn: () => false };
+      setActiveUserTaskQueue({ queue: queue as any, limits: {} as any, release: () => undefined });
+      onTurn = () => void summary(REASON);
+      await send();
+      await settle();
+      // What the next process reads.
+      expect(saved.followUp.owed).toBe(true);
+      session = structuredClone(saved);
+      any.endsOwed.clear();
+      const ended = waits();
+      sweep();
+      await wait();
+      expect(ended).not.toHaveBeenCalled();
+      any.noteSessionStop(KEY, 'user-stop');
+      await wait();
+      expect(ended.mock.calls).toEqual([[KEY, { result: 'interrupted', reason: 'user-stop' }]]);
+      expect(session.followUp.owed).toBeUndefined();
+    });
+
     it('an open verdict is still open, and goes on', async () => {
       session = { ...session, followUp: { reason: REASON, at: 1, by: 'U_OWNER' } };
       onTurn = () => void summary();
@@ -1177,6 +1247,9 @@ describe('SlackHandler — work a summary left unfinished', () => {
         at('3', { pendingQuestion: { questions: [{ id: 'goal-stall' }], hostTurnId: 'host:k:4' } }),
         at('4', { pendingChoice: { turnId: 'model:7', question: { question: 'A or B?' } } }),
         at('5', { pendingChoice: { turnId: 'model:8', question }, waitingForChoice: true }),
+        // Damaged ones stop nothing.
+        at('6', { pendingQuestion: { questions: [null], hostTurnId: 'host:k:5' } }),
+        at('7', { pendingQuestion: { questions: 'x' }, pendingChoice: { turnId: 7, question } }),
       ];
       expect(handler.tellLeftWork()).toBe(3);
       await settle();

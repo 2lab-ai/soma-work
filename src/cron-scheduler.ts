@@ -76,7 +76,7 @@ export interface SyntheticMessageEvent {
   routeContext?: {
     skipAutoBotThread?: boolean;
     /** Main parity — a cron fire: the job owner's own stored prompt (on a node card it is the owner's turn). */
-    /** With `hostTurn`: another agent's words (its mail) — `MessageEvent.routeContext.othersWords`. */
+    /** Somebody else's words (an agent's mail, a prompt another edited) — `MessageEvent.routeContext.othersWords`. */
     othersWords?: boolean;
     cronFire?: boolean;
     /**
@@ -242,11 +242,12 @@ function activityMs(session: ConversationSession): number {
  * carries `cronRunsOnNode`; the planner keeps any other fire's new card on the main host.
  */
 function cronRoute(
-  job: Pick<CronJob, 'runOn' | 'projectId' | 'letIn'>,
+  job: Pick<CronJob, 'runOn' | 'projectId' | 'letIn' | 'editedByOther'>,
 ): NonNullable<SyntheticMessageEvent['routeContext']> {
   return {
     skipAutoBotThread: true,
     cronFire: true,
+    ...(job.editedByOther ? { othersWords: true } : {}),
     // A project's task runs on the main host.
     ...(job.runOn === 'node' && !job.projectId ? { cronRunsOnNode: true } : {}),
     ...(job.projectId && job.letIn ? { cronLetInBy: job.letIn.by } : {}),

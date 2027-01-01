@@ -128,7 +128,7 @@ describe('the follow-up survives a restart', () => {
   });
 
   it('an open one stays open, for whoever’s turn left it', () => {
-    const open = { reason: 'r', at: 5, by: 'U2' };
+    const open = { reason: 'r', at: 5, by: 'U2', owed: true };
     expect(restoreWith(open)?.followUp).toEqual(open);
     expect(restoreWith({ reason: 'r', at: 5, by: 7, cut: 'x' })?.followUp).toEqual({ reason: 'r', at: 5 });
   });
@@ -158,13 +158,13 @@ describe('the follow-up survives a restart', () => {
   });
 
   it('the automatic runs keep their count, so a blocked task does not start over with every deploy', () => {
-    const runs = { since: 3, runs: 2, reason: 'r', same: 1, by: 'U2' };
+    const runs = { since: 3, runs: 2, reason: 'r', same: 1, by: 'U2', goal: 'g1' };
     expect(restoreWith(undefined, runs)?.autoContinue).toEqual(runs);
     expect(restoreWith(undefined, { ...runs, told: ['r'] })?.autoContinue).toEqual({ ...runs, told: ['r'] });
     for (const junk of [undefined, 'x', {}, { since: 1 }, { since: 'a', runs: 1 }, { since: 1, runs: -1 }]) {
       expect(restoreWith(undefined, junk)?.autoContinue).toBeUndefined();
     }
-    expect(restoreWith(undefined, { since: 1, runs: 1, same: 'x', by: 7, told: 7 })?.autoContinue).toEqual({
+    expect(restoreWith(undefined, { since: 1, runs: 1, same: 'x', by: 7, goal: 7, told: 7 })?.autoContinue).toEqual({
       since: 1,
       runs: 1,
     });

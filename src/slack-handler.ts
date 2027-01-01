@@ -2126,8 +2126,8 @@ export class SlackHandler {
           if (last) this.releaseDeferredGoalDriver(sessionKey, last);
           // Z 2026-12-18 — this drain's chain ended too (it reaches no `noteChainSettled`).
           this.closeChain(sessionKey);
-          if (!last || dispatcher.isBusy(sessionKey)) return;
-          const end = this.settleUnfinishedWork(sessionKey, last.outcome, last.turnEpoch);
+          if (!last || dispatcher.isBusy(sessionKey) || this.isOutrun(sessionKey, last.turnEpoch)) return;
+          const end = this.settleUnfinishedWork(sessionKey, last.outcome);
           if (end !== last.outcome) this.tellChainEnd(sessionKey, end);
         })
         .catch((error) =>
@@ -3902,7 +3902,8 @@ export class SlackHandler {
       const stoppedRun =
         event.routeContext?.hostTurn === true &&
         !!event.text?.startsWith(FOLLOW_UP_TURN_TEXT_PREFIX) &&
-        (preparedSession.lastPersonStopAtMs ?? 0) >= Number(event.ts) * 1000;
+        // A stop is known to the millisecond, the run's own number beyond it.
+        (preparedSession.lastPersonStopAtMs ?? 0) >= Math.floor(Number(event.ts) * 1000);
       if (stoppedRun || this.stoppedWhilePreparing(preparedSession, preparingSinceStop)) {
         this.requestCoordinator.removeController(sessionResult.sessionKey, sessionResult.abortController);
         this.releaseStoppedPreparation(sessionResult.sessionKey, preparedSession);
@@ -8933,23 +8934,40 @@ export class SlackHandler {
         this.logger.warn('User task queue release hook raised', { error: (error as Error)?.message ?? String(error) });
       }
     }
-    if (!outcome || this.followupDispatcher?.isBusy(sessionKey)) return;
+    if (!outcome || this.followupDispatcher?.isBusy(sessionKey) || this.isOutrun(sessionKey, turnEpoch)) return;
     // The chain is over: work its Executive Summary left unfinished goes on at once, in the slot it just held — then this
     // is no end for whoever waits for the work, but they hear that the chain is over: an epic's wake is done with it, and
     // a project's chat has nothing to catch up on after a restart.
-    this.tellChainEnd(sessionKey, this.settleUnfinishedWork(sessionKey, outcome, turnEpoch));
+    this.tellChainEnd(sessionKey, this.settleUnfinishedWork(sessionKey, outcome));
+  }
+
+  /** A newer run came after this one while its end was written up: what it says is not of the work as it is now. */
+  private isOutrun(slotKey: string, turnEpoch: number | undefined): boolean {
+    const newest = this.followupDispatcher?.snapshot?.(slotKey)?.turnEpoch;
+    return turnEpoch !== undefined && newest !== undefined && turnEpoch < newest;
   }
 
   /** A chain that is over while its work goes on: `chainEndOf` reads no end in it. */
   private static readonly WORK_GOES_ON: RunReport['outcome'] = { result: 'blocked', reason: 'unfinished work goes on' };
 
-  /** The sessions whose last chain was told so, until their work has an end ({@link tellOwedEnds}). */
+  /**
+   * The sessions whose last chain was told so, until their work has an end ({@link tellOwedEnds}). Saved with the warning
+   * (`followUp.owed`): a restart does not change that the end is still to come.
+   */
   private readonly endsOwed = new Set<string>();
 
   private tellChainEnd(sessionKey: string, outcome: RunReport['outcome']): void {
     const key = this.canonicalFollowupKey(sessionKey);
-    if (outcome === SlackHandler.WORK_GOES_ON) this.endsOwed.add(key);
-    else if (chainEndOf(outcome)) this.endsOwed.delete(key);
+    const goesOn = outcome === SlackHandler.WORK_GOES_ON;
+    if (goesOn || chainEndOf(outcome)) {
+      if (goesOn) this.endsOwed.add(key);
+      else this.endsOwed.delete(key);
+      const followUp = this.claudeHandler.getSessionByKey?.(key)?.followUp;
+      if (followUp && goesOn !== (followUp.owed === true)) {
+        followUp.owed = goesOn || undefined;
+        this.claudeHandler.saveSessions?.();
+      }
+    }
     try {
       this.chainSettledListener?.(sessionKey, outcome);
     } catch (error) {
@@ -11672,22 +11690,16 @@ export class SlackHandler {
    * verdict stays as it is, and the next look tries again within the limits.
    *
    * Returns the chain's end as whoever waits for the work is to hear it: none while the work goes on
-   * ({@link WORK_GOES_ON}), and where it was left unfinished no success. `turnEpoch`: the chain's last run. One that a
-   * newer run came after (its own end took long to write up) says nothing of what that one left.
+   * ({@link WORK_GOES_ON}), and where it was left unfinished no success.
    */
-  private settleUnfinishedWork(
-    slotKey: string,
-    reported: RunReport['outcome'],
-    turnEpoch?: number,
-  ): RunReport['outcome'] {
-    const newest = this.followupDispatcher?.snapshot?.(slotKey)?.turnEpoch;
-    if (turnEpoch !== undefined && newest !== undefined && turnEpoch < newest) return reported;
+  private settleUnfinishedWork(slotKey: string, reported: RunReport['outcome']): RunReport['outcome'] {
     const sessionKey = this.canonicalFollowupKey(slotKey);
+    const run = this.unfinishedRuns.delete(sessionKey);
     // Until now its card stood in RUNNING.
-    if (this.unfinishedRuns.delete(sessionKey)) this.claudeHandler.broadcastSessionUpdate?.();
+    if (run) this.claudeHandler.broadcastSessionUpdate?.();
     const session = this.claudeHandler.getSessionByKey?.(sessionKey);
     if (!session) return reported;
-    const outcome = SlackHandler.outcomeOfWork(session, reported);
+    const outcome = SlackHandler.outcomeOfWork(session, reported, run);
     const end = chainEndOf(outcome)?.outcome;
     if (SlackHandler.isGoalResumeFailure(outcome) || end === 'failed' || end === 'cancelled')
       this.closeVerdict(session);
@@ -11698,11 +11710,17 @@ export class SlackHandler {
 
   /**
    * What came of the work of a run that is reported `safe`: that also names a turn that ended on an SDK error which did
-   * not throw (max turns), and a compaction whose replay, run from its teardown, was stopped by a person.
+   * not throw (max turns), and a compaction whose replay, run from its teardown, was stopped by a person. `run`: an
+   * automatic run, which did not do the work when its answer was cut off.
    */
-  private static outcomeOfWork(session: ConversationSession, reported: RunReport['outcome']): RunReport['outcome'] {
+  private static outcomeOfWork(
+    session: ConversationSession,
+    reported: RunReport['outcome'],
+    run: boolean,
+  ): RunReport['outcome'] {
     if (reported.result !== 'safe') return reported;
     if (session.lastTurnError) return { result: 'error', reason: session.lastTurnError.text };
+    if (run && session.turnEndedWell === false) return { result: 'error', reason: 'its answer was cut off' };
     return stoppedByPersonSinceTurnStart(session) ? { result: 'interrupted', reason: 'user-stop' } : reported;
   }
 
@@ -11729,9 +11747,9 @@ export class SlackHandler {
   }
 
   /**
-   * {@link continueUnfinishedWork}, and what came of it: the work goes on, now or once there is room for it; it is left
-   * unfinished, to a person too (how whoever waits for it hears that, from the chain's end); or it is `held` — nothing is
-   * unfinished, or something else is the next to act.
+   * {@link continueUnfinishedWork}, and what came of it: the work goes on — now, once there is room for it, or with what
+   * else acts next; it is left unfinished, to a person too (how whoever waits for it hears that, from the chain's end);
+   * or it is `held` — nothing is unfinished, or the card is out of play.
    */
   private goOnUnfinished(
     sessionKey: string,
@@ -11740,10 +11758,9 @@ export class SlackHandler {
     try {
       const session = this.claudeHandler.getSessionByKey(sessionKey);
       if (!session?.channelId || !session.threadTs || !hasOpenVerdict(session)) return 'held';
-      // A session with an active goal goes on by its loop, which starts once the chain end is over.
-      if (opts.ownSlot && session.goal?.status === 'active') return 'held';
       const step = nextStep(session, { hostActs: this.hostActsOn(sessionKey), now: Date.now() });
       if (!step) return 'held';
+      if ('wait' in step) return 'goes-on';
       const unfinished = (reason: string): RunReport['outcome'] => ({
         result: 'error',
         reason: `left unfinished: ${reason}`,
@@ -11758,6 +11775,8 @@ export class SlackHandler {
           return opts.ownSlot || this.endsOwed.has(sessionKey) ? unfinished(step.reason) : 'held';
         }
       }
+      // A session with an active goal goes on by its loop, which starts once the chain end is over.
+      if (opts.ownSlot && session.goal?.status === 'active') return 'goes-on';
       // The next start finds the verdict open.
       if (this.isShuttingDown()) return 'goes-on';
       if ('leave' in step) {
@@ -11821,7 +11840,7 @@ export class SlackHandler {
       if (session.kind === 'epic') this.epicStarts?.record(session);
       noteRunStarted(session, step);
       this.claudeHandler.saveSessions();
-      this.tellUnfinishedWork(sessionKey, (lang) => runNotice(lang, step));
+      this.tellUnfinishedWork(sessionKey, (lang) => runNotice(lang, step), { progress: true });
       const event = {
         type: 'message',
         user: session.ownerId,
@@ -11856,6 +11875,9 @@ export class SlackHandler {
    */
   startUnfinishedWorkSweep(everyMs = 5_000, recovering: () => boolean = () => false): () => void {
     const cut = this.resumedByBoot();
+    for (const [key, session] of this.claudeHandler.getSessionRegistry().getAllSessions()) {
+      if (session.followUp?.owed && hasOpenVerdict(session)) this.endsOwed.add(key);
+    }
     const look = () => {
       this.sweepUnfinishedWork(recovering() ? cut : undefined);
       this.tellOwedEnds();
@@ -11885,7 +11907,8 @@ export class SlackHandler {
     for (const key of this.endsOwed) {
       try {
         const session = this.claudeHandler.getSessionByKey(key);
-        if (session && (hasOpenVerdict(session) || this.isChainOpen(key) || this.hostActsOn(key))) continue;
+        const hostActs = !!session && this.hostActsOn(key);
+        if (hostActs || this.isChainOpen(key) || nextStep(session, { hostActs, now: Date.now() })) continue;
         this.tellChainEnd(key, { result: 'interrupted', reason: 'user-stop' });
       } catch (error) {
         this.logger.warn('The end of unfinished work was not told — the next look tries again', {
@@ -11968,17 +11991,19 @@ export class SlackHandler {
     const cutTurns = new Set((this.claudeHandler.getCrashRecoveredSessions?.() ?? []).map((each) => each.sessionKey));
     for (const [key, session] of this.claudeHandler.getSessionRegistry().getAllSessions()) {
       const { followUp, actionPanel } = session;
-      const isOld = (asked: unknown): boolean =>
-        !!(asked as { questions?: Array<{ id?: string }> } | undefined)?.questions?.some(
-          ({ id }) => id === 'follow-up-next',
-        );
+      // As saved: a damaged panel is no old question, and stops nothing.
+      const isOld = (asked: unknown): boolean => {
+        const items = (asked as { questions?: unknown } | null | undefined)?.questions;
+        return Array.isArray(items) && items.some((item) => item?.id === 'follow-up-next');
+      };
       const question = actionPanel?.pendingQuestion as { hostTurnId?: string } | undefined;
       const choice = actionPanel?.pendingChoice;
+      const ofHost = (turnId: unknown): turnId is string => typeof turnId === 'string' && turnId.startsWith('host:');
       // Its form was saved piece by piece: a bot that died in between left only the first of these.
       const asked =
-        choice?.turnId?.startsWith('host:') && isOld(choice.question)
-          ? choice.turnId
-          : isOld(question)
+        ofHost(choice?.turnId) && isOld(choice?.question)
+          ? choice?.turnId
+          : ofHost(question?.hostTurnId) && isOld(question)
             ? question?.hostTurnId
             : undefined;
       const cut = followUp?.cut === true && !resumed.has(key);
@@ -11998,18 +12023,32 @@ export class SlackHandler {
     return found;
   }
 
-  /** A notice about the automatic runs, in its owner's language: in the thread, and in the card's conversation. */
-  private tellUnfinishedWork(sessionKey: string, notice: (lang: DisplayLang) => string): void {
+  /**
+   * A notice about the automatic runs, in its owner's language: in the card's conversation, and in the thread — of
+   * `progress` only where the thread's verbosity shows any.
+   */
+  private tellUnfinishedWork(
+    sessionKey: string,
+    notice: (lang: DisplayLang) => string,
+    { progress = false }: { progress?: boolean } = {},
+  ): void {
     const session = this.claudeHandler.getSessionByKey(sessionKey);
     if (!session) return;
     const text = notice(displayLangOf(userSettingsStore.getUserSettings(session.ownerId)?.displayLanguage));
-    recordSessionNotice(session, text, { sessionKey });
     const threadTs = session.threadRootTs || session.threadTs;
-    if (!session.channelId || !threadTs) return;
     // In its reader's language already, around someone's own words: the Slack boundary translates nothing more in it.
-    this.show('unfinished work notice', () =>
-      runWithDisplayLang('ko', () => this.slackApi.postSystemMessage(session.channelId, text, { threadTs })),
-    );
+    const post = async () => {
+      if (!session.channelId || !threadTs) return;
+      await runWithDisplayLang('ko', () => this.slackApi.postSystemMessage(session.channelId, text, { threadTs }));
+    };
+    if (progress) {
+      this.show('unfinished work notice', () =>
+        announceSessionNotice(session, OutputFlag.STATUS_MESSAGE, text, post, { sessionKey }),
+      );
+      return;
+    }
+    recordSessionNotice(session, text, { sessionKey });
+    this.show('unfinished work notice', post);
   }
 
   /** .prd/36 D8 — the session waits on the host: its work-queue entry waits, or a hand-off it asked for runs. */

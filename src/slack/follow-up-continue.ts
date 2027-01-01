@@ -162,7 +162,8 @@ const isOpenTask = (a: { status?: string; optional?: boolean }): boolean => a.st
 
 /**
  * The person has the word, or took the work out of the agent's hands since they last wrote: something is asked of
- * them, a required task was handed to them, they stopped the work, or they set its goal aside.
+ * them (by the goal loop at its limits too), a required task was handed to them, they stopped the work, or they set its
+ * goal aside.
  */
 function personHolds(session: UnfinishedSession): boolean {
   const panel = session.actionPanel;
@@ -170,6 +171,8 @@ function personHolds(session: UnfinishedSession): boolean {
   if (session.taskPlan?.state === 'awaiting') return true;
   const since = session.autoContinue?.since ?? 0;
   if ((session.lastPersonStopAtMs ?? -1) >= since) return true;
+  const phase = phaseOf(session.goal)?.kind;
+  if (phase === 'asking' || phase === 'stopped') return true;
   if (session.userActions?.some((a) => isOpenTask(a) && (a.createdAt ?? 0) >= since)) return true;
   return [session.goal, ...(session.goalPaused ?? [])].some(
     (goal) => goal?.status === 'paused' && (goal.updatedAt ?? 0) >= since,
@@ -183,12 +186,12 @@ function outOfPlay(session: UnfinishedSession): boolean {
   );
 }
 
-/** A turn runs, or something is about to act: the goal loop (or its own question and limits), an armed error retry. */
+/** A turn runs, or something is about to act: the goal loop, an armed error retry. */
 function somethingActs(session: UnfinishedSession, input: { hostActs: boolean; now: number }): boolean {
   if (input.hostActs || (session.activityState || 'idle') !== 'idle') return true;
   const phase = phaseOf(session.goal);
   if (phase) {
-    if (session.goal?.pendingEval || phase.kind === 'asking' || phase.kind === 'stopped') return true;
+    if (session.goal?.pendingEval) return true;
     if (phase.kind === 'retrying' && phase.until > input.now) return true;
   }
   const retryAt = Number(session.pendingRetryAt);
@@ -221,6 +224,11 @@ export interface LeaveStep {
   reason: string;
 }
 
+/** Something acts already: a turn, or the host is about to start one. That takes the work, and tells its end. */
+export interface WaitStep {
+  wait: true;
+}
+
 /** An environment user (`src/env-users.ts`): each run of it needs an admin's approval. No Slack id has this shape. */
 const isEnvironment = (ownerId: string | undefined): boolean => ownerId?.startsWith('env:') === true;
 
@@ -232,15 +240,16 @@ export function hasOpenVerdict(session: Pick<UnfinishedSession, 'followUp'> | un
 
 /**
  * What comes after a stop that left work unfinished: the next run, the end of the runs, work that is not the host's to
- * go on with, or nothing now — no open verdict, or something acts already. `hostActs`: a turn runs, or the host is about
- * to act.
+ * go on with, something else that acts first, or nothing — no open verdict, or work that is out of play. `hostActs`: a
+ * turn runs, or the host is about to act.
  */
 export function nextStep(
   session: UnfinishedSession | undefined,
   input: { hostActs: boolean; now: number },
-): RunStep | StopStep | LeaveStep | undefined {
+): RunStep | StopStep | LeaveStep | WaitStep | undefined {
   if (!session || !hasOpenVerdict(session)) return undefined;
-  if (outOfPlay(session) || somethingActs(session, input)) return undefined;
+  if (outOfPlay(session)) return undefined;
+  if (somethingActs(session, input)) return { wait: true };
   const { ownerId } = session;
   const { reason = '', by } = session.followUp ?? {};
   const { runs = 0, reason: lastReason, same: lastSame = 0, by: wroteLast } = session.autoContinue ?? {};
@@ -276,12 +285,14 @@ export function noteRunsEnded(session: object, step: StopStep): boolean {
 
 /**
  * Whether a message is a person's word, so that the automatic runs count from it: their own (`saidBy`), one the project's
- * chat passes on for them (`personsOrder`), or their cron job's fire. Everything else is not, also when it runs as a
- * person: a host turn, an epic's instruction to its child, one the project's chat gave by itself. These would start the
- * count again for ever. A sender that forgets its mark is not counted as a person: the runs end.
+ * chat passes on for them (`personsOrder`), or their cron job's fire, unless somebody else worded it (`othersWords`).
+ * Everything else is not, also when it runs as a person: a host turn, an epic's instruction to its child, one the
+ * project's chat gave by itself. These would start the count again for ever. A sender that forgets its mark is not
+ * counted as a person: the runs end.
  */
 export function isWord(event: TurnEvent): boolean {
-  const { cronFire, hostTurn, personsOrder } = event.routeContext ?? {};
+  const { cronFire, hostTurn, personsOrder, othersWords } = event.routeContext ?? {};
+  if (othersWords) return false;
   return cronFire === true || (!event.synthetic && !hostTurn && !!(event.saidBy || personsOrder));
 }
 
@@ -295,6 +306,7 @@ interface TurnEvent {
     personsOrder?: boolean;
     othersWords?: boolean;
     goalOpeningId?: string;
+    goalContinuation?: boolean;
   };
 }
 
@@ -306,21 +318,24 @@ interface TurnEvent {
  */
 export function noteTurnFor(session: object, event: TurnEvent, now: number): void {
   const s = session as UnfinishedSession;
-  const { cronFire, hostTurn, personsOrder, othersWords, goalOpeningId } = event.routeContext ?? {};
-  // A goal's first turn carries no signature of its own: the goal has it (`noteGoalSigner`).
-  const personsGoal = !!goalOpeningId && goalOpeningId === s.goal?.goalId && !!s.goal.signedBy;
-  const signed = !!event.saidBy || cronFire || personsOrder || personsGoal;
+  const { cronFire, hostTurn, personsOrder, othersWords, goalOpeningId, goalContinuation } = event.routeContext ?? {};
+  const before = s.autoContinue;
+  // A goal's turns carry no signature: the goal has it (`noteGoalSigner`). They are its signer's work, whoever let it
+  // start, and its start is their word, once — the loop opens the next goal with a turn like any other of its.
+  const goal = goalContinuation || (goalOpeningId && goalOpeningId === s.goal?.goalId) ? s.goal : undefined;
+  const signer = goal?.signedBy;
   const wrote = cronFire || (!event.synthetic && !hostTurn) ? (event.saidBy ?? event.user) : undefined;
-  const by = othersWords ? 'agent' : signed || wrote !== s.ownerId || !s.autoContinue?.by ? wrote : undefined;
-  if (isWord(event) || personsGoal) noteUserWord(s, now);
-  if (by) s.autoContinue = { since: 0, runs: 0, ...s.autoContinue, by };
+  const signed = !!event.saidBy || cronFire || personsOrder;
+  const by = othersWords ? 'other' : (signer ?? (signed || wrote !== s.ownerId || !before?.by ? wrote : undefined));
+  if (isWord(event) || (signer && goal?.goalId !== before?.goal)) noteUserWord(s, now);
+  if (by) s.autoContinue = { since: 0, runs: 0, ...s.autoContinue, by, ...(signer ? { goal: goal?.goalId } : {}) };
 }
 
 /** A person spoke (or let their goal act again): the automatic runs count from here. */
 export function noteUserWord(session: object | undefined, now: number): void {
   const s = session as UnfinishedSession | undefined;
-  const by = s?.autoContinue?.by;
-  if (s) s.autoContinue = { since: now, runs: 0, ...(by ? { by } : {}) };
+  const { by, goal } = s?.autoContinue ?? {};
+  if (s) s.autoContinue = { since: now, runs: 0, ...(by ? { by } : {}), ...(goal ? { goal } : {}) };
 }
 
 /** The verdict is handled ({@link voidFollowUp}). True when it was open. */

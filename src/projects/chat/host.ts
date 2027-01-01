@@ -9,6 +9,7 @@ import type { PendingApproval } from 'somalib/permission/shared-store';
 import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
 import type { SessionArtifact } from '../../conversation/artifacts';
 import type { DashboardNewTaskProvider, KanbanSession } from '../../conversation/dashboard';
+import { unfinishedRunOf } from '../../conversation/instruction-history';
 import { type NewTaskContext, NewTaskError } from '../../conversation/new-task';
 import type { DashboardPermissionRequest } from '../../conversation/permission-prompts';
 import { isPrivateTask } from '../../conversation/task-visibility';
@@ -395,7 +396,9 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     lastSaid: async (taskId) => {
       const conversationId = conversationOf(taskId);
       if (!conversationId) return [];
-      const turns = (await deps.readTurns(conversationId)).filter((turn) => turn.role === 'user' && !turn.compact);
+      const turns = (await deps.readTurns(conversationId)).filter(
+        (turn) => turn.role === 'user' && !turn.compact && !unfinishedRunOf(turn.rawContent),
+      );
       return turns.slice(-SAID_SHOWN).map((turn) => ({
         at: turn.timestamp,
         by: turn.origin?.by === 'system' ? 'the bot' : turn.userId ? deps.nameOf(turn.userId) : 'someone',

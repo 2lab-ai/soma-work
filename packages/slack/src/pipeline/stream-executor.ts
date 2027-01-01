@@ -3349,6 +3349,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // terminal result: marked before the save of the idle state, so that a restart reads it too.
       const endedWell = !hasSdkError && streamResult.resultHealthy === true;
       if (!endedWell) voidFollowUp(session);
+      session.turnEndedWell = endedWell;
 
       // Update reaction based on whether user choice is pending.
       // A choice this turn asked can already be answered before the turn ends

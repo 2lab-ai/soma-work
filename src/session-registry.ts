@@ -220,7 +220,7 @@ const ACTIVE_KEY_BY_RESOURCE: Record<SessionResourceType, keyof SessionLinks> = 
 function restoreFollowUp(v: unknown): ConversationSession['followUp'] {
   if (!v || typeof v !== 'object') return undefined;
   // `askedAt`: a record from when the host asked what to do next — that question was this verdict's step.
-  const { reason, at, by, handledAt, askedAt, cut } = v as Record<string, unknown>;
+  const { reason, at, by, handledAt, askedAt, cut, owed } = v as Record<string, unknown>;
   if (typeof reason !== 'string' || reason.trim() === '' || typeof at !== 'number' || !Number.isFinite(at)) {
     return undefined;
   }
@@ -231,6 +231,7 @@ function restoreFollowUp(v: unknown): ConversationSession['followUp'] {
     ...(typeof by === 'string' && by ? { by } : {}),
     ...(handled !== undefined ? { handledAt: handled } : {}),
     ...(cut === true ? { cut: true as const } : {}),
+    ...(owed === true ? { owed: true as const } : {}),
   };
 }
 
@@ -240,7 +241,7 @@ function restoreFollowUp(v: unknown): ConversationSession['followUp'] {
  */
 function restoreAutoContinue(v: unknown): ConversationSession['autoContinue'] {
   if (!v || typeof v !== 'object') return undefined;
-  const { since, runs, reason, same, by, told } = v as Record<string, unknown>;
+  const { since, runs, reason, same, by, goal, told } = v as Record<string, unknown>;
   const count = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
   if (!count(since) || !count(runs)) return undefined;
   return {
@@ -249,6 +250,7 @@ function restoreAutoContinue(v: unknown): ConversationSession['autoContinue'] {
     ...(typeof reason === 'string' ? { reason } : {}),
     ...(count(same) ? { same } : {}),
     ...(typeof by === 'string' && by ? { by } : {}),
+    ...(typeof goal === 'string' && goal ? { goal } : {}),
     ...(Array.isArray(told) ? { told: told.filter((t): t is string => typeof t === 'string') } : {}),
   };
 }
