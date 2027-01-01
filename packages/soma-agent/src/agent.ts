@@ -725,10 +725,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
     string,
     SeenRun & {
       readonly record: Parameters<typeof ledger.record>[0];
-      /** What of `noted` stands in the record. */
-      written?: ReadonlyMap<number, string>;
-      /** The last write failed: the record does not count as whole until one goes well. */
-      unwritten?: boolean;
       /** End the CLI now, if it still runs; its executor ends what it has started. */
       readonly end: (reason: string) => void;
       /** The log has said that it cannot be written. */
@@ -739,15 +735,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
   const keepNoted = (runId: string) => {
     const run = cliRuns.get(runId);
     if (!run) return;
-    // Those that are there: a long turn has started thousands. Written again only for one the record does not name.
-    const living = [...run.noted].filter(([pid]) => isThere(pid));
-    if (!run.unwritten && living.every(([pid, started]) => run.written?.get(pid) === started)) return;
     try {
-      ledger.addNoted({ ...run.record, noted: living });
-      run.written = new Map(living);
-      run.unwritten = false;
+      // Those that are there: a long turn has started thousands.
+      ledger.addNoted({ ...run.record, noted: [...run.noted].filter(([pid]) => isThere(pid)) });
     } catch (error) {
-      run.unwritten = true;
       const tell = run.told ? () => undefined : log;
       run.told = true; // Once: on a disk that is full this comes back with every helper.
       tell(`turn ${run.record.turnId}: cannot add what its CLI had started to its record: ${(error as Error).message}`);
