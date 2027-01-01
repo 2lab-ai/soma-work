@@ -650,7 +650,10 @@ export class ChatStore {
    * itself because of them.
    */
   ordersFor(turnId: string, runId: string, postIds: readonly string[]): ChatOrder[] {
-    return this.triedFor(turnId, runId, postIds).filter((order) => order.state !== 'refused');
+    return this.triedFor(turnId, runId, postIds).filter(
+      // A press on a suggestion is its presser's own, and its title may say what the writer of the post may not know.
+      (order) => order.state !== 'refused' && !order.runId.startsWith('press:'),
+    );
   }
 
   /** … and what it gave in vain: that it had read something private then still holds. */

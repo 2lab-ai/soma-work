@@ -482,8 +482,9 @@ function tsGiveBack(taskId, item, why, byHand) {
   });
   if (there && _ts.at === taskId) {
     // Shown too: the next letter here stores what is in the field.
-    if (now !== text) box.value = now;
-    _ts.base = now;
+    // Not what they write anew by hand: that keeps its own words, and with them its number.
+    if (now !== text && !byHand) box.value = now;
+    _ts.base = byHand ? text : now;
   } else if (there) {
     _ts.drafts[taskId].text = now;
     _ts.drafts[taskId].stored = true;

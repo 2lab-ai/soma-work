@@ -558,6 +558,23 @@ describe('what is written while it answers is not lost (O22)', () => {
     expect(arrived).toEqual([]);
   });
 
+  it('nor once the model is gone', async () => {
+    let first = (_sent: OrderSent) => {};
+    startTask = () => new Promise((resolve) => (first = resolve));
+    script = async ({ call }) => {
+      for (const name of ['A', 'B']) void call('start_task', { title: name, context: '' });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      throw new Error('the model is away');
+    };
+    await say('do A and B');
+    await settle(LOOK_AGAIN_MS);
+    startTask = undefined;
+    first({ state: 'refused', message: 'no' });
+    await settle(LOOK_AGAIN_MS);
+    expect(chats.chat(project.id).read().orders).toHaveLength(1);
+    expect(arrived).toEqual([]);
+  });
+
   it('an answer that stood in line is not given to the question that came instead', async () => {
     put('a');
     let first = (_sent: OrderSent) => {};
@@ -1306,14 +1323,14 @@ describe('private tasks (O17, S12)', () => {
       ['they are two sentences, one of them in quotes', { words: 'Call it "Ready." Add the footer.' }, 'all_of_it'],
       ['they say that they are private', { words: 'For the private review only, the budget is 5.' }, 'private'],
       ['they leave out that their sentence says so', { words: 'the deal will cost $9m.' }, 'whole sentences'],
-      ['the heading over them says so', { words: '- We sell in May.' }, 'private'],
-      ['the heading over their list says so, with a line between', { words: '- It costs five.' }, 'private'],
-      ['a heading in another form says so', { words: '- We hire Kim.' }, 'private'],
-      ['the heading over a part of its section says so', { words: '- Our offer is $9m.' }, 'private'],
-      ['the line over them says not to pass it on', { words: '계약 금액은 5억 원입니다.' }, 'private'],
-      ['a heading with a line under it says so', { words: 'We move to Busan.' }, 'private'],
-      ['a word alone over them says so', { words: '사무실을 옮깁니다.' }, 'private'],
-      ['they leave out the heading over them', { words: '- It stays with us.' }, 'heading'],
+      ['the heading over them says so', { words: '- We sell in May.' }, 'headings'],
+      ['the heading over their list says so, with a line between', { words: '- It costs five.' }, 'headings'],
+      ['a heading in another form says so', { words: '- We hire Kim.' }, 'headings'],
+      ['the heading over a part of its section says so', { words: '- Our offer is $9m.' }, 'headings'],
+      ['the line over them says not to pass it on', { words: '계약 금액은 5억 원입니다.' }, 'headings'],
+      ['a heading with a line under it says so', { words: 'We move to Busan.' }, 'headings'],
+      ['a word alone over them says so', { words: '사무실을 옮깁니다.' }, 'headings'],
+      ['they leave out the heading over them', { words: '- It stays with us.' }, 'headings'],
       ['they leave out a condition after a dash', { words: 'Send “Approved.”' }, 'whole sentences'],
       ['they leave out what is said of a quote in Korean', { words: '이렇게 보내: "승인됨."' }, 'whole sentences'],
       ['they say so with hyphens', { words: 'Off-the-record: we sell.' }, 'private'],
@@ -1352,17 +1369,20 @@ describe('private tasks (O17, S12)', () => {
       expect(arrived).toEqual([]);
     });
 
-    it.each(['- Paint it blue.', '- Add a footer.'])('a line under a heading for all: %s', async (words) => {
-      const both = 'Private:\n\n- It costs five.\n\nPublic:\n- Paint it blue.\n- Add a footer.';
-      expect((await calls('instruct_task', { task: 'open', context: '', words }, {}, both)).ok).toBe(true);
-      expect(arrived.map(({ order }) => order.words)).toEqual([words]);
+    it.each([
+      ['- Paint it blue.', 'Private:\n- It costs five.\n\nPublic:\n- Paint it blue.'],
+      ['### Draft\n- We hire Kim.', '## HR only\n### Draft\n- We hire Kim.'],
+      ['The offer is $9m.', 'Do not forward\nThe offer is $9m.'],
+    ])('nor from below any heading, whatever it says: %s', async (words, both) => {
+      const given = await calls('instruct_task', { task: 'open', context: '', words }, {}, both);
+      expect(given.why).toContain('message of its own');
+      expect(arrived).toEqual([]);
     });
 
-    it('a section with its heading, beside one that is private', async () => {
-      const both = '## Private\nFor leadership only.\n\n### Offer\n- It is $9m.\n\n## Site\n- Paint it blue.';
-      const words = '## Site\n- Paint it blue.';
+    it('what stands above the first heading goes', async () => {
+      const words = 'Paint the page blue.';
+      const both = `${words}\n\n## Private\n- It costs five.`;
       expect((await calls('instruct_task', { task: 'open', context: '', words }, {}, both)).ok).toBe(true);
-      expect(arrived.map(({ order }) => order.words)).toEqual([words]);
     });
 
     it('not all of a message that a private task was given in vain: its thread may show it', async () => {
@@ -1468,6 +1488,83 @@ describe('private tasks (O17, S12)', () => {
       await settle(LOOK_AGAIN_MS);
       expect(next.why).toContain('private task');
       expect(arrived.map(({ order }) => order.taskId)).toEqual(['open', 'secret']);
+    });
+
+    it('nor while an earlier start of the same message is on its way to nobody knows where', async () => {
+      let first = (_sent: OrderSent) => {};
+      startTask = () => new Promise((resolve) => (first = resolve));
+      script = async ({ call }) => {
+        void call('start_task', { title: 'Hush', context: '' });
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        throw new Error('the model is away');
+      };
+      const id = chats.say(project, { userId: OWNER, text: WORDS })?.post.id as string;
+      await settle(LOOK_AGAIN_MS);
+      let next: { why?: string } = {};
+      script = async ({ call }) => {
+        next = await call('instruct_task', { task: 'open', context: '' });
+        return 'ok';
+      };
+      chats.sayAgain(project.id, id);
+      await settle(LOOK_AGAIN_MS);
+      expect(next.why).toContain('on its way');
+      expect(arrived).toEqual([]);
+      first({ state: 'refused', message: 'no' });
+    });
+
+    it('what follows from a task knows every message the work came from', async () => {
+      put('next');
+      let go = () => {};
+      script = () => new Promise((resolve) => (go = () => resolve('ok')));
+      await say('wait');
+      script = async ({ call }) => {
+        await call('instruct_task', { task: 'open', context: '' });
+        return 'ok';
+      };
+      const ids = ['Paint it blue.', 'Add a footer.'].map(
+        (text) => chats.say(project, { userId: OWNER, text })?.post.id as string,
+      );
+      go();
+      await settle(LOOK_AGAIN_MS);
+      script = async ({ call }) => {
+        await call('instruct_task', { task: 'next', context: '', after_task: 'open' });
+        return 'ok';
+      };
+      await ended('open');
+      await settle(NEWS_QUIET_MS);
+      expect(arrived.map(({ order }) => [order.taskId, order.posts])).toEqual([
+        ['open', ids],
+        ['next', ids],
+      ]);
+    });
+
+    it('a guest who tries again does not read what the owner called their own follow-up', async () => {
+      vault.allow(project.id, { userId: GUEST, by: OWNER });
+      project = vault.get(project.id) as Project;
+      script = async ({ call }) => {
+        await call('instruct_task', { task: 'open', context: '' });
+        throw new Error('the model is away');
+      };
+      const id = chats.say(project, { userId: GUEST, text: 'Paint it blue.' })?.post.id as string;
+      await settle(LOOK_AGAIN_MS);
+      const title = 'Ask about the merger';
+      script = async ({ call }) => {
+        await call('suggest_tasks', { items: [{ title, context: '', task: 'secret', after_task: 'open' }] });
+        return 'Shall I?';
+      };
+      await ended('open');
+      await settle(NEWS_QUIET_MS);
+      const suggestion = written().flatMap((post) => post.suggestions ?? [])[0];
+      await chats.start(project, suggestion.id, OWNER);
+      let seen = '';
+      script = async ({ read, call }) => {
+        seen = read + JSON.stringify(await call('start_task', { title: 'More', context: '' }));
+        return 'ok';
+      };
+      chats.sayAgain(project.id, id);
+      await settle(LOOK_AGAIN_MS);
+      expect(seen).toContain('Paint it blue.');
+      expect(seen).not.toContain('merger');
     });
 
     it('nor when a pressed suggestion took it to the private one', async () => {

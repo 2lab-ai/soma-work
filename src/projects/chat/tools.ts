@@ -113,13 +113,15 @@ export class TurnTools {
     return byNumber({ tasks: this.tasks() }).get(taskId);
   }
 
+  /** What whoever gave it had read; and where it went or was to go itself, when that is private. */
+  private readBy({ about = [], read = [], hidden, taskId, threadKey, id }: ChatOrder): string[] {
+    return [...about, ...read, ...(hidden ? [taskId ?? threadKey ?? id] : [])];
+  }
+
   /** What an earlier run of this turn gave, or of the same words: the turn is told of it, and its post shows it. */
   recall(order: ChatOrder): void {
-    for (const name of [...(order.about ?? []), ...(order.read ?? [])]) this.about.add(name);
-    if (order.state === 'refused') {
-      if (order.hidden) this.unmade.add(order.threadKey ?? order.id);
-      return;
-    }
+    for (const name of this.readBy(order)) this.about.add(name);
+    if (order.state === 'refused') return;
     const task = this.scope.host.board(this.scope.project).tasks.find((each) => isOrderOf(order, each));
     if (task) this.meet(task);
     else if (order.hidden) this.unnamed.add(order.threadKey ?? order.id);
@@ -245,6 +247,19 @@ export class TurnTools {
     return seen ? reply({ ok: true, post: this.showPost(seen) }) : refuse('There is no such post here.');
   }
 
+  /** Kept before the model has the answer. An order that went is not called a failure because of it. */
+  private keepReads(tool: string): void {
+    const read = [...this.about, ...this.unnamed, ...this.unmade];
+    if (read.length <= this.kept) return;
+    try {
+      this.scope.reads?.(read);
+      this.kept = read.length;
+    } catch (error) {
+      if (!GIVES.has(tool)) throw error;
+      logger.error('What a turn has read was not kept', { projectId: this.scope.project.id, tool, error });
+    }
+  }
+
   private nameless(context: string): string {
     return withoutTaskIds(context, byNumber(this.scope.host.board(this.scope.project)).keys());
   }
@@ -275,8 +290,16 @@ export class TurnTools {
       this.limited = true;
       return `You have given ${OWN_ORDERS_MAX} instructions by yourself since a person last wrote. Stop, and tell the people what is open.`;
     }
-    const { rootPostId, words, files, lang } = order;
-    return { rootPostId, words, userId: order.userId, files, own: true, ...(lang ? { lang } : {}) };
+    const { rootPostId, words, files, lang, posts } = order;
+    return {
+      rootPostId,
+      words,
+      userId: order.userId,
+      files,
+      own: true,
+      ...(lang ? { lang } : {}),
+      ...(posts ? { posts } : {}),
+    };
   }
 
   /** What was given for the same words by a run of this turn that did not come to its end. */
@@ -315,10 +338,18 @@ export class TurnTools {
     /** When the question it answers was asked. */
     askedAt?: number;
   }): Promise<Answer> {
-    const { project, desk, host, runId, said } = this.scope;
+    const { project, chat, desk, host, runId, turnId, said } = this.scope;
     const { task, answers } = input;
     const root = this.root(input.afterTask);
     if (typeof root === 'string') return refuse(root);
+    if (task && said && !isPrivate(task)) {
+      // Of an earlier try of these words more may be known by now, or not yet where one of them goes.
+      const tried = chat.triedFor(turnId, runId, said.postIds);
+      for (const name of tried.flatMap((order) => this.readBy(order))) this.about.add(name);
+      if (tried.some(({ state, how, taskId, hidden }) => state === 'begun' && how === 'new' && !taskId && !hidden)) {
+        return refuse(ON_ITS_WAY);
+      }
+    }
     // The turn has read what not everyone there may know: nothing the model writes goes, only what the person wrote here.
     const read = [...this.about, ...this.unnamed, ...this.unmade];
     const alone = !!task && !!said && desk.readByOthers(project, read, task);
@@ -393,8 +424,8 @@ export class TurnTools {
         : { why: 'These are not the person’s words. Copy them exactly from one message of theirs.' };
     }
     const own = { text: part.text, postId: post.id, whole: part.whole };
-    if (saidPrivate(`${part.under}\n${part.text}`)) return { why: SAYS_PRIVATE };
-    if (part.bare) return { why: ITS_HEADING };
+    if (part.below) return { why: BELOW_HEADING };
+    if (saidPrivate(part.text)) return { why: SAYS_PRIVATE };
     if (!part.whole) return own;
     // A private task was given of the same message, in this turn or an earlier one: a part of it is for that one.
     const tasks = this.scope.host.board(this.scope.project).tasks;
@@ -540,9 +571,7 @@ export class TurnTools {
         this.scope.using?.(name);
         try {
           const answer = await run(args as z.infer<z.ZodObject<T>>);
-          const read = [...this.about, ...this.unnamed, ...this.unmade];
-          if (read.length > this.kept) this.scope.reads?.(read);
-          this.kept = read.length;
+          this.keepReads(name);
           return answer;
         } catch (error) {
           logger.error('A tool of a project’s chat failed', { projectId: this.scope.project.id, tool: name, error });
@@ -655,8 +684,11 @@ const ALL_OF_IT =
   'This is the whole message, and it has several sentences. Send only those that are for this task. If all of them are, and nothing in it is for the private work, call again with `all_of_it: true`.';
 const SAYS_PRIVATE =
   'These words say themselves that something is private. Send only what is for this task; if nothing else is, tell the person to write it in that task.';
-const ITS_HEADING =
-  'These words stand under a heading, which may say whom they are for. Copy the heading with them, from there on without a gap.';
+const GIVES = new Set(['start_task', 'instruct_task', 'pass_answer']);
+const BELOW_HEADING =
+  'This message has headings, and what stands below one may be for somebody else: nothing from there goes. Tell the person to write it in that task, or here in a message of its own.';
+const ON_ITS_WAY =
+  'An earlier start for this message is still on its way, and it is not known yet who will read it. Nothing was sent. Tell the person to try again in a minute.';
 const NO_TASK = 'This project has no such task that the person can see. `list_tasks` names those there are.';
 /** What a memory item the chat saved names as its source. */
 export const CHAT_SOURCE = 'chat';
