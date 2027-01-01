@@ -241,7 +241,7 @@ function restoreFollowUp(v: unknown): ConversationSession['followUp'] {
  */
 function restoreAutoContinue(v: unknown): ConversationSession['autoContinue'] {
   if (!v || typeof v !== 'object') return undefined;
-  const { since, runs, reason, same, told } = v as Record<string, unknown>;
+  const { since, runs, reason, same, by, told } = v as Record<string, unknown>;
   const count = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
   if (!count(since) || !count(runs)) return undefined;
   return {
@@ -249,6 +249,7 @@ function restoreAutoContinue(v: unknown): ConversationSession['autoContinue'] {
     runs,
     ...(typeof reason === 'string' ? { reason } : {}),
     ...(count(same) ? { same } : {}),
+    ...(typeof by === 'string' && by ? { by } : {}),
     ...(Array.isArray(told) ? { told: told.filter((t): t is string => typeof t === 'string') } : {}),
   };
 }

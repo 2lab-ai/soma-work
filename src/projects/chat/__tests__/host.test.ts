@@ -185,6 +185,9 @@ describe('a task that is there', () => {
       text: again.text,
       order: { id: again.id, title: 'Paint it', letInBy: OWNER },
     });
+    // One the chat gives by itself says so: it is no person's word to the task.
+    await createChatHost(deps).sendToTask(project, { ...again, own: true }, []);
+    expect(sent.map(({ order: { own } }: any) => own)).toEqual([undefined, true]);
   });
 
   it('that did not take it, or is not there any more, is a refusal', async () => {

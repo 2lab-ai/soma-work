@@ -119,6 +119,16 @@ const head = (s: unknown, col: string, busy: Record<string, boolean> = {}, injec
     },
   ).panelHeadData(s, col);
 
+it('the main agent of a card whose unfinished work goes on by itself is about to go on, not idle', () => {
+  const { rootStatusOf } = load<{ rootStatusOf(s: unknown, col: string): string }>(
+    ['pendingAutoResume', 'rootStatusOf'],
+    [],
+  );
+  expect(rootStatusOf({ activityState: 'idle', goesOn: true }, 'working')).toBe('resuming');
+  expect(rootStatusOf({ activityState: 'working', goesOn: true }, 'working')).toBe('running');
+  expect(rootStatusOf({ activityState: 'idle' }, 'idle')).toBe('idle');
+});
+
 afterEach(() => {
   vi.useRealTimers();
 });

@@ -383,6 +383,18 @@ describe('the Slack epic waker (#854)', () => {
     return { epic, deps, waker: createSlackEpicWaker(deps) };
   }
 
+  it('W0 — while a wake is on its way the epic is being woken: its events are no longer pending', async () => {
+    let sent = (_: unknown) => {};
+    const w = wakerWorld({ send: vi.fn(() => new Promise((resolve) => (sent = resolve))) });
+    expect(w.waker.waking('C1-1.0')).toBe(false);
+    w.waker.wake('C1-1.0');
+    await tick();
+    expect(w.waker.waking('C1-1.0')).toBe(true);
+    sent(undefined);
+    await tick();
+    expect(w.waker.waking('C1-1.0')).toBe(false);
+  });
+
   it('W1 — an idle epic with pending ends wakes once: delivered first, then the fixed text into its thread', async () => {
     const w = wakerWorld();
     w.waker.wake('C1-1.0');

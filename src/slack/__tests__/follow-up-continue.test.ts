@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { registerDisplayCatalog } from '@soma/common/i18n';
 import { describe, expect, it } from 'vitest';
+import { projectOrderRoute } from '../../projects/chat/order-route';
 import { cronJobOfTurn } from '../../session/cron-output';
 import {
   FOLLOW_UP_MAX_REFUSALS,
@@ -14,13 +15,13 @@ import {
   noteRunRefused,
   noteRunStarted,
   noteRunsEnded,
-  noteSteeredWord,
   noteUserWord,
   refusedNotice,
   retiredQuestionNotice,
   runNotice,
   stopNotice,
   takeVerdict,
+  wordOf,
 } from '../follow-up-continue';
 import { applyFollowUp, releaseEsCard } from '../summary-service';
 
@@ -139,14 +140,27 @@ describe('it does not repeat for ever', () => {
     expect(did.filter((d) => d === 'run')).toHaveLength(FOLLOW_UP_MAX_RUNS);
   });
 
-  it('the person’s next word does, also one typed into the running turn', () => {
-    for (const word of [noteUserWord, noteSteeredWord]) {
-      const s = idle();
-      turns(s, 4, () => REASON);
-      word(s, NOW + 5);
-      expect(s.autoContinue).toEqual({ since: NOW + 5, runs: 0 });
-      expect(turns(s, 3, () => REASON)).toEqual(['run', 'run', 'told']);
-    }
+  it('the person’s next word does', () => {
+    const s = idle();
+    turns(s, 4, () => REASON);
+    noteUserWord(s, NOW + 5);
+    expect(s.autoContinue).toEqual({ since: NOW + 5, runs: 0 });
+    expect(turns(s, 3, () => REASON)).toEqual(['run', 'run', 'told']);
+  });
+
+  it('a word is a person’s own, one the project’s chat passes on, or their cron job’s fire — nothing else', () => {
+    const user = 'U1';
+    expect(wordOf({ user, saidBy: user })).toBe(user);
+    expect(wordOf({ user, routeContext: projectOrderRoute({ id: 'o-1', title: '' }) })).toBe(user);
+    expect(wordOf({ user, synthetic: true, routeContext: { cronFire: true } })).toBe(user);
+    for (const event of [
+      { user },
+      { user, routeContext: projectOrderRoute({ id: 'o-1', title: '', own: true }) },
+      { user, saidBy: user, synthetic: true },
+      { user, saidBy: user, routeContext: { hostTurn: true } },
+      { user, synthetic: true, routeContext: FOLLOW_UP_TURN_ROUTE },
+    ])
+      expect(wordOf(event)).toBeUndefined();
   });
 
   it('the second run for one reason is told that the first came back with it', () => {

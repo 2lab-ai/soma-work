@@ -242,7 +242,13 @@ export function releaseEsCard(session: object): void {
   const { tldr, at } = s.executiveSummary;
   s.executiveSummary = { tldr, at };
   // Its verdict does not know the newer input either: nothing goes on for it, the next summary judges.
-  if (s.followUp && s.followUp.handledAt === undefined) s.followUp.handledAt = Date.now();
+  voidFollowUp(session);
+}
+
+/** Nothing goes on for the verdict this turn left: the turn did not end well, or read newer input than it knows of. */
+export function voidFollowUp(session: object): void {
+  const { followUp } = session as { followUp?: SessionFollowUp };
+  if (followUp && followUp.handledAt === undefined) followUp.handledAt = Date.now();
 }
 
 /** A TL;DR line that starts with ⚠️ (after any emphasis markers) — the unfinished-own-artifact signal (#829). */

@@ -164,6 +164,9 @@ describe('N1, L2 — the children after their epic, each in its own column', () 
     // An idle child with an armed automatic resume is at work, as the server reads it (fable #727 R2 P3-1).
     expect(m.epicChildCol(child('a', { autoResume: { at: 1, reason: 'x' } }))).toBe('working');
     expect(m.epicChildCol(child('a', { activityState: 'waiting', autoResume: { at: 1 } }))).toBe('waiting');
+    // So is one whose unfinished work goes on by itself.
+    expect(m.epicChildCol(child('a', { goesOn: true }))).toBe('working');
+    expect(m.epicChildCol(child('a', { activityState: 'waiting', goesOn: true }))).toBe('waiting');
   });
 });
 

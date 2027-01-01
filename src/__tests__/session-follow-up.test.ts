@@ -136,13 +136,13 @@ describe('the follow-up survives a restart', () => {
   });
 
   it('the automatic runs keep their count, so a blocked task does not start over with every deploy', () => {
-    const runs = { since: 3, runs: 2, reason: 'r', same: 1 };
+    const runs = { since: 3, runs: 2, reason: 'r', same: 1, by: 'U2' };
     expect(restoreWith(undefined, runs)?.autoContinue).toEqual(runs);
     expect(restoreWith(undefined, { ...runs, told: ['r'] })?.autoContinue).toEqual({ ...runs, told: ['r'] });
     for (const junk of [undefined, 'x', {}, { since: 1 }, { since: 'a', runs: 1 }, { since: 1, runs: -1 }]) {
       expect(restoreWith(undefined, junk)?.autoContinue).toBeUndefined();
     }
-    expect(restoreWith(undefined, { since: 1, runs: 1, same: 'x', told: 7 })?.autoContinue).toEqual({
+    expect(restoreWith(undefined, { since: 1, runs: 1, same: 'x', by: 7, told: 7 })?.autoContinue).toEqual({
       since: 1,
       runs: 1,
     });

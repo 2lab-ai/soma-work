@@ -4039,6 +4039,29 @@ describe('onSummaryTimerFire — render trigger after summary display', () => {
     expect(mockSummaryService.postInThread).not.toHaveBeenCalled();
   });
 
+  it('drops a summary of a conversation that was reset or went on while it was written', async () => {
+    for (const meanwhile of ['a bare /new', 'the next turn'] as const) {
+      const session = { isActive: true, actionPanel: {}, sessionId: 'before' as string | undefined } as any;
+      let active = false;
+      const mockSummaryService = {
+        execute: vi.fn(async () => {
+          if (meanwhile === 'a bare /new') session.sessionId = undefined;
+          else active = true;
+          return 'Late summary';
+        }),
+        displayOnThread: vi.fn(),
+        postInThread: vi.fn(),
+      };
+      const executor = new StreamExecutor({
+        summaryService: mockSummaryService,
+        requestCoordinator: { isRequestActive: () => active },
+      } as any);
+      await (executor as any).onSummaryTimerFire(session, 'C123:t456', 'WorkflowComplete', 'U1', 'before');
+      expect(mockSummaryService.execute, meanwhile).toHaveBeenCalled();
+      expect(mockSummaryService.displayOnThread, meanwhile).not.toHaveBeenCalled();
+    }
+  });
+
   it('catches updatePanel rejection without propagating', async () => {
     const mockSummaryService = {
       execute: vi.fn().mockResolvedValue('Some summary'),
@@ -5383,6 +5406,47 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
     expect(result.retryAfterMs).toBeUndefined();
     expect(params.session.errorRetryCount).toBe(0);
     expect(params.session.lastTurnError).toEqual({ text: message, at: expect.any(Number) });
+  });
+
+  it('the verdict of a turn that did not end well is void before its idle state is saved', async () => {
+    const ends: Array<[string, object | undefined, boolean]> = [
+      ['a healthy result', { type: 'result', subtype: 'success', total_cost_usd: 0, usage: {} }, true],
+      ['an SDK error', { type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['x'], usage: {} }, false],
+      [
+        'a success that was cut',
+        { ...{ type: 'result', subtype: 'success', usage: {} }, terminal_reason: 'aborted_streaming' },
+        false,
+      ],
+      ['a throw', undefined, false],
+    ];
+    for (const [end, result, open] of ends) {
+      async function* stream(): AsyncGenerator<any> {
+        if (!result) throw new Error('Some completely unexpected error');
+        yield result;
+      }
+      const deps = createDeps(stream);
+      const params = createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' }));
+      const { session } = params;
+      session.followUp = { reason: 'PR #1 open', at: 1, by: 'U1' };
+      let saved: boolean | undefined;
+      const idle = deps.claudeHandler.setActivityState;
+      deps.claudeHandler.setActivityState = vi.fn((...args: any[]) => {
+        if (args.includes('idle')) saved ??= session.followUp.handledAt === undefined;
+        return idle?.(...args);
+      });
+      deps.summaryTimer = { start: vi.fn(), cancel: vi.fn() };
+      deps.turnNotifier = { notify: vi.fn().mockResolvedValue(undefined) };
+      const executor = new StreamExecutor(deps);
+      const late = vi.spyOn(executor as any, 'onSummaryTimerFire').mockResolvedValue(undefined);
+      await executor.execute(params);
+      // Nor does the host's own summary of it, minutes later, name whom to go on for.
+      for (const [, fire] of deps.summaryTimer.start.mock.calls) fire();
+      for (const [, , , by] of late.mock.calls)
+        expect(by, `${end}, its late summary`).toBe(open ? params.user : undefined);
+      if (open) expect(late).toHaveBeenCalledTimes(1);
+      expect(session.followUp.handledAt === undefined, end).toBe(open);
+      if (saved !== undefined) expect(saved, `${end}, as saved`).toBe(open);
+    }
   });
 
   it('a turn that ends on an SDK error result keeps that error — it is no completed turn', async () => {
@@ -8418,6 +8482,17 @@ describe('#846 — the turn-end summary in an es turn (execute e2e)', () => {
     expect(deps.summaryService.displayEsTldrOnThread).not.toHaveBeenCalled();
     expect(session.executiveSummary?.tldr).toEqual(ES.tldr);
     expect(session.executiveSummary?.source).toBeUndefined();
+  });
+
+  it('… and the warning that es left is void, and saved so', async () => {
+    const { deps, session, done } = run({ esThisTurn: true, consumed: ['u-steer'] });
+    session.followUp = { reason: 'PR #1 open', at: 1, by: 'U_TEST' };
+    let saved: unknown;
+    deps.claudeHandler.saveSessions = () => {
+      saved = structuredClone(session.followUp);
+    };
+    await done;
+    expect(saved).toMatchObject({ handledAt: expect.any(Number) });
   });
 
   it('a steered message the turn did not take (discarded, back to the queue): the es verdict stands', async () => {

@@ -1745,6 +1745,25 @@ async function start() {
       send: sendAsOwner,
       logger: new Logger('SlackEpicWaker'),
     });
+    // Unfinished work that goes on by itself in an epic or a child stays within the tree's limits, and behind its wake.
+    const epicOf = (session: ConversationSession) =>
+      session.kind === 'epic'
+        ? session
+        : session.parentTaskId
+          ? epicRegistry.getSessionByTaskId(session.parentTaskId)
+          : undefined;
+    slackHandler.setEpicStarts({
+      refusal: (session) => {
+        const epic = epicOf(session);
+        const reason = epic && epicTreeGate.refusal(epic, epic === session ? {} : { child: session });
+        return reason ? { reason, final: epicTreeGate.overCost(epic) !== undefined } : undefined;
+      },
+      record: (session) => {
+        const epic = epicOf(session);
+        if (epic) epicTreeGate.record(epic);
+      },
+      waking: (sessionKey) => slackEpicWaker.waking(sessionKey),
+    });
     // #854 — a chain settled: a child reports its end to its epic; an epic may wake.
     slackHandler.setChainSettledListener((key, outcome) => {
       const session = epicRegistry.getSessionByKey(key);
@@ -3113,13 +3132,14 @@ async function start() {
         logger.warn('Channel scan failed (non-critical)', error);
       });
 
-    // Work a summary left unfinished goes on by itself (src/slack/follow-up-continue.ts), after what the boot resumes.
-    let stopUnfinishedWork: (() => void) | undefined;
-    void recovered.then(() => {
-      const retired = slackHandler.retireFollowUpQuestions();
-      if (retired > 0) timing(`Withdrew ${retired} follow-up question(s) of an older version`);
-      if (!slackHandler.isShuttingDown()) stopUnfinishedWork = slackHandler.startUnfinishedWorkSweep();
+    // Work a summary left unfinished goes on by itself (src/slack/follow-up-continue.ts) — not what the boot resumes.
+    const retired = slackHandler.retireFollowUpQuestions();
+    if (retired > 0) timing(`Withdrew ${retired} follow-up question(s) of an older version`);
+    let recovering = true;
+    void recovered.finally(() => {
+      recovering = false;
     });
+    const stopUnfinishedWork = slackHandler.startUnfinishedWorkSweep(undefined, () => recovering);
 
     // The projects' chats go on once it is known what their tasks do and who reads which channel.
     void Promise.allSettled([recovered, scanned]).then(() => projectChats.boot());
@@ -3216,7 +3236,7 @@ async function start() {
         }
         sessionPrWatch?.stop();
         prWatchDelivery?.stop();
-        stopUnfinishedWork?.();
+        stopUnfinishedWork();
         envSkillDelivery.stop();
 
         // Notify all active sessions about shutdown

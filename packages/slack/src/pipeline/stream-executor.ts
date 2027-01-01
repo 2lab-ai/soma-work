@@ -109,7 +109,13 @@ import {
   sayPostSwitches,
   type UsageData,
 } from '../stream-processor';
-import { esWroteCardThisTurn, releaseEsCard, type SummaryService, steerAfterEs } from '../summary-service';
+import {
+  esWroteCardThisTurn,
+  releaseEsCard,
+  type SummaryService,
+  steerAfterEs,
+  voidFollowUp,
+} from '../summary-service';
 import type { SummaryTimer } from '../summary-timer';
 import type { TurnAddress, TurnContext, TurnEndReason } from '../thread-panel';
 import type { TodoDisplayManager } from '../todo-display-manager';
@@ -3334,6 +3340,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         const { subtype, errors } = streamResult.sdkResultError;
         session.lastTurnError = { text: this.turnErrorLine([subtype, ...errors].join(': ')), at: Date.now() };
       }
+      // Nor does unfinished work go on by itself after a turn that did not end well, also one that says so only by its
+      // terminal result: marked before the save of the idle state, so that a restart reads it too.
+      const endedWell = !hasSdkError && streamResult.resultHealthy === true;
+      if (!endedWell) voidFollowUp(session);
 
       // Update reaction based on whether user choice is pending.
       // A choice this turn asked can already be answered before the turn ends
@@ -3659,8 +3669,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           session,
           consumedSteers.map((uuid) => this.deps.claudeHandler.steerPushedAt?.(uuid)),
         )
-      )
+      ) {
         releaseEsCard(session);
+        this.deps.claudeHandler.saveSessions?.();
+      }
       // #846 — not when this turn's model-run es already wrote the card: the card would ignore the fork, and the
       // thread head would show a second TL;DR.
       if (
@@ -3672,9 +3684,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // #891 — the replayed message is the turn that ends the work.
         !workingForCompactReplay
       ) {
+        const contextId = session.sessionId;
         this.deps.summaryTimer.start(
           sessionKey,
-          () => this.onSummaryTimerFire(session, sessionKey, category, user),
+          // Without the turn's user nothing goes on for what the summary finds unfinished.
+          () => this.onSummaryTimerFire(session, sessionKey, category, endedWell ? user : undefined, contextId),
           (remainingMs) => this.onSummaryCountdownTick(session, sessionKey, remainingMs),
         );
       }
@@ -4612,6 +4626,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       );
     }
 
+    // Nothing goes on by itself for what this turn's summary left unfinished: it has a retry, a resume or a person.
+    voidFollowUp(session);
     this.setActivity(session, sessionKey, channel, threadTs, 'idle');
 
     // ── Compaction-failure recovery rails (content-shaped SDK compact
@@ -5600,6 +5616,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     sessionKey: string,
     turnCategory?: TurnCategory,
     turnUser?: string,
+    /** The conversation the turn was in: a bare `/new` starts another one without a turn. */
+    contextId: string | undefined = session.sessionId,
   ): Promise<void> {
     if (!this.deps.summaryService) return;
     // A safeguards halt that landed after the turn (the goal eval was blocked):
@@ -5653,8 +5671,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
       const summaryText = outcome.value;
       // A turn started meanwhile (it is still being prepared, so it has not aborted this yet): the summary is of the
-      // turn before it, and would leave that one's verdict to the new turn.
-      if (summaryText && !this.deps.requestCoordinator?.isRequestActive?.(sessionKey)) {
+      // turn before it, and would leave that one's verdict to the new turn. So is one of a conversation that was reset.
+      const stale = session.sessionId !== contextId || this.deps.requestCoordinator?.isRequestActive?.(sessionKey);
+      if (summaryText && !stale) {
         summaryService.displayOnThread(session as any, summaryText, turnUser);
         // #829 — the card's TL;DR and follow-up verdict survive a crash before the next save point. A failed
         // save never costs the summary its display.

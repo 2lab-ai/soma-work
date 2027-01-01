@@ -299,6 +299,8 @@ export interface AutoContinue {
   /** The reason the last one was given (whitespace folded), and how many runs before it had come back with the same. */
   reason?: string;
   same?: number;
+  /** Whose word that was: the runs go on as them. */
+  by?: string;
   /** The reasons the thread was told that they ended for. */
   told?: string[];
 }

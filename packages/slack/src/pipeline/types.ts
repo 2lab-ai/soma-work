@@ -380,6 +380,11 @@ export interface MessageEvent {
      * project's chat that they come from. Host-only (`HOST_ONLY_ROUTE_FIELDS`).
      */
     projectLetInBy?: string;
+    /**
+     * An order of a project's chat that passes a person's words on, not one the chat gave by itself: the automatic runs
+     * on unfinished work count from it (`src/slack/follow-up-continue.ts` `wordOf`). Host-only (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    personsOrder?: boolean;
   };
   files?: Array<{
     id: string;

@@ -166,6 +166,7 @@ const sendOf = (order: ChatOrder): ProjectOrderSend => ({
   id: order.id,
   title: order.title,
   ...(order.letInBy ? { letInBy: order.letInBy } : {}),
+  ...(order.own ? { own: true as const } : {}),
 });
 
 export function createChatHost(deps: ChatHostDeps): ChatHost {

@@ -45,6 +45,8 @@ export interface EpicTreeGate {
     epic: ConversationSession,
     start: { child?: ConversationSession; newChild?: true; making?: number; pending?: number },
   ): string | undefined;
+  /** Why none may start here any more until its owner raises the limit: the tree's spend reached it. */
+  overCost(epic: ConversationSession): string | undefined;
   /** Count a start in the tree's window. */
   record(epic: ConversationSession): void;
 }
@@ -59,13 +61,19 @@ export function createEpicTreeGate(deps: EpicTreeGateDeps): EpicTreeGate {
 
   const recent = (treeId: string, t: number) => (starts.get(treeId) ?? []).filter((at) => t - at < windowMs);
 
+  const overCost = (epic: ConversationSession): string | undefined => {
+    const limit = deps.costLimitUsd(epic.ownerId ?? '') ?? DEFAULT_EPIC_COST_LIMIT;
+    return deps.treeCostUsd(epic) >= limit
+      ? `this epic reached its cost limit ($${limit}) — an instruction from its owner still runs`
+      : undefined;
+  };
+
   return {
+    overCost,
     refusal(epic, start) {
       const treeId = epic.taskId ?? '';
-      const limit = deps.costLimitUsd(epic.ownerId ?? '') ?? DEFAULT_EPIC_COST_LIMIT;
-      if (deps.treeCostUsd(epic) >= limit) {
-        return `this epic reached its cost limit ($${limit}) — an instruction from its owner still runs`;
-      }
+      const over = overCost(epic);
+      if (over) return over;
       // Starts still being handed over (`making`) are not recorded yet, but they will be (review #872 R2).
       // Starts in flight not recorded yet: the ones taking a running place (`making`) and the ones
       // that do not (`pending` — a working child's queued word); `pending` includes `making` when given.

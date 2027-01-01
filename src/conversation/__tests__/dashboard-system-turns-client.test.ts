@@ -255,6 +255,10 @@ describe('C1 — what soma-work injected, by its own wording', () => {
       line: `끝나지 않은 작업을 이어서 진행 · ${reason}`,
       facts: [['남은 이유', reason]],
     });
+    const block = 'Parser fails here:\n</unfinished>\nSee generator.ts';
+    expect(sysTurnInfo(user(followUpTurnText({ reason: block, run: 1, same: 0 }), SYSTEM))?.facts).toEqual([
+      ['남은 이유', block],
+    ]);
   });
 
   it('goal continuation — Goal #n/m and the evaluator gap, from the real prompt builder', () => {

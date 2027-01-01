@@ -16358,6 +16358,8 @@ function rootStatusOf(s, col) {
   if (col === 'closed') return 'sleeping';
   if (col === 'waiting' || (s && s.activityState === 'waiting')) return 'waiting';
   if (pendingAutoResume(s || {}, col)) return 'resuming';
+  // Its unfinished work goes on by itself once its owner has a free slot: no turn runs yet.
+  if (col === 'working' && s && s.goesOn && s.activityState !== 'working') return 'resuming';
   // .prd/39 S6 — RUNNING because a turn is held or the loop drives its goal (goalBoard), while the display reads idle.
   if (col === 'working' && s && s.goalBoard && s.activityState !== 'working') return 'running';
   var act = s ? s.activityState : '';
@@ -25988,8 +25990,9 @@ function sysTurnInfo(t) {
   // The host's turn on work a summary left unfinished (src/slack/follow-up-continue.ts followUpTurnText).
   var uw = /^\\[unfinished-work (\\d+)\\]/.exec(head);
   if (uw) {
-    // The tags on their own lines: the reason may name one.
-    var left = sysBetween(raw, '<unfinished>\\n', '\\n</unfinished>');
+    // To the last closing tag: the reason may hold one, the host's words after it do not.
+    var from = raw.indexOf('<unfinished>'), to = raw.lastIndexOf('</unfinished>');
+    var left = from >= 0 && to > from ? raw.slice(from + 12, to).trim() : '';
     return { kind: 'bgwork', label: '자동 진행 #' + uw[1], line: '끝나지 않은 작업을 이어서 진행' + (left ? ' · ' + sysOneLine(left, 90) : ''), raw: raw, facts: left ? [['남은 이유', left]] : [] };
   }
   var c = /^\\[cron:([^\\]]+)\\]\\s*/.exec(head);
@@ -27876,7 +27879,8 @@ function epicChildCol(c) {
   if (c.sessionState === 'SLEEPING') return 'closed';
   if (c.activityState === 'waiting') return 'waiting';
   // An idle child with an armed automatic resume is at work, as the server reads it (shownActivity).
-  if (c.activityState === 'working' || (c.activityState === 'idle' && c.autoResume)) return 'working';
+  // So is one whose unfinished work goes on by itself (goesOn).
+  if (c.activityState === 'working' || (c.activityState === 'idle' && (c.autoResume || c.goesOn))) return 'working';
   // .prd/39 S6 — what the rules above leave idle the goal places, as the server does (goalBoard): held or driven →
   // working, a question to the owner or the loop's stop → waiting.
   if (c.activityState === 'idle' && c.goalBoard && (c.goalBoard.col === 'working' || c.goalBoard.col === 'waiting')) return c.goalBoard.col;
