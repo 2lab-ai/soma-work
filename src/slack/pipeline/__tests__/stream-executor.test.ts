@@ -5469,6 +5469,8 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
       if (open) expect(late).toHaveBeenCalledTimes(1);
       expect(session.followUp.handledAt === undefined, end).toBe(open);
       if (saved !== undefined) expect(saved, `${end}, as saved`).toBe(open);
+      // … which whoever waits for the work is told of (an automatic run; a throw is an error by itself).
+      if (result) expect(session.turnEndedWell, end).toBe(open);
     }
   });
 

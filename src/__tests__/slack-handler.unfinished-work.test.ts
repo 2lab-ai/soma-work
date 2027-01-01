@@ -299,6 +299,11 @@ describe('SlackHandler — work a summary left unfinished', () => {
     await settle();
     expect(turns).toHaveLength(2);
     expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining('cut off') }]]);
+    // A person's own turn is told as it always was: they see its answer.
+    onTurn = () => void (session.turnEndedWell = false);
+    await send({ ts: '222.777' });
+    await settle();
+    expect(ended).toHaveBeenLastCalledWith(KEY, { result: 'safe' });
   });
 
   it('while something else acts next (a wake on its way) who waits hears no end yet', async () => {
@@ -314,6 +319,22 @@ describe('SlackHandler — work a summary left unfinished', () => {
     waiting = false;
     await wait();
     expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
+  });
+
+  it('… nor when a person sets that work aside meanwhile: what acts next tells its own end', async () => {
+    const ended = waits();
+    let waiting = true;
+    handler.setHostResultProbe(() => waiting);
+    onTurn = () => void summary(REASON);
+    sweep();
+    await send();
+    any.noteSessionStop(KEY, 'user-stop');
+    await wait();
+    expect(ended).not.toHaveBeenCalled();
+    // It came to nothing.
+    waiting = false;
+    await wait();
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'interrupted', reason: 'user-stop' }]]);
   });
 
   it('its progress line follows the thread’s verbosity; the end of the runs is told at every level', async () => {
@@ -726,14 +747,18 @@ describe('SlackHandler — work a summary left unfinished', () => {
   it('the end of a chain leaves an active goal to its loop, also when the loop does not act yet', async () => {
     session.goal = { goalId: 'g1', objective: 'x', status: 'active', createdBy: 'U_OWNER', continuationCount: 0 };
     handler.setGoalLoopActingProbe(() => false);
+    const ended = waits();
     onTurn = (n) => void summary(n === 1 ? REASON : undefined);
     await send();
     await wait();
     expect(handed).toHaveLength(0);
+    // The goal's work goes on: no end yet.
+    expect(ended).not.toHaveBeenCalled();
     // The loop's run ended and nothing follows it (`onRunSettled`).
     handler.continueUnfinishedWork(KEY);
     await wait();
     expect(handed).toHaveLength(1);
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
   });
 
   it('a look between two runs of one chain starts nothing: what the person queued is next', async () => {
@@ -813,6 +838,28 @@ describe('SlackHandler — work a summary left unfinished', () => {
     sweep();
     await wait();
     expect(ended.mock.calls).toEqual([[KEY, { result: 'interrupted', reason: 'user-stop' }]]);
+  });
+
+  it('… nor does that of a message the restart had cut', async () => {
+    const queue = { waitingEntryFor: () => undefined, hasFreeSlot: () => false, mayGoOn: () => false };
+    setActiveUserTaskQueue({ queue: queue as any, limits: {} as any, release: () => undefined });
+    onTurn = (n) => {
+      if (n === 1) throw new Error('boom');
+      summary(REASON);
+    };
+    const drain = any.runFollowupDrainLoop.bind(handler);
+    any.runFollowupDrainLoop = async (key: string) => {
+      any.runFollowupDrainLoop = drain;
+      const last = await drain(key);
+      // A newer turn came and went before that end was written up.
+      await send({ ts: '222.999' });
+      return last;
+    };
+    any.followupQueue.enqueue(KEY, { user: 'U_OWNER', channel: 'C123', ts: '222.9', thread_ts: '111.222', text: 'x' });
+    expect(any.drainIdleRestartRequeued([KEY])).toBe(1);
+    await wait();
+    expect(turns).toHaveLength(2);
+    expect(handler.unfinishedWorkGoesOn(KEY)).toBe(true);
   });
 
   it('a host wake that finishes what the verdict waited for is not followed by a run for the old reason', async () => {
