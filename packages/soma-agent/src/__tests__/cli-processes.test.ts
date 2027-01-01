@@ -801,7 +801,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     // Bot review of #1768 at d5034312: the revoked agent left with the first answer.
     it.each([
       ['and then it can', 1, { ended: [run(4280)], kept: [] }],
-      ['nor then: once more, and no further', 9, { ended: [], kept: [run(4280)] }],
+      ['nor then: once more, and no further', Number.POSITIVE_INFINITY, { ended: [], kept: [run(4280)] }],
     ])('… also where the first pass could not tell, %s', async (_then, failures, result) => {
       const look = heldLook();
       let scans = 0;
