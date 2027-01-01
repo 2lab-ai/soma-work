@@ -97,6 +97,8 @@ describe('what a person can do with a task, on the dashboard’s own routes', ()
     args: ActArgs,
     over?: { line?: true; as?: string; stands?: () => boolean },
   ) => Promise<{ ok: boolean; message?: string }>;
+  /** The goal waits for a yes to go on. */
+  let current: { capDecisionId?: string };
   const heard: Record<string, ReturnType<typeof vi.fn>> = {};
   const on = (name: string, answer: unknown = undefined) => {
     heard[name] = vi.fn(async () => answer);
@@ -129,6 +131,7 @@ describe('what a person can do with a task, on the dashboard’s own routes', ()
       ...{ effects: 'x', optional: false, createdAt: 1, status: 'pending' },
       inspection: inspectUserActionScript('true', 'bash', { checked: true, ok: true, tool: 'bash -n' }),
     };
+    current = { ...goal('g1', 'active'), capDecisionId: 'd1', capDmPendingAt: 1 } as never;
     const session = {
       ...{
         taskId: 'task_1',
@@ -139,7 +142,7 @@ describe('what a person can do with a task, on the dashboard’s own routes', ()
         threadTs: 't1',
       },
       ...{ title: 'Paint', model: 'm1', state: 'MAIN', activityState: 'idle', lastActivity: new Date() },
-      goal: { ...goal('g1', 'active'), capDecisionId: 'd1', capDmPendingAt: 1 },
+      goal: current,
       goalQueue: [goal('g2', 'active')],
       goalPaused: [goal('g3', 'paused')],
       taskPlan: { state: 'awaiting', revision: 2, updatedAt: 1 },
@@ -231,6 +234,11 @@ describe('what a person can do with a task, on the dashboard’s own routes', ()
   it.each(NAMES)('%s arrives', async (name) => {
     const [args, handler, words] = ROUTES[name];
     const line = name.startsWith('line_') ? { line: true as const } : {};
+    // Another goal would be a yes to that.
+    if (name === 'goal_add') {
+      expect(await run(name, args)).toMatchObject({ ok: false });
+      delete current.capDecisionId;
+    }
     expect(await run(name, args, line)).toMatchObject({ ok: true });
     expect(heard[handler]).toHaveBeenCalledTimes(1);
     if (words) expect(heard[handler]).toHaveBeenCalledWith(...words);

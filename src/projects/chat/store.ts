@@ -88,6 +88,8 @@ export interface ChatDecision {
   answer: string;
   /** Why, in the project's words. */
   because: string;
+  /** Who was asked for a permission: only they see what it would run, and the why may tell of that. */
+  asked?: string;
   /** The person's own words it rests on, and their post. None: it was the project's to decide. */
   said?: { postId: string; words: string; at: number; onlyIf?: string };
   at: number;
@@ -331,8 +333,11 @@ export interface ChatOrder {
   own?: true;
   /** `words` are the project's own: its answer to a question of the task. */
   decided?: true;
-  /** … and rests on words of its person: what they wrote since is read before it goes once more. */
-  grounded?: true;
+  /**
+   * … and rests on words of its person, written `at` (none: they stand in the instructions, for every time): what they
+   * wrote after `asOf` is read before it goes.
+   */
+  grounded?: { asOf: string; at?: number };
   /** When one that was held began to go. */
   freedAt?: number;
   /**
@@ -1137,6 +1142,14 @@ export class ChatStore {
     ];
   }
 
+  /** Whether they have written something after that post that nobody has answered yet, or are about to. */
+  hasNewer(userId: string, asOf: string): boolean {
+    return (
+      this.isAwaiting(userId) ||
+      !!this.after(asOf, userId, ({ state }) => state === 'queued' || state === 'running').length
+    );
+  }
+
   /** From the post that an order comes from, for what was only read along with it has an answer of its own to get. */
   private failedSince(
     { userId, rootPostId, posts = [rootPostId] }: Pick<ChatOrder, 'userId' | 'rootPostId' | 'posts'>,
@@ -1325,7 +1338,9 @@ function settleDecision(next: ChatState, { decided, answers, taskId, state }: Ch
   if (!decided || !answers || !taskId || state === 'begun' || state === 'held') return;
   const event = next.events.find(({ id }) => id === waitId(taskId, { id: answers }));
   const known = event?.decided;
-  if (known?.state !== 'begun') return;
+  // One that had got in line there may still come out of it unread.
+  const open = known?.state === 'begun' || (known?.state === 'done' && state === 'refused');
+  if (!known || !open) return;
   const shown = next.posts.flatMap((post) => post.decided ?? []).filter((each) => each.taskId === known.taskId);
   for (const each of [known, ...shown.filter(({ at }) => at === known.at)]) {
     each.state = state === 'sent' ? 'done' : 'lost';

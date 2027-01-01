@@ -58,6 +58,8 @@ export interface OrderInput {
   answers?: string;
   /** The person's words by which they allow what the question asks, as the host found them. */
   leave?: string;
+  /** When they wrote them; none: they stand in the instructions. */
+  leaveAt?: number;
   /** What has to be so first, as those words were read. */
   onlyIf?: string;
   /** `words` are the project's own answer. */
@@ -200,6 +202,7 @@ export class OrderDesk {
       about: read,
       part,
       leave,
+      leaveAt,
       onlyIf,
       stands = () => true,
       replacing,
@@ -244,7 +247,9 @@ export class OrderDesk {
               : answerText(input.words, lang),
         ...(task ? { taskId: task.taskId } : {}),
         ...(answers ? { answers } : {}),
-        ...(leave ? { grounded: true as const } : {}),
+        ...(leave
+          ? { grounded: { asOf: this.lastOf(input.userId), ...(leaveAt === undefined ? {} : { at: leaveAt }) } }
+          : {}),
         ...(approval && context ? { context } : {}),
         ...(about.length ? { about } : {}),
       },
@@ -284,10 +289,12 @@ export class OrderDesk {
   }
 
   /** What is approved no more leaves the lines of its tasks, where nobody has read it there, and the others hear of it. */
-  async takeBack(project: Project, retraction: Retraction): Promise<void> {
+  async takeBack(project: Project, retraction: Retraction, stands: () => boolean = () => true): Promise<boolean> {
     await this.reconcile(project);
+    if (!stands()) return false;
     this.chat.retract(retraction);
     await this.recall();
+    return true;
   }
 
   /**
@@ -332,10 +339,26 @@ export class OrderDesk {
   }
 
   /** Why an approval that was given a while ago is none any more. */
-  private lapsed(project: Project, { approval, userId }: ChatOrder, taskId: string): string | undefined {
-    if (!approval) return undefined;
+  private lapsed(project: Project, { approval, grounded, userId }: ChatOrder, taskId: string): string | undefined {
+    if (!approval && !grounded) return undefined;
     if (!mayNow(project.id, userId, taskId)) return MAY_NOT;
-    return this.chat.now() - approval.at > APPROVAL_LASTS_MS ? LAPSED : undefined;
+    const { at = this.chat.now() } = approval ?? grounded ?? {};
+    return this.chat.now() - at > APPROVAL_LASTS_MS ? LAPSED : undefined;
+  }
+
+  /** The last that this person has written here. */
+  private lastOf = (userId: string): string =>
+    this.chat.read().posts.reduce((id, post) => (post.by === 'person' && post.userId === userId ? post.id : id), '');
+
+  /**
+   * An answer that rests on words they take back now, and that nobody in the task has read yet: it goes there no more.
+   * False: a turn has it. Throws when it is there still and cannot be taken out.
+   */
+  async takeOut(project: Project, { id }: ChatOrder): Promise<boolean> {
+    const order = this.chat.read().orders.find((each) => each.id === id);
+    if (!order || !this.host.inLine(project, order) || !(await this.host.recall(order))) return false;
+    this.chat.loseOrder(id, undefined, true);
+    return true;
   }
 
   /** Someone let in for one message: into the task it goes to, and no other. */
@@ -610,6 +633,13 @@ export class OrderDesk {
    */
   passed(project: Project, id: string, ask = false): string | undefined {
     const order = this.chat.read().orders.find((each) => each.id === id);
+    if (order?.grounded && !order.approval) {
+      const newer = this.chat.hasNewer(order.userId, order.grounded.asOf) ? NEWER : undefined;
+      const no = this.chat.stands(id) ? (this.lapsed(project, order, order.taskId ?? '') ?? newer) : TAKEN_BACK;
+      // Its question is closed: what they have written since, or write now, says what the task is to do.
+      if (no && !ask && this.chat.stands(id)) this.lose(project, order, no, true);
+      return no;
+    }
     if (!order?.approval) return undefined;
     if (order.recalling) {
       // It is to come out of the line, and now it does: what of it still stands goes anew.

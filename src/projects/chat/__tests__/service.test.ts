@@ -3584,6 +3584,19 @@ describe('a task’s request comes to the project first (O13)', () => {
     expect(pressed).toEqual([]);
   });
 
+  it('… nor words that stand below a heading that says so', async () => {
+    await gave('비공개:\n- 월급표는 지워\n\n나머지도 지워');
+    for (const their_words of ['월급표는 지워', '나머지도 지워']) {
+      reader = (_operation, { message }) => ({
+        says: Object.entries(message).flatMap(([n, text]) => (text.includes(their_words) ? [Number(n)] : [])),
+      });
+      wantsTo('a', { input: `rm ${their_words}`, irreversible: 'rm-recursive' });
+      await hears({ answer: 'approve', their_words });
+      expect(answered.why).toContain('private');
+    }
+    expect(pressed).toEqual([]);
+  });
+
   it('whoever reads earlier words hears what came up only after them, and which plan it is', async () => {
     await gave('그 계획대로 시작해');
     reader = ({ cameAfter }) => (cameAfter ? 'that was another plan' : undefined);
@@ -3672,6 +3685,45 @@ describe('a task’s request comes to the project first (O13)', () => {
     await killAndRestart();
     expect(arrived).toHaveLength(before);
     expect(shown()).toEqual(['a']);
+  });
+
+  describe('an answer on their words that waits unread in its task’s line', () => {
+    const waiting = async () => {
+      await gave('다 니가 판단해서 진행해');
+      asks('a', '오래된 릴리스를 삭제할까요?');
+      await hears({ answer: '삭제', their_words: '다 니가 판단해서 진행해' });
+      const { order } = arrived[arrived.length - 1];
+      inLine.add(order.id);
+      waits.delete('a');
+      return order;
+    };
+    const taken = () => written().flatMap((post) => post.decided ?? []);
+
+    it('is taken out when they take it back, and the chat knows that the question is gone', async () => {
+      const { id } = await waiting();
+      let back: any;
+      script = async ({ call }) => {
+        back = await call('withdraw_approval', { task: 'a' });
+        return 'ok';
+      };
+      await say('아니 그건 지우지 마');
+      expect(back).toMatchObject({ ok: true, question: expect.stringContaining('instruct_task') });
+      expect(arrived.map(({ order }) => order.id)).not.toContain(id);
+      expect(chats.passed(project.id, id)).toContain('거두었거나');
+      expect(taken()).toMatchObject([{ state: 'lost' }]);
+    });
+
+    it('starts no turn a day later, or while they have written something nobody has read; else it does', async () => {
+      const { id } = await waiting();
+      expect(chats.passed(project.id, id)).toBeUndefined();
+      const there = chats.chat(project.id).awaits(OWNER);
+      expect(chats.passed(project.id, id, true)).toContain('먼저 읽습니다');
+      there();
+      vi.setSystemTime(Date.now() + APPROVAL_LASTS_MS + 1);
+      expect(chats.passed(project.id, id)).toContain('하루');
+      expect(last().text).toContain('닿지 않았습니다');
+      expect(chats.passed(project.id, id)).toContain('거두었거나');
+    });
   });
 
   it('nothing is done on earlier words while new ones of theirs are on their way', async () => {
@@ -3869,6 +3921,13 @@ describe('what a person can do with a task, the project does for them (O29, O30)
     expect(requested.map(({ taskId }) => taskId)).toEqual(['a', 'b']);
   });
 
+  it('another goal is no yes to whether the one that waits goes on', async () => {
+    live('a', { pendingGoalDecision: { goalId: 'g', decisionId: 'd', objective: 'ship' } as never });
+    await orders('문서도 고쳐.', { act: 'goal_add', value: '문서도 고쳐.' });
+    expect(did[0]).toMatchObject({ ok: false, failed: [{ why: expect.stringContaining('comes first') }] });
+    expect(requested).toEqual([]);
+  });
+
   it('a press while their words are read is the one that counts', async () => {
     live('a');
     onlyAsks();
@@ -4017,20 +4076,52 @@ describe('what a person can do with a task, the project does for them (O29, O30)
     let points: any;
     script = async ({ call }) => {
       points = await call('read_task_part', { task: 'a', part: 'rollback' });
-      await call('act_on_tasks', { act: 'rollback', id: '1', tasks: ['a'], because: 'x' });
-      await call('act_on_tasks', { act: 'fork', id: '2', value: '다르게 해봐', tasks: ['a'], because: 'x' });
+      await call('act_on_tasks', { act: 'rollback', id: points.points[0].id, tasks: ['a'], because: 'x' });
+      await call('act_on_tasks', {
+        act: 'fork',
+        id: points.points[1].id,
+        value: '다르게 해봐',
+        tasks: ['a'],
+        because: 'x',
+      });
       return 'ok';
     };
     await say('첫 지시 전으로 롤백해');
     expect(points.points).toMatchObject([
-      { id: '1', before: 'first' },
-      { id: '2', before: 'second' },
+      { id: 'n1', before: 'first' },
+      { id: 'n2', before: 'second' },
     ]);
     const sent = requested.filter(({ method }) => method === 'POST');
     expect(sent).toMatchObject([
       { path: '/rollback', body: { anchor: 'n1', label: 'first', source: 'input', at: 1 } },
       { path: '/fork', body: { message: expect.stringMatching(/^다르게 해봐\n\n\(프로젝트 채팅이/), anchor: 'n2' } },
     ]);
+  });
+
+  it('of a long conversation it reads the newest, and what was before that with the next call', async () => {
+    live('a');
+    const all = Array.from({ length: 8 }, (_, n) => ({
+      id: `p${n}`,
+      at: n,
+      by: 'task',
+      text: `${n} ${'x'.repeat(4_000)}`,
+    }));
+    route = ({ path }) => {
+      const before = /before=p(\d)/.exec(path)?.[1];
+      return { ok: true, body: { posts: before ? all.slice(0, Number(before)) : all, more: false } };
+    };
+    const read: string[] = [];
+    script = async ({ call }) => {
+      let before: string | undefined;
+      do {
+        const page = await call('read_task_part', { task: 'a', part: 'conversation', ...(before ? { before } : {}) });
+        read.unshift(...page.said.map(({ text }: { text: string }) => text.slice(0, 1)));
+        ({ before } = page);
+      } while (before);
+      return 'ok';
+    };
+    await say('그 작업이 뭐라고 했어?');
+    expect(read.join('')).toBe('01234567');
   });
 
   it('a turn the bot died in does nothing twice', async () => {

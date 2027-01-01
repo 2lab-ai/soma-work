@@ -116,11 +116,16 @@ function postJson(see: Seeing, state: Readonly<ChatState>, post: ChatPost, old: 
   };
 }
 
+const ON_PERMISSION = '권한 확인을 받은 사람만 이유를 볼 수 있습니다';
 /** What the project answered, for whoever sees the task; the person's words only for who sees where they wrote them. */
 function decidedSeen(see: Seeing, { posts }: Readonly<ChatState>, decided: ChatPost['decided']) {
   return decided
     ?.filter(({ taskId }) => refSeen(see, { taskId }))
-    .map(({ said, ...each }) => ({ ...each, ...wordsSeen(see, posts, said) }));
+    .map(({ said, asked, because, ...each }) => ({
+      ...each,
+      because: each.kind === 'question' || asked === see.viewer.userId ? because : t(ON_PERMISSION),
+      ...wordsSeen(see, posts, said),
+    }));
 }
 
 function wordsSeen(

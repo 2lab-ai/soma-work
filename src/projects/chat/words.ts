@@ -370,6 +370,16 @@ const hasHeading = (text: string): boolean =>
     return !/[.!?…。！？]$/.test(line) && saidPrivate(line) && line.split(/\s+/).length <= 2;
   });
 
+/** Whether a heading over one of these sentences, in the text it stands in, says that it is private. */
+export const belowPrivate = (sentences: readonly string[], texts: readonly string[]): boolean =>
+  sentences.some((each) =>
+    texts.some((text) => {
+      const at = text.lastIndexOf(each);
+      const over = at < 0 ? [] : text.slice(0, at).split('\n');
+      return over.some((line) => saidPrivate(line) && hasHeading(`${line}\n`));
+    }),
+  );
+
 /**
  * Whether a sentence or a line is over between these two. Rather no than yes: what goes on in a small letter, after a
  * comma or a dash may say when or for whom, and the stop of a quote inside a sentence, a number ("0.5") or a short form

@@ -3119,6 +3119,7 @@
   "그사이 멈췄거나 새로 하신 말이 있어 하지 않았습니다": "Nothing was done: it was stopped meanwhile, or you wrote something new.",
   "그사이 달라져서 다시 물었습니다": "It has changed since, so it was asked anew",
   "시작했는지 아직 확인하지 못했습니다. 새 작업의 스레드에서 확인해 주세요": "It is not known yet whether it started. Look in the new task’s thread.",
+  "권한 확인을 받은 사람만 이유를 볼 수 있습니다": "Only the person who was asked for the permission sees why",
   "이 작업의 Slack 채널에 더는 작업을 시작할 수 없습니다. 본인과 봇이 그 채널에 있는지 확인해 주세요": "No task can be started in this task’s Slack channel any more. Check that you and the bot are both in it.",
   "같은 작업이 이미 진행 중이거나 대기 중이라 시작하지 않았습니다. 그래도 시작하려면 새로 생긴 Slack 스레드에서 누르세요": "Not started: the same work is running or waiting already. To start it all the same, press the button in the new Slack thread.",
   "그 스레드에서 새 작업이 이어지고 있습니다. 그 작업을 넣어 주세요": "A newer task goes on in that thread. Add that one.",

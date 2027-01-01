@@ -12,13 +12,14 @@ import { createHash } from 'node:crypto';
 import type { ProjectTaskView } from '../board';
 import { type Project, projectVault } from '../vault';
 import { doAct } from './act-desk';
+import { sentencesOf } from './approvals';
 import { cannotBeUndone, isOrdinaryCall } from './grades';
 import { type Ground, INSTRUCTIONS } from './ground';
 import type { OrderDesk } from './orders';
 import { type ChatHost, type TaskWait, waitName } from './port';
 import type { Operation } from './reader';
 import { type ChatDecision, type ChatStore, isOrderOf, isWait, waitId } from './store';
-import { saidPrivate } from './words';
+import { belowPrivate, saidPrivate } from './words';
 
 /** A starting point, not a measurement: how many it answers by itself until a person writes again. */
 export const OWN_DECISIONS_MAX = 40;
@@ -206,7 +207,9 @@ export async function answerRequest(
   const found = words?.found;
   if (found && 'why' in found) return no(`${found.why} ${LEFT}`);
   // They are quoted in the task, where others may read them.
-  if (found && saidPrivate(found.words)) return no(`These words say themselves that something is private. ${LEFT}`);
+  const texts = () => [project.instructions, ...chat.read().posts.map(({ text }) => text)];
+  if (found && (saidPrivate(found.words) || belowPrivate(sentencesOf(found.words), texts())))
+    return no(`These words say themselves that something is private. ${LEFT}`);
   if (!found && chat.ownDecisions() >= OWN_DECISIONS_MAX) {
     return {
       ...no(`You have answered ${OWN_DECISIONS_MAX} requests by yourself since a person last wrote. ${LEFT}`),
@@ -233,6 +236,7 @@ export async function answerRequest(
       what: oneLine(call?.tool ?? wait.text, WHAT_MAX),
       answer: oneLine(answer, WHAT_MAX),
       because: oneLine(given.because, BECAUSE_MAX),
+      ...(wait.kind === 'permission' ? { asked } : {}),
       ...(found ? { said: { ...found, words: oneLine(found.words, BECAUSE_MAX) } } : {}),
       at: now,
       state: 'begun',
@@ -276,7 +280,13 @@ export async function answerRequest(
       answers: wait.id,
       decided: true,
       stands: () => wanted() && same(),
-      ...(found ? { leave: found.words, ...(found.onlyIf ? { onlyIf: found.onlyIf } : {}) } : {}),
+      ...(found
+        ? {
+            leave: found.words,
+            ...(found.postId === INSTRUCTIONS ? {} : { leaveAt: found.at }),
+            ...(found.onlyIf ? { onlyIf: found.onlyIf } : {}),
+          }
+        : {}),
     });
     if (sent.state === 'refused') return settle('lost', sent.message);
     // What becomes of it is written down with its order (`ChatStore.settleOrder`).

@@ -30,6 +30,8 @@ const TOO_MUCH =
   'They have written so much since that it cannot all be read with these words, and any of it may take them back. Name a later sentence of theirs.';
 const NOT_HERE =
   'What says it stands in a post about a private task, and may not be repeated here. `read_post` shows it if it is for this one.';
+const NOT_YET_ITS_TURN =
+  'It is said only in a message of theirs that is not answered yet: that is for the turn that answers it.';
 const ON_CONDITION = 'They allow it only when something is so that the host cannot see';
 
 const chars = (posts: readonly ChatPost[]): number => posts.reduce((sum, { text }) => sum + text.length, 0);
@@ -100,6 +102,9 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
     const open = (id: string) => id === source.id || since.some((post) => post.id === id && from.mayUse(post));
     const says = one.says.map((number) => sentences[number]).filter(({ postId }) => open(postId));
     if (!says.length) return { why: NOT_HERE };
+    // Such a word may stop it. It allows nothing before its own turn, which would do the same once more.
+    if (since.some(({ id, state }) => state === 'queued' && says.some(({ postId }) => postId === id)))
+      return { why: NOT_YET_ITS_TURN };
     return {
       ...{ postId: says[0].postId, at: says[0].at, words: says.map(({ words }) => words).join(' ') },
       ...(one.onlyIf ? { onlyIf: one.onlyIf } : {}),

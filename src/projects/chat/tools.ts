@@ -1565,7 +1565,7 @@ export class TurnTools {
       approving,
     );
     if (before.closed.length) {
-      await desk.takeBack(project, { ...replacing, after: undefined });
+      if (!(await desk.takeBack(project, { ...replacing, after: undefined }, stands))) return refuse(STOPPED);
       const told = Object.values(await this.tellTakenBack());
       return refuse(
         [`${before.closed.join(', ')} was closed without a merge, so nothing can come after it.`, ...told, TELL].join(
@@ -1589,7 +1589,7 @@ export class TurnTools {
         })
       : undefined;
     // It cannot go, and what they said before is over all the same; unless nobody waits for this any more.
-    if (sent?.isError && stands()) await desk.takeBack(project, { ...replacing, after: undefined });
+    if (sent?.isError && stands()) await desk.takeBack(project, { ...replacing, after: undefined }, stands);
     const told = await this.tellTakenBack();
     if (sent?.isError && !first?.permitted.length)
       return refuse([JSON.parse(sent.text).why, ...Object.values(told)].join(' '));
@@ -1741,7 +1741,7 @@ export class TurnTools {
    * they did not take back still stands.
    */
   private async withdrawApproval(number: string): Promise<Answer> {
-    const { said, chat, desk, project, signal } = this.scope;
+    const { said, chat, desk, project, signal, host } = this.scope;
     const { shuts } = chat;
     const task = this.task(number);
     if (!task) return refuse(NO_TASK);
@@ -1756,6 +1756,14 @@ export class TurnTools {
       .orders.flatMap(({ approval, state, ...order }) =>
         approval && !approval.over && state !== 'refused' && isOrderOf(order, task) ? [approval] : [],
       );
+    // What the project answered on words of theirs, and that waits there unread.
+    const answers = new Map<string, ChatOrder>(
+      chat
+        .read()
+        .orders.filter((order) => order.grounded && order.state !== 'refused' && order.userId === this.scope.userId)
+        .filter((order) => isOrderOf(order, task) && host.inLine(project, order))
+        .map((order) => [`the answer “${order.words}” to its question`, order] as const),
+    );
     const open = [
       ...new Set(
         young
@@ -1763,6 +1771,7 @@ export class TurnTools {
           .flatMap((approval) => approvedThings(approval).filter((thing) => before(approval, thing))),
       ),
     ].filter((thing) => states.get(prKey(thing) ?? '') !== 'merged');
+    open.push(...answers.keys());
     if (!open.length) return refuse('No approval from here is open for it. Tell the task with `instruct_task`.');
     const operations = open.map(
       (thing): Operation => ({
@@ -1776,12 +1785,13 @@ export class TurnTools {
       logger.warn('Whether an approval was taken back could not be read', { projectId: project.id, error });
       return undefined;
     });
-    if (signal.aborted || chat.shuts !== shuts || !this.mayApprove(task.taskId)) return refuse(STOPPED);
+    const stands = () => !signal.aborted && chat.shuts === shuts && this.mayApprove(task.taskId);
+    if (!stands()) return refuse(STOPPED);
     const read = reading?.read;
     const taken = open.filter((_thing, n) => !read || read[n].yes);
     const onlyIf = open.flatMap((thing, n) => (read?.[n].yes && read[n].onlyIf ? [`${thing}: ${read[n].onlyIf}`] : []));
     if (!taken.length) return refuse(`Nothing was taken back: ${read?.[0].why} Ask the person if you are not sure.`);
-    await desk.takeBack(
+    const went = await desk.takeBack(
       project,
       this.retraction(
         (order, thing) =>
@@ -1790,10 +1800,20 @@ export class TurnTools {
         [],
         reading && this.own(saying(reading.read, reading.sentences)),
       ),
+      stands,
     );
+    if (!went) return refuse(STOPPED);
+    let unread = false;
+    for (const thing of taken) {
+      const order = answers.get(thing);
+      if (order && !(await desk.takeOut(project, order)))
+        return refuse(`The task has read ${thing} by now. ${TELL_IT}`);
+      unread ||= !!order;
+    }
     return reply({
       ok: true,
       tookBack: taken,
+      ...(unread ? { question: `The task does not ask it any more. ${TELL_IT}` } : {}),
       // The host cannot see whether it is so: it is taken back at once, and who wanted it only then is to hear that.
       ...(onlyIf.length ? { onlyIf, note: TAKEN_AT_ONCE } : { note: 'Say what was taken back.' }),
       ...(taken.length < open.length ? { stillApproved: open.filter((thing) => !taken.includes(thing)) } : {}),
@@ -2220,6 +2240,7 @@ const TAKES_APPROVAL =
 const OVERTAKEN =
   'They wrote this before other messages here that count more, and it was sent again since. Ask them to say now what they approve.';
 const TELL = 'Tell the person.';
+const TELL_IT = 'What they want instead goes there with `instruct_task`.';
 const NOT_KNOWN_YET = 'it is not known yet whether the task has the approval; the host gives it as soon as it does';
 const ASKED_AFTER = 'It asked this after the person wrote. Tell them what it asks now; they have not answered that.';
 const CAME_AFTER = 'it came after the person wrote';

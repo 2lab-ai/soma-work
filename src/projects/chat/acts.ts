@@ -347,7 +347,9 @@ export const ACTS = {
     tells: 'order',
     name: '목표 추가',
     offer: '목표를 더할까요?',
-    ask: (_now, args) => {
+    ask: ({ goalDecision }, args) => {
+      // The route takes another goal for a yes to that, and only its person may give it.
+      if (goalDecision) return 'It waits for a yes to whether its goal goes on. That comes first.';
       const { text: objective, ...by } = written(args);
       return args.value?.trim() ? post('/goal', { action: 'add', objective, ...by }) : NO_VALUE;
     },

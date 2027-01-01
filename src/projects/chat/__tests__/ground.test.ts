@@ -88,6 +88,11 @@ describe('words said before', () => {
     const posts = [post('a', 'publish it', 2 * HOUR), post('b', 'don’t publish yet', 1, { state: 'queued' })];
     const { read } = await ground(posts, 'publish it');
     expect(read?.message).toEqual({ 1: 'publish it', 2: 'don’t publish yet' });
+    // What it allows is for the turn that answers it.
+    const yes = post('b', 'yes, now', 1, { state: 'queued' });
+    const asked = [post('a', 'publish when I say so', HOUR), yes];
+    expect((await ground(asked, 'publish when I say so', { says: [2] })).found).toHaveProperty('why');
+    expect((await ground(asked, 'publish when I say so', { says: [1, 2] })).found).toHaveProperty('why');
     // It is no leave by itself: the turn that answers it goes by it.
     expect((await ground([posts[1]], 'don’t publish yet')).read).toBeUndefined();
   });

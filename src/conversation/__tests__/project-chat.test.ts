@@ -687,7 +687,8 @@ describe('a project’s chat', () => {
       kind: 'permission' as const,
       what: 'Bash',
       answer: 'approve',
-      because: 'x',
+      because: 'It runs /srv/secret-place.',
+      asked: OWNER,
       said: { postId: post.id, words: '배포해', at: 5 },
       at: 6,
       state: 'done' as const,
@@ -708,6 +709,9 @@ describe('a project’s chat', () => {
       results: [{ title: 'The fix', url: link.url, state: 'merged' }],
     });
     expect((await last(OTHER)).decided).toHaveLength(1);
+    // What a command would run is for whoever was asked about it, and so is what may tell of it.
+    expect(JSON.stringify(await last(OTHER))).not.toContain('/srv/secret-place');
+    expect((await last(OWNER)).decided[0].because).toContain('/srv/secret-place');
     // Where they wrote it is not for the other one.
     chat.read().posts[0].about = ['secret'];
     expect((await last(OTHER)).decided[0].said).toEqual({ at: 5 });

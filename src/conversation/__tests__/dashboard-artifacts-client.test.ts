@@ -832,9 +832,9 @@ describe('T3 — the viewer: @2lab.ai/ui <ui-artifact-viewer tiles="none"> over 
     const toasts: unknown[] = [];
     let open: { take(file: string, text: string): unknown } | undefined;
     const cache = { k: { conversationId: 'c' }, other: { conversationId: 'd' } };
-    const mark = (panelSessionKey: string) => {
+    const mark = (panelSessionKey: string, window: object = {}) => {
       const vars = {
-        window: {},
+        window,
         panelSessionKey,
         _sessionCache: cache,
         document: { getElementById: () => field },
@@ -854,9 +854,19 @@ describe('T3 — the viewer: @2lab.ai/ui <ui-artifact-viewer tiles="none"> over 
     mark('k');
     expect(open?.take('file', 'here')).toBe(true);
     expect(given).toEqual([[field, 'file', 'here']]);
+    // On a project's page the field is the page's, and it is that of the open task too.
+    const page = { parent: { pfTakeMark: (...rest: unknown[]) => given.push(['page', ...rest]) > 0 } };
+    const shown = (): typeof open => open;
+    open = undefined;
+    mark('other', page);
+    expect(shown()).toBeUndefined();
+    mark('k', page);
+    expect(shown()?.take('file', 'here')).toBe(true);
+    expect(given.pop()).toEqual(['page', 'file', 'here']);
+    mark('k');
     // The card shows another task by the time it is marked.
     cache.k.conversationId = 'e';
-    expect(open?.take('file', 'here')).toBe(false);
+    expect(shown()?.take('file', 'here')).toBe(false);
     expect(given).toHaveLength(1);
   });
 

@@ -30714,8 +30714,8 @@ function artMark(cid, a) {
   artViewerEl().close();
   var page = null;
   try { page = window.parent !== window && typeof window.parent.pfTakeMark === 'function' ? window.parent : null; } catch (_e) { page = null; }
-  // The board shows pictures of other tasks too: the field is that of the one that is open.
-  if (!page && !ansSession(cid)) {
+  // The board shows pictures of other tasks too: the field is that of the one that is open, here and on a project's page.
+  if (!ansSession(cid)) {
     dashToast({ title: '이 그림을 만든 작업을 먼저 열어 주세요', description: '표시한 그림과 말은 열린 작업의 지시창에 들어갑니다', tone: 'warning' });
     return;
   }
@@ -30723,8 +30723,8 @@ function artMark(cid, a) {
     src: url,
     name: a.name || a.title,
     take: function (file, text) {
-      if (page) return page.pfTakeMark(file, text);
-      return ansSession(cid) ? imInto(document.getElementById('pc-composer'), file, text) : false;
+      if (!ansSession(cid)) return false;
+      return page ? page.pfTakeMark(file, text) : imInto(document.getElementById('pc-composer'), file, text);
     },
   });
 }

@@ -97,6 +97,21 @@ const clip = (value: unknown): unknown => {
   const text = JSON.stringify(value);
   return text.length <= TEXT_MAX ? value : `${text.slice(0, TEXT_MAX)}… (there is more)`;
 };
+/** As many as fit, from the newest back: what is left out is before them, and is asked for with the oldest that is there. */
+function newest<T>(
+  all: readonly T[],
+  shown: (each: T) => unknown = (each) => each,
+): { kept: readonly T[]; seen: unknown[] } {
+  const seen: unknown[] = [];
+  let room = TEXT_MAX;
+  for (const each of [...all].reverse()) {
+    const one = clip(shown(each));
+    room -= JSON.stringify(one).length;
+    if (room < 0 && seen.length) break;
+    seen.unshift(one);
+  }
+  return { kept: all.slice(all.length - seen.length), seen };
+}
 const list = (value: unknown): Record<string, unknown>[] =>
   Array.isArray(value) ? value.filter((each) => typeof each === 'object' && each) : [];
 
@@ -118,10 +133,9 @@ export async function readPart(
       const at = before ? `?before=${encodeURIComponent(before)}` : '';
       return found(await get(`/api/projects/:project/tasks/${encodeURIComponent(task.taskId)}${at}`), (body) => {
         const posts = list(body.posts);
-        return {
-          said: clip(posts.map(({ at, by, text, name }) => ({ at, by, ...(name ? { name } : {}), text }))),
-          ...(body.more === true && posts[0] ? { before: String(posts[0].id) } : {}),
-        };
+        const { kept, seen } = newest(posts, ({ at, by, text, name }) => ({ at, by, ...(name ? { name } : {}), text }));
+        const more = body.more === true || kept.length < posts.length;
+        return { said: seen, ...(more && kept[0] ? { before: String(kept[0].id) } : {}) };
       });
     }
     case 'work_log': {
@@ -129,7 +143,9 @@ export async function readPart(
       const at = before ? `&beforeSeq=${encodeURIComponent(before)}` : '';
       return found(await get(`${conversation}/worklog?limit=60${at}`), ({ entries, hasMore }) => {
         const all = list(entries);
-        return { steps: clip(all), ...(hasMore && all[0]?.seq !== undefined ? { before: String(all[0].seq) } : {}) };
+        const { kept, seen } = newest(all);
+        const more = hasMore || kept.length < all.length;
+        return { steps: seen, ...(more && kept[0]?.seq !== undefined ? { before: String(kept[0].seq) } : {}) };
       });
     }
     case 'changes':
@@ -139,7 +155,8 @@ export async function readPart(
       return found(await get('/plan'), (body) => ({ plan: clip(body) }));
     case 'rollback':
       return found(await get('/rollback-points'), (body) => ({
-        points: clip(pointsOf(body).map(({ n, label, at }) => ({ id: String(n), before: label, at }))),
+        // Not by their place in the list: that is another one once more was said.
+        points: newest(pointsOf(body), ({ anchor, label, at }) => ({ id: anchor, before: label, at })).seen,
       }));
     case 'processes':
       return found(await get('/processes'), (body) => ({ processes: clip(body.session) }));
