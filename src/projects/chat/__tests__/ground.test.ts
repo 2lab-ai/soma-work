@@ -22,6 +22,8 @@ async function ground(
     kind?: Operation['kind'];
     says?: number[];
     project?: Partial<Project>;
+    /** Why it is a no, by what is read with the words. */
+    no?: (message: string[]) => string | undefined;
   } = {},
 ) {
   let read: (Omit<Exchange, 'message'> & { message: Record<string, string> }) | undefined;
@@ -47,6 +49,8 @@ async function ground(
       readings: () =>
         new Readings(async ({ text }) => {
           read = JSON.parse(text);
+          const why = over.no?.(Object.values(read?.message ?? {}));
+          if (why) return { end: 'done', text: JSON.stringify({ 1: { why, yes: false } }) } as never;
           const one = { why: 'so', yes: true, says: over.says ?? [1], if: over.if ?? null };
           return { end: 'done', text: JSON.stringify({ 1: one }) } as never;
         }),
@@ -135,10 +139,22 @@ describe('words said before', () => {
     const { read, found } = await ground(posts, 'Publish without asking.', { instructions, project: { earlier } });
     expect(Object.values(read?.message ?? {})).toEqual([instructions, 'do not publish by yourself any more']);
     expect(found).toMatchObject({ at: NOW - 9 * DAY });
-    // However much was said in those weeks: the last of it is read, and the instructions stay usable.
-    const many = Array.from({ length: 200 }, (_, n) => post(`m${n}`, `line ${n}.`, 200 - n));
-    const after = await ground([...posts, ...many], 'Publish without asking.', { instructions, project: { earlier } });
-    expect(Object.values(after.read?.message ?? {}).pop()).toBe('line 199.');
+    // However much was said in those weeks: all of it is read, in parts, and a no in any of them is one.
+    const many = (n: number) => Array.from({ length: n }, (_, at) => post(`m${at}`, `line ${at}.`, n - at));
+    const all = [...posts, ...many(200)];
+    const over = { instructions, project: { earlier } };
+    const parts: string[][] = [];
+    const quiet = (message: string[]) => void parts.push(message);
+    expect((await ground(all, 'Publish without asking.', { ...over, no: quiet })).found).toMatchObject({
+      postId: INSTRUCTIONS,
+    });
+    expect(parts.map(([first]) => first)).toEqual(parts.map(() => instructions));
+    expect(parts.flatMap(([, ...rest]) => rest)).toHaveLength(201);
+    const no = (message: string[]) => (message.some((each) => each.includes('any more')) ? 'not any more' : undefined);
+    expect((await ground(all, 'Publish without asking.', { ...over, no })).found).toEqual({ why: 'not any more' });
+    // More than can be read at all: then they are saved anew, or the person is asked.
+    const endless = await ground([...posts, ...many(700)], 'Publish without asking.', over);
+    expect([endless.found, endless.read]).toEqual([{ why: expect.stringContaining('Saved anew') }, undefined]);
   });
 
   it('on a condition are leave for no permission; an answer takes the condition along', async () => {
@@ -147,5 +163,12 @@ describe('words said before', () => {
     expect(found).toEqual({ why: expect.stringContaining('the tests pass') });
     const answer = await ground(posts, 'merge it when the tests pass', { if: 'the tests pass', kind: 'answer' });
     expect(answer.found).toMatchObject({ words: 'merge it when the tests pass' });
+    // The condition may be out of a post that may not be repeated there: then neither goes.
+    const secret = post('b', 'only once the secret one is done', 1);
+    const mayUse = ({ id }: ChatPost) => id === 'a';
+    const both = { if: 'the secret one is done', kind: 'answer' as const, mayUse };
+    expect((await ground([...posts, secret], 'merge it when the tests pass', both)).found).toEqual({
+      why: expect.stringContaining('condition'),
+    });
   });
 });

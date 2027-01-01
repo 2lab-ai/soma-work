@@ -208,7 +208,10 @@ export async function answerRequest(
   if (found && 'why' in found) return no(`${found.why} ${LEFT}`);
   // They are quoted in the task, where others may read them.
   const texts = () => [project.instructions, ...chat.read().posts.map(({ text }) => text)];
-  if (found && (saidPrivate(found.words) || belowPrivate(sentencesOf(found.words), texts())))
+  if (
+    found &&
+    (saidPrivate(`${found.words}\n${found.onlyIf ?? ''}`) || belowPrivate(sentencesOf(found.words), texts()))
+  )
     return no(`These words say themselves that something is private. ${LEFT}`);
   if (!found && chat.ownDecisions() >= OWN_DECISIONS_MAX) {
     return {

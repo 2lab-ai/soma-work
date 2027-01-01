@@ -3448,6 +3448,9 @@ describe('a task’s request comes to the project first (O13)', () => {
     expect(answered.ok).toBe(false);
     expect(turns[0].content.map((block) => (block.type === 'text' ? block.text : '')).join()).toContain('old backups');
     expect(shown()).toEqual(['a']);
+    asks('a', 'Go on?', { weighs: 'Production is deployed then.', reversible: true });
+    await hears({ answer: 'yes' });
+    expect(answered.ok).toBe(false);
   });
 
   it('a stop ends it, also while it is looked up what is asked', async () => {
@@ -5169,6 +5172,14 @@ describe('a permission a task waits for (O26)', () => {
     expect(permitted).toMatchObject([{ taskId: 'a', id: 'p1' }]);
   });
 
+  it('one whose command nobody can read whole takes a press, and no word here', async () => {
+    asksFor('a', {});
+    calls.set('a', { tool: 'Bash', input: 'npm run x', truncated: true, advice: 'approve' });
+    await tell(`${A} 작업이 권한을 기다립니다.`);
+    expect((await approve('권한 허용해', yes)).why).toContain('only a press');
+    expect(permitted).toEqual([]);
+  });
+
   it('… and when they saw only its name, whoever reads their words has the whole call, and that the bot says no', async () => {
     const readAs = () => readings[readings.length - 1].operations[1].what;
     asksFor('a', { advisedAgainst: true });
@@ -5432,6 +5443,27 @@ describe('one after the other, across tasks (O27)', () => {
     await approve('됐어 그냥 13 병합해', merge);
     expect(permitted.map(({ quote }) => quote)).toEqual(['됐어 그냥 13 병합해']);
     expect(await asksNow('later')).toEqual(['condition', 'later']);
+  });
+
+  it('a newer word that was put wrongly holds the older one up, until it is put right or said anew', async () => {
+    const merge = { task: 'b', merge: [NEXT] };
+    await approve('13 병합해', merge);
+    reader = ({ onceMerged }) => (onceMerged ? undefined : 'only after another one');
+    // The chat leaves out what comes first.
+    expect((await approve('13은 12 다음에 병합해', merge)).ok).toBe(false);
+    asksFor('b', { id: 'early', call: merging(NEXT) });
+    await look();
+    expect(permitted).toEqual([]);
+    expect(posts().filter(({ holdsUp }) => holdsUp)).toHaveLength(1);
+    // What is not about it holds up nothing.
+    reader = () => undefined;
+    await approve('응 그냥 13 병합해', merge);
+    reader = () => 'they only ask';
+    await approve('오늘 어때?', merge);
+    reader = () => undefined;
+    asksFor('b', { id: 'later', call: merging(NEXT) });
+    await look();
+    expect(permitted.map(({ id }) => id)).toContain('later');
   });
 
   it('each thing is taken back, or said anew, by itself', async () => {

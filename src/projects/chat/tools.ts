@@ -1339,9 +1339,12 @@ export class TurnTools {
     // Of one that was not on their page, and the bot advises against, they have seen its tool at most.
     const unseen = new Map<string, string>();
     const onPage = new Set(this.cardsShown(said.at).map(({ task: { taskId }, wait: { id } }) => `${taskId} ${id}`));
-    for (const { id, advisedAgainst } of permits) {
-      if (!advisedAgainst || !ids.includes(id) || onPage.has(`${task.taskId} ${id}`)) continue;
+    const notWhole = new Set<string>();
+    for (const { id, advisedAgainst, card } of permits) {
+      if (card || !ids.includes(id)) continue;
       const call = await host.callOf(task.taskId, id, userId);
+      if (call?.truncated) notWhole.add(id);
+      if (!advisedAgainst || onPage.has(`${task.taskId} ${id}`)) continue;
       if (call && !call.truncated) unseen.set(id, `: ${call.input}\n${AGAINST}`);
       else unseen.set(id, `\n${AGAINST}`);
     }
@@ -1367,12 +1370,31 @@ export class TurnTools {
       if (by && by !== userId) return no(`only ${host.nameOf(by)} may give it`);
       // One and the same thing: it is given with the merge, or not.
       if (merged?.every((key) => approved.has(key))) return { id, name, ofMerge: true };
+      // Nor has anybody read it whole: its card takes only a press in the task (`requestOf`).
+      if (notWhole.has(id)) return no(NOT_WHOLE);
       if (at !== undefined && at > said.at) return no(CAME_AFTER);
       const reads = unseen.get(id);
       return shown
         ? { id, name, ...(at === undefined ? {} : { at }), ...(reads ? { reads: `${name}${reads}` } : {}) }
         : no('the person has not been told of it here before they wrote');
     });
+  }
+
+  /** Whether they have approved this thing with other words than these, and it still stands. */
+  private stillApproved(task: ProjectTaskView, thing: string, postIds: readonly string[]): boolean {
+    const same = (one: string) => (prKey(one) ?? one) === (prKey(thing) ?? thing);
+    return this.scope.chat
+      .read()
+      .orders.some(
+        (order) =>
+          !!order.approval &&
+          !order.approval.over &&
+          order.state !== 'refused' &&
+          order.userId === this.scope.userId &&
+          isOrderOf(order, task) &&
+          !isFromPosts(order, postIds) &&
+          approvedThings(order.approval).some(same),
+      );
   }
 
   private async passApproval(args: ApprovalArgs): Promise<Answer> {
@@ -1498,7 +1520,13 @@ export class TurnTools {
     }
     const yeses = read.slice(0, wanted.length);
     const wrong = wanted.flatMap(({ kind, what }, n) => (yeses[n].yes ? [] : [`${kind} ${what}: ${yeses[n].why}`]));
-    if (wrong.length) return refuse(`${NOT_SAID}\n${wrong.join('\n')}`);
+    if (wrong.length) {
+      // They speak of something they had approved, and not as it was put: until that is clear the older word does not do.
+      const spokeOf = (thing: string) => saysWord(words, prKey(thing)?.split('#')[1] ?? thing);
+      const about = [...merge, ...deploy].filter((thing, n) => !yeses[n].yes && spokeOf(thing));
+      if (about.some((thing) => this.stillApproved(task, thing, said.postIds))) leaveOpen();
+      return refuse(`${NOT_SAID}\n${wrong.join('\n')}`);
+    }
     const stands = () => !signal.aborted && chat.shuts === shuts && this.mayApprove(taskId);
     const { postIds } = said;
     const upToDate = () =>
@@ -2243,6 +2271,7 @@ const TELL = 'Tell the person.';
 const TELL_IT = 'What they want instead goes there with `instruct_task`.';
 const NOT_KNOWN_YET = 'it is not known yet whether the task has the approval; the host gives it as soon as it does';
 const ASKED_AFTER = 'It asked this after the person wrote. Tell them what it asks now; they have not answered that.';
+const NOT_WHOLE = 'its command is too long to be shown whole: only a press of its person in the task gives it';
 const CAME_AFTER = 'it came after the person wrote';
 const LONG_AGO = 'They wrote this more than a day ago, and much may have changed: ask whether it still holds.';
 const NOT_THEIR_WORDS =
