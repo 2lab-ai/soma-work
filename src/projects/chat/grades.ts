@@ -5,7 +5,7 @@
 
 /** What is its person's whatever a task says of a way back: what others get or see, what costs, what is taken away. */
 const HIGH =
-  /머지|병합|푸시|배포|릴리[즈스]|출시|게시|발행|운영|삭제|없애|없앨|비울|비우|비워|지울|지우|지워|폐기|덮어|강제|재시작|결제|송금|환불|발송|보낼|보내|초대|비밀 ?(번호|값)|자격 ?증명|merg|push|deploy|releas|publish|\bship|\bprod\b|production|restart|delet|\bdrop|truncat|destroy|wipe|overwrit|force|\bpay|refund|purchas|\bsend(s|ing)?\b|mail|credential|secret|password/i;
+  /머지|병합|푸시|배포|릴리[즈스]|출시|게시|발행|운영|삭제|없애|없앨|비울|비우|비워|지울|지우|지워|폐기|덮어|강제|재시작|결제|송금|환불|발송|보낼|보내|초대|비밀 ?(번호|값)|자격 ?증명|merg|push|deploy|releas|publish|\bship|\bprod\b|production|restart|delet|\bdrop|truncat|destroy|wipe|overwrit|force|\bpa(y|id)|\bcharg(e|ed|es|ing)\b|refund|purchas|\bsen(d|ds|ding|t)\b|mail|credential|secret|password/i;
 /** What is as much when it is asked about; of what hangs on an answer it may be the way back itself. */
 const ALSO =
   /커밋|올[려리릴]|제거|초기화|되돌릴 수 없|롤백|권한|commit|\bmain\b|remov|reset|roll ?back|irrevers|cannot be undone|can['’]t be undone|permission/i;

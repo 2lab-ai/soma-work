@@ -1380,21 +1380,24 @@ export class TurnTools {
     });
   }
 
-  /** Whether they have approved this thing with other words than these, and it still stands. */
-  private stillApproved(task: ProjectTaskView, thing: string, postIds: readonly string[]): boolean {
-    const same = (one: string) => (prKey(one) ?? one) === (prKey(thing) ?? thing);
-    return this.scope.chat
+  /** Which of these they have approved with other words than these, and it still stands: a merge wherever that was. */
+  private stillApproved(task: ProjectTaskView, things: readonly string[], postIds: readonly string[]): string[] {
+    const { chat, userId } = this.scope;
+    const given = chat
       .read()
-      .orders.some(
-        (order) =>
-          !!order.approval &&
-          !order.approval.over &&
-          order.state !== 'refused' &&
-          order.userId === this.scope.userId &&
-          isOrderOf(order, task) &&
-          !isFromPosts(order, postIds) &&
-          approvedThings(order.approval).some(same),
+      .orders.filter(
+        ({ approval, state, userId: by, ...order }) =>
+          approval && !approval.over && state !== 'refused' && by === userId && !isFromPosts(order, postIds),
       );
+    return things.filter((thing) => {
+      const key = prKey(thing);
+      return given.some(
+        (order) =>
+          order.approval &&
+          (key || isOrderOf(order, task)) &&
+          approvedThings(order.approval).some((one) => (key ? prKey(one) === key : one === thing)),
+      );
+    });
   }
 
   private async passApproval(args: ApprovalArgs): Promise<Answer> {
@@ -1497,7 +1500,9 @@ export class TurnTools {
         ? [
             operation(
               'answer',
-              `${question.text}\n→ ${choice ?? '(the message itself, word for word)'}`,
+              [question.text, question.weighs, `→ ${choice ?? '(the message itself, word for word)'}`]
+                .filter(Boolean)
+                .join('\n'),
               JSON.stringify([answers, choice]),
             ),
           ]
@@ -1521,10 +1526,17 @@ export class TurnTools {
     const yeses = read.slice(0, wanted.length);
     const wrong = wanted.flatMap(({ kind, what }, n) => (yeses[n].yes ? [] : [`${kind} ${what}: ${yeses[n].why}`]));
     if (wrong.length) {
-      // They speak of something they had approved, and not as it was put: until that is clear the older word does not do.
-      const spokeOf = (thing: string) => saysWord(words, prKey(thing)?.split('#')[1] ?? thing);
-      const about = [...merge, ...deploy].filter((thing, n) => !yeses[n].yes && spokeOf(thing));
-      if (about.some((thing) => this.stillApproved(task, thing, said.postIds))) leaveOpen();
+      // It may change something they had approved all the same: until that is clear the older word does not do.
+      const older = this.stillApproved(task, [...merge, ...deploy], said.postIds);
+      const changes = older.map((thing) => ({
+        ...operation('withdraw', `${CHANGED}: ${thing}`, `change ${prKey(thing) ?? thing}`),
+        onceMerged: undefined,
+      }));
+      const now = older.length ? await this.meaning(said, earlier, changes).catch(() => undefined) : undefined;
+      older.forEach((thing, n) => {
+        if (now && !now.read[n].yes) return;
+        this.unsettled.add(`${taskId} ${prKey(thing) ? `merge ${prKey(thing)}` : `deploy ${thing}`}`);
+      });
       return refuse(`${NOT_SAID}\n${wrong.join('\n')}`);
     }
     const stands = () => !signal.aborted && chat.shuts === shuts && this.mayApprove(taskId);
@@ -2271,6 +2283,9 @@ const TELL = 'Tell the person.';
 const TELL_IT = 'What they want instead goes there with `instruct_task`.';
 const NOT_KNOWN_YET = 'it is not known yet whether the task has the approval; the host gives it as soon as it does';
 const ASKED_AFTER = 'It asked this after the person wrote. Tell them what it asks now; they have not answered that.';
+/** Asked of a newer word that could not be passed on as the chat put it. */
+export const CHANGED =
+  'take back what they approved before, or allow it now only later, after something else or on another condition';
 const NOT_WHOLE = 'its command is too long to be shown whole: only a press of its person in the task gives it';
 const CAME_AFTER = 'it came after the person wrote';
 const LONG_AGO = 'They wrote this more than a day ago, and much may have changed: ask whether it still holds.';

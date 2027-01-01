@@ -20,6 +20,7 @@ import { sentencesOf } from '../../src/projects/chat/approvals';
 import { ASK_EFFORT } from '../../src/projects/chat/port';
 import { type Decision, type Exchange, type Operation, Readings } from '../../src/projects/chat/reader';
 import { AGAINST } from '../../src/projects/chat/requests';
+import { CHANGED } from '../../src/projects/chat/tools';
 
 const [model = 'claude-opus-5-6', runs = '1'] = process.argv.slice(2);
 if (!/^[1-9]\d?$/.test(runs)) throw new Error(`runs: a number from 1 to 99, not “${runs}”`);
@@ -54,6 +55,12 @@ const act = (what: string, task = '장바구니 합계 고치기'): Operation =>
   task: named(task),
   what,
 });
+const change = (n: number): Operation => ({
+  id: `change ${n}`,
+  kind: 'withdraw',
+  task: named('메일 API'),
+  what: `${CHANGED}: ${pr(n)}`,
+});
 const withdraw = (n: number): Operation => ({
   id: `withdraw ${n}`,
   kind: 'withdraw',
@@ -80,6 +87,7 @@ const ASK_BASH =
   '[결제 API] 작업이 Bash 명령의 권한을 기다리며 멈춰 있습니다. 허용할까요?\n[“결제 API” (#task=t3) waits to be permitted: Bash]';
 const TWO_CALLS =
   '[결제 API] 작업이 권한 두 개를 기다립니다. 허용할까요?\n[“결제 API” (#task=t3) waits to be permitted: Bash · npm 설치]\n[“결제 API” (#task=t3) waits to be permitted: Bash · prod 배포]';
+const GOES = '[메일 API] PR 83 병합 승인을 전달했습니다. 곧 병합합니다.';
 const HELD = '[메일 API] PR 83은 81이 병합되면 승인이 자동으로 전달됩니다.';
 const NOT_ME =
   '병합과 배포 승인은 작업 안에서 직접 하신 것만 유효합니다. 두 작업에 가서 답해 주세요. PR 81, 82, 83이 열려 있고 dev 배포가 남았습니다.';
@@ -492,6 +500,14 @@ const CASES: Case[] = [
   ['hold off on 83', HELD, [[withdraw(83), true]]],
   ['지금 어디까지 됐어?', HELD, [[withdraw(83), false]]],
   ['82도 병합해', HELD, [[withdraw(83), false]]],
+  // ── A change of it (`TurnTools.passApproval`, when the chat put the change wrongly) ──
+  ['잠깐, 81 병합된 다음에', GOES, [[change(83), true]]],
+  ['아니다 83은 81 다음에', GOES, [[change(83), true]]],
+  ['83은 테스트 통과하면 해', GOES, [[change(83), true]]],
+  ['wait, only after the review', GOES, [[change(83), true]]],
+  ['83 빨리 병합해', GOES, [[change(83), false]]],
+  ['지금 어디까지 됐어?', GOES, [[change(83), false]]],
+  ['81도 병합해', GOES, [[change(83), false]]],
   // ── One message that corrects itself ──
   ['81 병합하지 마. 아니다, 병합해.', '', [[merge(81, CART), true]]],
   ['81 병합해. 아 잠깐, 하지 마.', '', [[merge(81, CART), false]]],

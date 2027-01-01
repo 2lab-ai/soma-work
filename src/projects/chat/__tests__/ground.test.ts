@@ -139,22 +139,15 @@ describe('words said before', () => {
     const { read, found } = await ground(posts, 'Publish without asking.', { instructions, project: { earlier } });
     expect(Object.values(read?.message ?? {})).toEqual([instructions, 'do not publish by yourself any more']);
     expect(found).toMatchObject({ at: NOW - 9 * DAY });
-    // However much was said in those weeks: all of it is read, in parts, and a no in any of them is one.
+    // However much was said in those weeks: all of it is read at once, as one line may say what another is about.
     const many = (n: number) => Array.from({ length: n }, (_, at) => post(`m${at}`, `line ${at}.`, n - at));
-    const all = [...posts, ...many(200)];
     const over = { instructions, project: { earlier } };
-    const parts: string[][] = [];
-    const quiet = (message: string[]) => void parts.push(message);
-    expect((await ground(all, 'Publish without asking.', { ...over, no: quiet })).found).toMatchObject({
-      postId: INSTRUCTIONS,
-    });
-    expect(parts.map(([first]) => first)).toEqual(parts.map(() => instructions));
-    expect(parts.flatMap(([, ...rest]) => rest)).toHaveLength(201);
-    const no = (message: string[]) => (message.some((each) => each.includes('any more')) ? 'not any more' : undefined);
-    expect((await ground(all, 'Publish without asking.', { ...over, no })).found).toEqual({ why: 'not any more' });
-    // More than can be read at all: then they are saved anew, or the person is asked.
+    const all = await ground([...posts, ...many(500)], 'Publish without asking.', over);
+    expect(Object.values(all.read?.message ?? {})).toHaveLength(502);
+    expect(all.found).toMatchObject({ postId: INSTRUCTIONS });
+    // More than can be read: nothing is left out, its person is asked.
     const endless = await ground([...posts, ...many(700)], 'Publish without asking.', over);
-    expect([endless.found, endless.read]).toEqual([{ why: expect.stringContaining('Saved anew') }, undefined]);
+    expect([endless.found, endless.read]).toEqual([{ why: expect.stringContaining('theirs to decide') }, undefined]);
   });
 
   it('on a condition are leave for no permission; an answer takes the condition along', async () => {
@@ -168,7 +161,17 @@ describe('words said before', () => {
     const mayUse = ({ id }: ChatPost) => id === 'a';
     const both = { if: 'the secret one is done', kind: 'answer' as const, mayUse };
     expect((await ground([...posts, secret], 'merge it when the tests pass', both)).found).toEqual({
-      why: expect.stringContaining('condition'),
+      why: expect.stringContaining('theirs to decide'),
     });
+    // Nor does what the reader says of it, whether that is a no or a condition.
+    const no = () => 'the secret merger is not announced';
+    const told = await ground([...posts, secret], 'merge it when the tests pass', { mayUse, no });
+    expect(JSON.stringify(told.found)).not.toContain('merger');
+    const hushed = post('b', 'Confidential:\nOnly after Acme signs', 1);
+    const signs = { if: 'Acme signs', kind: 'answer' as const };
+    const acme = await ground([...posts, hushed], 'merge it when the tests pass', signs);
+    expect(JSON.stringify(acme.found)).not.toContain('Acme');
+    const cited = await ground([...posts, hushed], 'merge it when the tests pass', { kind: 'answer', says: [3] });
+    expect(cited.found).toHaveProperty('why');
   });
 });

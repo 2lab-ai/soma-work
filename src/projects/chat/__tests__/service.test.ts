@@ -3485,7 +3485,7 @@ describe('a task’s request comes to the project first (O13)', () => {
 
   it('an answer nobody knows the end of is said to be that, and the post has what became of it', async () => {
     for (const end of ['sent', 'lost'] as const) {
-      asks('a', `Red or blue, ${end}?`);
+      asks('a', `Red or blue, ${end === 'sent' ? 1 : 2}?`);
       onSend = () => ({ state: 'unknown' });
       await hears({ answer: `blue ${end}` });
       expect(answered).toMatchObject({ ok: true, unconfirmed: true });
@@ -5445,25 +5445,61 @@ describe('one after the other, across tasks (O27)', () => {
     expect(await asksNow('later')).toEqual(['condition', 'later']);
   });
 
-  it('a newer word that was put wrongly holds the older one up, until it is put right or said anew', async () => {
+  describe('a newer word that the chat put wrongly', () => {
     const merge = { task: 'b', merge: [NEXT] };
-    await approve('13 병합해', merge);
-    reader = ({ onceMerged }) => (onceMerged ? undefined : 'only after another one');
-    // The chat leaves out what comes first.
-    expect((await approve('13은 12 다음에 병합해', merge)).ok).toBe(false);
-    asksFor('b', { id: 'early', call: merging(NEXT) });
-    await look();
-    expect(permitted).toEqual([]);
-    expect(posts().filter(({ holdsUp }) => holdsUp)).toHaveLength(1);
-    // What is not about it holds up nothing.
-    reader = () => undefined;
-    await approve('응 그냥 13 병합해', merge);
-    reader = () => 'they only ask';
-    await approve('오늘 어때?', merge);
-    reader = () => undefined;
-    asksFor('b', { id: 'later', call: merging(NEXT) });
-    await look();
-    expect(permitted.map(({ id }) => id)).toContain('later');
+    /** It is refused without the order, and only what changes the older word holds that up. */
+    const wrong = (changes: boolean) => {
+      reader = ({ kind, onceMerged }) =>
+        kind === 'withdraw' ? (changes ? undefined : 'it is no change') : onceMerged ? undefined : 'not like that';
+    };
+    const asksNow = async (id: string) => {
+      asksFor('b', { id, call: merging(NEXT) });
+      await look();
+      return permitted.map((each) => each.id);
+    };
+
+    it('holds the older one up, also without naming it, until it is said anew', async () => {
+      await approve('13 병합해', merge);
+      wrong(true);
+      expect((await approve('잠깐, 12 병합된 다음에', merge)).ok).toBe(false);
+      expect(await asksNow('early')).toEqual([]);
+      expect(posts().filter(({ holdsUp }) => holdsUp)).toHaveLength(1);
+      reader = () => undefined;
+      await approve('됐어 그냥 13 병합해', merge);
+      expect(await asksNow('later')).toContain('later');
+    });
+
+    it('holds nothing up when it is about something else, or was put right in the same reply', async () => {
+      await approve('13 병합해', merge);
+      wrong(false);
+      await approve('오늘 어때?', merge);
+      expect(await asksNow('one')).toEqual(['one']);
+      wrong(true);
+      script = async ({ call }) => {
+        await call('pass_approval', { ...merge, merge: [NEXT, THIRD] });
+        await call('pass_approval', args);
+        return 'ok';
+      };
+      slack.set('b', { ...(slack.get('b') as ProjectTaskView), links: [pr(NEXT), pr(THIRD)] });
+      await say('13은 12 다음에 병합해');
+      expect(posts().filter(({ holdsUp }) => holdsUp)).toEqual([]);
+      expect(chats.chat(project.id).heldOrders()).toHaveLength(1);
+    });
+
+    it('holds up what another task has of the same merge, and a deployment nobody there has read', async () => {
+      slack.set('a', { ...(slack.get('a') as ProjectTaskView), links: [pr(PR), pr(NEXT)] });
+      await approve('13 병합해', { task: 'a', merge: [NEXT] });
+      await approve('prod에 배포해', { task: 'b', deploy: ['prod'] });
+      for (const { order } of arrived) inLine.add(order.id);
+      const deployment = arrived.find(({ order }) => order.taskId === 'b')?.order as ChatOrder;
+      expect(chats.passed(project.id, deployment.id, true)).toBeUndefined();
+      wrong(true);
+      await approve('아니 prod 배포랑 13은 12 다음에', { ...merge, deploy: ['prod'] });
+      expect(chats.passed(project.id, deployment.id, true)).toContain('먼저 읽습니다');
+      asksFor('a', { id: 'early', call: merging(NEXT) });
+      await look();
+      expect(permitted).toEqual([]);
+    });
   });
 
   it('each thing is taken back, or said anew, by itself', async () => {
