@@ -347,7 +347,7 @@ export function partOf(
         return {
           text: original(index, index + text.length),
           whole: text === all.trim(),
-          below: hasHeading(before) || hasHeading(text, true),
+          below: hasHeading(before) || hasHeading(text, !after.trim()),
         };
       }
       cut = true;

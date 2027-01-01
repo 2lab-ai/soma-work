@@ -116,10 +116,6 @@ type Sent = Pick<
   ChatOrder,
   'rootPostId' | 'posts' | 'words' | 'read' | 'files' | 'approval' | 'decided' | 'takenBack'
 > & { id?: string };
-/** It has nothing of the message it comes from: the project's own answer, or that an approval stands no more. */
-const isOfProject = ({ decided, takenBack }: Pick<ChatOrder, 'decided' | 'takenBack'>): boolean =>
-  !!decided || !!takenBack;
-
 export class OrderDesk {
   /** The orders that are being sent now: what becomes of them is not to be guessed at. */
   private readonly flying = new Set<string>();
@@ -182,24 +178,27 @@ export class OrderDesk {
    * also a press, what the project goes on with and what is sent again after a restart take the words of a message along.
    */
   private wentPrivate(project: Project, order: Sent, room: Room): boolean {
-    // Of an approval only the sentences go that were read as one.
-    if (order.approval || isOfProject(order)) return false;
+    // Of an approval only the sentences go that were read as one; the project's own answer, and that an approval stands no
+    // more, are not the message.
+    if (order.approval || order.decided || order.takenBack) return false;
     // What a report suggests by itself comes from no message.
     const from = (order.posts ?? [order.rootPostId]).filter(Boolean);
     if (!from.length) return false;
     // The part that is for there has been looked at; that it is one is seen in its message.
-    const isPart = from.every((id) => {
+    const isPart = (id: string) => {
       const post = this.chat.post(id);
       return !!post && post.text.trim() !== order.words.trim();
-    });
-    if (order.read && isPart) return false;
+    };
+    if (order.read && from.every(isPart)) return false;
     const { tasks } = this.host.board(project);
     const others = this.chat
       .read()
       .orders.filter(
         (each) =>
           each.id !== order.id &&
-          !isOfProject(each) &&
+          // What had nothing of the message does not say where it has been.
+          !each.decided &&
+          !(each.takenBack && !each.words.trim()) &&
           (each.posts ?? [each.rootPostId]).some((id) => from.includes(id)),
       )
       .map((each) => ({ each, task: tasks.find((task) => isOrderOf(each, task)) }));
@@ -214,7 +213,7 @@ export class OrderDesk {
         (order.files ?? []).every((file) => each.files?.includes(file)),
     );
     if (known) return false;
-    const quiet = others.filter(({ each, task }) => each.hidden || (!!task?.channelId && isPrivate(task)));
+    const quiet = others.filter(({ each, task }) => each.hidden || (!!task && !isOpen(task)));
     return !this.mayRead(
       project,
       quiet.map(({ each, task }) => task?.taskId ?? hiddenName(each)),
@@ -232,11 +231,13 @@ export class OrderDesk {
     const tasks = byNumber(this.host.board(project));
     return about.every((name) => {
       // By its own number too: it may have got another name since.
-      const order = tasks.has(name)
+      const order = tasks.get(name)?.channelId
         ? undefined
         : this.chat.read().orders.find((each) => hiddenName(each) === name || each.id === name);
       const { userId: ownerId, channelId } = order ?? {};
-      const other = tasks.get(name) ?? (ownerId && channelId ? { taskId: name, ownerId, channelId } : undefined);
+      // A damaged record does not say where its task is.
+      const task = tasks.get(name)?.channelId ? tasks.get(name) : undefined;
+      const other = task ?? (ownerId && channelId ? { taskId: name, ownerId, channelId } : undefined);
       // One nothing is known of any more goes nowhere.
       return !!other && readersSee(project, room, other);
     });
@@ -743,6 +744,7 @@ export class OrderDesk {
   /** Work the last process did not live to send, into the task as it is now. True: it went nowhere, and that is said. */
   private async sendNow(project: Project, order: ChatOrder): Promise<boolean> {
     const task = this.host.board(project).tasks.find((each) => isOrderOf(order, each));
+    if (!task && order.how === 'again') return this.lose(project, order, NO_TASK_LEFT);
     const no = task && this.refusal(project, order, task);
     if (no) return this.lose(project, order, no);
     // By the number the task has now: it has another one since it was closed and opened again.

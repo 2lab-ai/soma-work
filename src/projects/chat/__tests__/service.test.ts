@@ -1529,6 +1529,7 @@ describe('private tasks (O17, S12)', () => {
 
     it.each([
       ['- Paint it blue.', 'Private:\n- It costs five.\n\nPublic:\n- Paint it blue.'],
+      ['**Legal budget: $9m**', '**Legal budget: $9m**\nPrepare the offer.'],
       ['Legal only:\nThe offer is $9m.\n\nFooter.', 'Legal only:\nThe offer is $9m.\n\nFooter.'],
       ['### Draft\n- We hire Kim.', '## HR only\n### Draft\n- We hire Kim.'],
       ['The offer is $9m.', 'Do not forward\nThe offer is $9m.'],
@@ -1795,19 +1796,27 @@ describe('private tasks (O17, S12)', () => {
       });
 
       describe('a message that went to a public one before', () => {
+        const pressed = () => {
+          const words = { words: WORDS, text: WORDS, userId: OWNER, how: 'again' as const, posts: [posts()[0].id] };
+          return (key: string, taskId: string, over: object = {}) =>
+            chats.chat(project.id).beginOrder({
+              ...words,
+              key,
+              rootPostId: `s-${key}`,
+              runId: `press:s-${key}`,
+              title: key,
+              taskId,
+              ...over,
+            }).order.id;
+        };
         const sent = async (first: object, second: object) => {
           await say(WORDS);
-          const store = chats.chat(project.id);
-          const words = { words: WORDS, text: WORDS, userId: OWNER, rootPostId: posts()[0].id, how: 'again' as const };
-          for (const [key, taskId, over] of [
-            ['a', 'open', first],
-            ['b', 'secret', {}],
-          ] as const) {
-            const { order } = store.beginOrder({ ...words, key, runId: `press:${key}`, title: key, taskId, ...over });
-            store.settleOrder(order.id, 'sent', { taskId });
-          }
+          const press = pressed();
+          const { [0]: a, [1]: b } = [press('a', 'open', first), press('b', 'secret')];
+          chats.chat(project.id).settleOrder(a, 'sent', { taskId: 'open' });
+          chats.chat(project.id).settleOrder(b, 'sent', { taskId: 'secret' });
           put('next');
-          store.beginOrder({ ...words, key: 'c', runId: 'press:c', title: 'c', taskId: 'next', ...second });
+          press('c', 'next', second);
           await killAndRestart();
           return arrived.map(({ order }) => order.taskId);
         };
@@ -1824,6 +1833,47 @@ describe('private tasks (O17, S12)', () => {
         it('and a task whose record is damaged is no proof of it', async () => {
           slack.set('open', task('open', { channelId: '' }));
           expect(await sent({}, {})).toEqual([]);
+        });
+
+        it('nor can it be told of a private one whose record is damaged that it was none', async () => {
+          await say(WORDS);
+          const press = pressed();
+          chats.chat(project.id).settleOrder(press('b', 'secret'), 'sent', { taskId: 'secret' });
+          press('c', 'open');
+          slack.set('secret', task('secret', { channelId: '' }));
+          await killAndRestart();
+          expect(arrived).toEqual([]);
+        });
+
+        it('… also of one that was started in a private channel', async () => {
+          const [quiet, loud] = await given([
+            { title: 'Plan', context: '' },
+            { title: 'Page', context: '', task: 'open' },
+          ]);
+          placeOf = () => CLOSED;
+          const first = await chats.start(project, quiet.id, OWNER);
+          const taskId = first.state === 'sent' ? (first.order.taskId as string) : '';
+          slack.set(taskId, task(taskId, { channelId: '' }));
+          expect(await chats.start(project, loud.id, OWNER)).toMatchObject({ state: 'refused' });
+        });
+
+        it('what told a private one that an approval stands no more, in these words, counts as well', async () => {
+          await say(WORDS);
+          const press = pressed();
+          const notice = press('b', 'secret', { takenBack: { things: ['x'] } });
+          chats.chat(project.id).settleOrder(notice, 'sent', { taskId: 'secret' });
+          press('c', 'open');
+          await killAndRestart();
+          expect(arrived).toEqual([]);
+        });
+
+        it('and one for a task that has left the project is not sent again', async () => {
+          await say(WORDS);
+          pressed()('c', 'open');
+          slack.delete('open');
+          await killAndRestart();
+          expect(arrived).toEqual([]);
+          expect(chats.chat(project.id).read().orders[0].state).toBe('refused');
         });
       });
 
@@ -1857,6 +1907,26 @@ describe('private tasks (O17, S12)', () => {
           ['open', 'Paint the login page blue.'],
           ['next', 'Paint the login page blue.'],
         ]);
+      });
+
+      it('… and all of it does not, when it is not known any more that it was there', async () => {
+        put('next');
+        script = async ({ call }) => {
+          await call('instruct_task', { task: 'open', context: '' });
+          await call('instruct_task', { task: 'secret', context: '' });
+          return 'ok';
+        };
+        await say(WORDS);
+        slack.set('open', task('open', { channelId: '' }));
+        const given: { ok?: boolean }[] = [];
+        script = async ({ call }) => {
+          given.push(await call('instruct_task', { task: 'next', context: '', after_task: 'open' }));
+          return 'ok';
+        };
+        await ended('open');
+        await settle(NEWS_QUIET_MS);
+        expect(given.map(({ ok }) => ok)).toEqual([false]);
+        expect(arrived.map(({ order }) => order.taskId)).toEqual(['open', 'secret']);
       });
 
       it('by what is sent again when the bot is back', async () => {
