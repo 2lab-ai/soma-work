@@ -180,9 +180,13 @@ function personHolds(session: UnfinishedSession): boolean {
   const phase = phaseOf(session.goal)?.kind;
   if (phase === 'asking' || phase === 'stopped') return true;
   if (session.userActions?.some((a) => isOpenTask(a) && (a.createdAt ?? 0) >= since)) return true;
-  return [session.goal, ...(session.goalPaused ?? [])].some(
-    (goal) => goal?.status === 'paused' && (goal.updatedAt ?? 0) >= since,
-  );
+  return goalSetAsideSince(session, since);
+}
+
+/** They set a goal of the session aside at `since` or later. */
+export function goalSetAsideSince(session: object, since: number): boolean {
+  const { goal: current, goalPaused = [] } = session as UnfinishedSession;
+  return [current, ...goalPaused].some((goal) => goal?.status === 'paused' && (goal.updatedAt ?? 0) >= since);
 }
 
 /** The work is out of play: nothing of the host's may start it again. An incident's thread is between two bots. */

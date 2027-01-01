@@ -385,6 +385,23 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(ended.mock.calls).toEqual([[KEY, { result: 'interrupted', reason: 'user-stop' }]]);
   });
 
+  it('… and so does a person who pauses its goal meanwhile', async () => {
+    const ended = waits();
+    onTurn = () => void summary(REASON);
+    const { initialize } = any.sessionInitializer;
+    any.sessionInitializer.initialize = async (event: any) => {
+      if (String(event.text).startsWith('[unfinished-work'))
+        session.goalPaused = [{ goalId: 'g1', status: 'paused', updatedAt: Date.now() + 1 }];
+      return initialize(event);
+    };
+    sweep();
+    await send();
+    await wait();
+    expect(handed).toHaveLength(1);
+    expect(turns).toHaveLength(1);
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'interrupted', reason: 'user-stop' }]]);
+  });
+
   it('a card closed while its run is prepared: no new task is made for it, and the thread is told nothing', async () => {
     session.taskId = 'task-1';
     const { initialize } = any.sessionInitializer;
@@ -1015,6 +1032,30 @@ describe('SlackHandler — work a summary left unfinished', () => {
     await wait();
     expect(handed).toHaveLength(0);
     expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
+  });
+
+  it('… also one that was refused as its turn began: no run goes past the person’s newer words', async () => {
+    const ended = waits();
+    const { initialize } = any.sessionInitializer;
+    any.sessionInitializer.initialize = async (event: any) => ({
+      ...(await initialize(event)),
+      halted: event.text === 'no',
+    });
+    const row = { user: 'U_OWNER', channel: 'C123', thread_ts: '111.222', ts: '222.8', text: 'no' };
+    onTurn = (n) => {
+      if (n > 1) return;
+      summary(REASON);
+      any.followupQueue.enqueue(KEY, row);
+    };
+    sweep();
+    await send();
+    await wait();
+    expect(handed).toHaveLength(0);
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
+    // Their next message lifts it.
+    await send({ ts: '222.9', text: '그럼 이렇게' });
+    await wait();
+    expect(turns).toHaveLength(2);
   });
 
   it('… also one refused as its turn was prepared, while that end was written up', async () => {

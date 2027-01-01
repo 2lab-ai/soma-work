@@ -5480,6 +5480,29 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
     }
   });
 
+  it('the late summary of a command (`/compact`) names nobody to go on for: it did no work', async () => {
+    for (const [text, by] of [
+      ['/compact', undefined],
+      ['이어서 해줘', 'U1'],
+    ] as const) {
+      const params = { ...createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' })), text, user: 'U1' };
+      async function* stream(): AsyncGenerator<any> {
+        yield { type: 'result', subtype: 'success', total_cost_usd: 0, usage: {} };
+      }
+      const deps = createDeps(stream);
+      deps.summaryTimer = { start: vi.fn(), cancel: vi.fn() };
+      deps.turnNotifier = { notify: vi.fn().mockResolvedValue(undefined) };
+      const executor = new StreamExecutor(deps);
+      const late = vi.spyOn(executor as any, 'onSummaryTimerFire').mockResolvedValue(undefined);
+      await executor.execute(params);
+      for (const [, fire] of deps.summaryTimer.start.mock.calls) fire();
+      expect(
+        late.mock.calls.map(([, , , who]) => who),
+        text,
+      ).toEqual([by]);
+    }
+  });
+
   it('a turn that ends on an SDK error result keeps that error — it is no completed turn', async () => {
     async function* sdkErrorResult(): AsyncGenerator<any> {
       yield {

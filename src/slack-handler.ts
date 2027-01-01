@@ -178,6 +178,7 @@ import {
   FOLLOW_UP_TURN_ROUTE,
   FOLLOW_UP_TURN_TEXT_PREFIX,
   followUpTurnText,
+  goalSetAsideSince,
   hasOpenVerdict,
   isWord,
   leftNotice,
@@ -3916,11 +3917,12 @@ export class SlackHandler {
       // three dashboard stops during a restart resume, the turns ran minutes later anyway). The stop wins.
       const preparedSession = sessionResult.session as ConversationSession;
       // Nor does an automatic run that was parked behind a compaction when they stopped it.
+      // A stop is known to the millisecond, the run's own number beyond it. A goal they paused meanwhile is one too.
+      const sentAt = Math.floor(Number(event.ts) * 1000);
       const stoppedRun =
         event.routeContext?.hostTurn === true &&
         !!event.text?.startsWith(FOLLOW_UP_TURN_TEXT_PREFIX) &&
-        // A stop is known to the millisecond, the run's own number beyond it.
-        (preparedSession.lastPersonStopAtMs ?? 0) >= Math.floor(Number(event.ts) * 1000);
+        ((preparedSession.lastPersonStopAtMs ?? 0) >= sentAt || goalSetAsideSince(preparedSession, sentAt));
       if (stoppedRun || this.stoppedWhilePreparing(preparedSession, preparingSinceStop)) {
         this.requestCoordinator.removeController(sessionResult.sessionKey, sessionResult.abortController);
         this.releaseStoppedPreparation(sessionResult.sessionKey, preparedSession);
@@ -12053,15 +12055,19 @@ export class SlackHandler {
     return this.shouldDeferGoalDriver(this.followupMigration?.byCanonical.get(sessionKey) ?? sessionKey);
   }
 
-  /** The thread's queue stands still until a person lifts what stopped it (a message that was refused, say). */
+  /** A message of the thread's queue was refused, and waits for a person: still in line, or with its Retry. */
   private followupHeld(sessionKey: string): boolean {
     const slotKey = this.followupMigration?.byCanonical.get(sessionKey) ?? sessionKey;
-    return this.followupDispatcher?.steerBlockingHalt?.(slotKey) !== undefined;
+    if (this.followupDispatcher?.steerBlockingHalt?.(slotKey) === undefined) return false;
+    return (
+      this.followupWaits(sessionKey) ||
+      this.followupQueue?.list(slotKey).some((item) => item.state === 'uncertain') === true
+    );
   }
 
   /** What comes next for the work a session left unfinished ({@link nextStep}), with what the host knows of it. */
   private nextStepOf(sessionKey: string, session: ConversationSession): ReturnType<typeof nextStep> {
-    const held = this.followupWaits(sessionKey) && this.followupHeld(sessionKey);
+    const held = this.followupHeld(sessionKey);
     return nextStep(session, { hostActs: this.hostActsOn(sessionKey), held, now: Date.now() });
   }
 
