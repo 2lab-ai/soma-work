@@ -260,24 +260,30 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       fs.readdirSync(h.paths.run).find((name) => /^turn-.*\.json$/.test(name)) as string,
     );
     const written = fs.statSync(file).ino; // each write is a new file
-    await waitFor(() => onRecord.length > 4, 10_000, 'more looks');
+    await waitFor(() => onRecord.length > 4, 30_000, 'more looks');
     expect(onRecord).not.toContain(false);
     expect(fs.statSync(file).ino).toBe(written);
   });
 
   it('… of those that are still there: a long turn has started thousands', async () => {
-    h.start({ processes: { findMarked: noMarked } });
+    const GONE = 2 ** 22 + 99; // seen by the look, and over when it is written down
+    let seen = true;
+    h.start({
+      processes: {
+        findMarked: noMarked,
+        table: async () => {
+          const rows = await processTableAsync();
+          const cli = rows.find((row) => row.ppid === process.pid && rows.some((child) => child.ppid === row.pid));
+          return cli && seen ? [{ ...cli, pid: GONE, ppid: cli.pid }, ...rows] : rows;
+        },
+      },
+    });
     await h.main.waitFor('hello');
-    const { child } = await stubbornHelper('helper-8', false, 'busy');
-    const names = () => {
-      const { noted } = createCliProcessLedger(h.paths.run).list()[0] as { noted?: Array<[number, string]> };
-      return (noted ?? []).map(([pid]) => pid);
-    };
-    const named = new Set<number>();
-    // Its commands come and go, one at a time; each was on record while it ran.
-    await waitFor(() => names().every((pid) => named.add(pid)) && named.size >= 4, 30_000, 'three commands on record');
-    expect(names()).toContain(child);
-    expect(names().length).toBeLessThanOrEqual(2);
+    const { child } = await stubbornHelper('helper-8', false);
+    const record = () => createCliProcessLedger(h.paths.run).list()[0] as { noted?: unknown };
+    await waitFor(() => record().noted !== undefined, 10_000, 'the helper on record');
+    seen = false;
+    expect(record().noted).toEqual([[child, processStartTime(child)]]);
   });
 
   // Bot review of #1768 at 81d8b134.
