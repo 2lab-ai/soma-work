@@ -193,7 +193,7 @@ describe('it does not repeat for ever', () => {
 
   it('a goal a person added is their word as its first turn starts; one nobody signed, or another goal’s, is not', () => {
     const runsAfter = (goal: object, goalOpeningId = 'g1') => {
-      const s = idle({ goal, autoContinue: { since: WORD, runs: 3, reason: 'x', same: 1 } });
+      const s = idle({ goal, autoContinue: { since: WORD, runs: 3, reasons: ['x', 'x'] } });
       noteTurnFor(s, { user: 'U1', routeContext: { goalOpeningId } }, NOW);
       return s.autoContinue.runs;
     };
@@ -228,7 +228,7 @@ describe('it does not repeat for ever', () => {
 
   it('whose work it is: whoever wrote last, signed or not; a host turn carries on what was there', () => {
     const s = idle({ autoContinue: undefined });
-    const count = { since: 0, runs: 3, reason: 'x', same: 1 };
+    const count = { since: 0, runs: 3, reasons: ['x', 'x'] };
     const turnFor = (event: object, by: string | undefined = 'U1') => {
       s.autoContinue = { ...count, by };
       noteTurnFor(s, event, NOW);
@@ -308,6 +308,10 @@ describe('a person’s decision or a permission only a person can give', () => {
     // One try for a reason: another reason is another blocker, within the limit of all runs.
     summary(s, '배포가 IAM을 읽지 못함');
     expect(next(s)).toMatchObject({ run: 2, same: 0 });
+    // … and the first one is no new blocker when it comes back after it.
+    look(s);
+    summary(s, REASON);
+    expect(next(s)).toMatchObject({ stop: true, runs: 2, openTask: expect.stringContaining('IAM') });
     const told = stopNotice('ko', step as any);
     expect(told).toContain('IAM API 켜기');
     expect(told).not.toMatch(/<@/);
@@ -352,10 +356,12 @@ describe('what holds it', () => {
     expect(next(idle({ followUp: { reason: REASON, at: 1, by: 'U1', handledAt: 2 } }))).toBeUndefined();
   });
 
-  it('a turn, a session that is not idle, a plan that waits for its start', () => {
+  it('a turn, a plan that waits for its start, a question that stands, a message that was refused', () => {
     expect(next(idle(), true)).toEqual(ACTS);
     expect(next(idle({ activityState: 'working' }))).toEqual(ACTS);
-    expect(next(idle({ activityState: 'waiting' }))).toEqual(ACTS);
+    expect(next(idle({ activityState: 'waiting' }), true)).toEqual(ACTS);
+    expect(next(idle({ activityState: 'waiting' }))).toEqual(PERSONS);
+    expect(nextStep(idle(), { hostActs: false, held: true, now: NOW })).toEqual(PERSONS);
     expect(next(idle({ taskPlan: { state: 'awaiting' } }))).toEqual(PERSONS);
   });
 

@@ -168,6 +168,8 @@ const isOpenTask = (a: { status?: string; optional?: boolean }): boolean => a.st
 function personHolds(session: UnfinishedSession): boolean {
   const panel = session.actionPanel;
   if (panel?.pendingQuestion || panel?.pendingChoice || panel?.waitingForChoice === true) return true;
+  // No turn holds the session any more ({@link somethingActs}): a question stands, one of the goal loop's too.
+  if (session.activityState === 'waiting') return true;
   if (session.taskPlan?.state === 'awaiting') return true;
   const since = session.autoContinue?.since ?? 0;
   if ((session.lastPersonStopAtMs ?? -1) >= since) return true;
@@ -188,7 +190,7 @@ function outOfPlay(session: UnfinishedSession): boolean {
 
 /** A turn runs, or something is about to act: the goal loop, an armed error retry. */
 function somethingActs(session: UnfinishedSession, input: { hostActs: boolean; now: number }): boolean {
-  if (input.hostActs || (session.activityState || 'idle') !== 'idle') return true;
+  if (input.hostActs || session.activityState === 'working') return true;
   const phase = phaseOf(session.goal);
   if (phase) {
     if (session.goal?.pendingEval) return true;
@@ -241,26 +243,30 @@ export function hasOpenVerdict(session: Pick<UnfinishedSession, 'followUp'> | un
 /**
  * What comes after a stop that left work unfinished: the next run, the end of the runs, work that is not the host's to
  * go on with, something else that acts first, or nothing — no open verdict, or work that is out of play. `hostActs`: a
- * turn runs, or the host is about to act.
+ * turn runs, or the host is about to act. `held`: what the person sent next cannot run until they lift what stopped it.
  */
 export function nextStep(
   session: UnfinishedSession | undefined,
-  input: { hostActs: boolean; now: number },
+  input: { hostActs: boolean; held?: boolean; now: number },
 ): RunStep | StopStep | LeaveStep | WaitStep | undefined {
   if (!session || !hasOpenVerdict(session)) return undefined;
   if (outOfPlay(session)) return undefined;
   if (somethingActs(session, input)) return { wait: true };
   const { ownerId } = session;
   const { reason = '', by } = session.followUp ?? {};
-  const { runs = 0, reason: lastReason, same: lastSame = 0, by: wroteLast } = session.autoContinue ?? {};
-  if (personHolds(session)) return { leave: 'person', reason };
+  const { runs = 0, reasons = [], by: wroteLast } = session.autoContinue ?? {};
+  if (input.held || personHolds(session)) return { leave: 'person', reason };
   if (session.parentTaskId) return { leave: 'epic', reason };
   if (by !== ownerId || wroteLast !== ownerId || isEnvironment(ownerId)) return { leave: 'other', reason };
   // How many automatic runs in a row were given this very reason and came back with it.
-  const same = lastReason === oneLine(reason) ? lastSame + 1 : 0;
-  // A required task the person had before their last word is still open: likely what this waits for. One try is enough.
+  const tried = oneLine(reason);
+  let same = 0;
+  while (reasons[reasons.length - 1 - same] === tried) same++;
+  // A required task the person had before their last word is still open: likely what this waits for. One try for a reason
+  // is enough, also when another one came in between.
   const open = session.userActions?.find(isOpenTask);
-  if (same >= (open ? 1 : FOLLOW_UP_SAME_REASON_RUNS) || runs >= FOLLOW_UP_MAX_RUNS) {
+  const again = open ? reasons.includes(tried) : same >= FOLLOW_UP_SAME_REASON_RUNS;
+  if (again || runs >= FOLLOW_UP_MAX_RUNS) {
     return { stop: true, runs, reason, ...(open ? { openTask: open.title || '?' } : {}) };
   }
   return { run: runs + 1, same, reason };
@@ -269,7 +275,8 @@ export function nextStep(
 /** The run is sent: it counts. Its verdict stays open until its turn starts. */
 export function noteRunStarted(session: object, step: RunStep): void {
   const s = session as UnfinishedSession;
-  s.autoContinue = { since: 0, ...s.autoContinue, runs: step.run, reason: oneLine(step.reason), same: step.same };
+  const reasons = [...(s.autoContinue?.reasons ?? []), oneLine(step.reason)].slice(-FOLLOW_UP_MAX_RUNS);
+  s.autoContinue = { since: 0, ...s.autoContinue, runs: step.run, reasons };
 }
 
 /** The runs are over for this verdict. True: the thread has not been told for this reason since the person wrote. */

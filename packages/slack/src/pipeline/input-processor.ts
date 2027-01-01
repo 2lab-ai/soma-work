@@ -63,9 +63,10 @@ export interface AutoCompactSession {
     dashboardClientRef?: string;
     /** #1533: nobody known said it (`routeContext.actorUnknown`) — the replay says so too. */
     actorUnknown?: boolean;
-    /** #1584: the cron job whose work the turn does, and whose own words it has (`replayedOrigin`). */
+    /** #1584: the cron job whose work it does, whose own words it has, which task it was meant for (`replayedOrigin`). */
     cronJobId?: string;
     saidBy?: string;
+    meantTask?: string;
   } | null;
 }
 

@@ -498,6 +498,8 @@ export class EventRouter {
       /** #1584 — the cron job whose work the parked turn does, and whose own words it has (`replayedOrigin`). */
       cronJobId?: string;
       saidBy?: string;
+      /** The task it was meant for, as it was parked. */
+      meantTask?: string;
     },
     text: string,
     opts?: { compactRedispatch?: boolean },
@@ -525,6 +527,7 @@ export class EventRouter {
       text,
       ...(Object.keys(routeContext).length > 0 ? { routeContext } : {}),
       ...(ctx.saidBy ? { saidBy: ctx.saidBy } : {}),
+      ...(ctx.meantTask ? { meantFor: { task: ctx.meantTask } } : {}),
       // #785: the dashboard send it was — its turn records the ref the panel replaces its copy by.
       ...(ctx.dashboardClientRef ? { dashboardClientRef: ctx.dashboardClientRef } : {}),
     } as unknown as MessageEvent;

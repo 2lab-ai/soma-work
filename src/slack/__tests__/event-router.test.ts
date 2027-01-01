@@ -152,9 +152,11 @@ describe('EventRouter', () => {
         ts: '111.335',
         cronJobId: 'j1',
         saidBy: 'U123',
+        meantTask: 't1',
       };
       await router.dispatchPendingUserMessage(own, '올려줘', { compactRedispatch: true });
       expect(vi.mocked(mockMessageHandler).mock.calls[1][0]).toHaveProperty('saidBy', 'U123');
+      expect(vi.mocked(mockMessageHandler).mock.calls[1][0]).toHaveProperty('meantFor', { task: 't1' });
     });
 
     it('#1533 (review R1 of #1553): replays a turn with no known speaker as one — routeContext.actorUnknown', async () => {

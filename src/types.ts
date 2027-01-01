@@ -299,9 +299,8 @@ export interface AutoContinue {
   since: number;
   /** Automatic runs since then. */
   runs: number;
-  /** The reason the last one was given (whitespace folded), and how many runs before it had come back with the same. */
-  reason?: string;
-  same?: number;
+  /** The reasons these were given, in order (whitespace folded). */
+  reasons?: string[];
   /** Who wrote last, signed or not: the runs are for the owner's own work only. */
   by?: string;
   /** The goal whose start was last counted as its signer's word. */
@@ -1082,9 +1081,10 @@ export interface ConversationSession {
     dashboardClientRef?: string;
     /** #1533 — nobody known said it (`routeContext.actorUnknown`): the replay says so too. */
     actorUnknown?: boolean;
-    /** #1584 — the cron job whose work the turn does, and whose own words it has. */
+    /** #1584 — the cron job whose work the turn does, whose own words it has, and the task it was meant for. */
     cronJobId?: string;
     saidBy?: string;
+    meantTask?: string;
   } | null;
   // Deferred post-compact re-dispatch queue (arrival order, one entry per
   // author burst). `postCompactCompleteIfNeeded` promotes
@@ -1106,6 +1106,7 @@ export interface ConversationSession {
       actorUnknown?: boolean;
       cronJobId?: string;
       saidBy?: string;
+      meantTask?: string;
     };
     text: string;
   }> | null;

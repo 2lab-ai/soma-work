@@ -253,6 +253,8 @@ describe('what does a cron job’s work stays apart from what does none', () => 
     const own = { cronJobId: 'j1', saidBy: 'U1' };
     expect(replayedOrigin({ saidBy: 'U1', routeContext: { cronJobId: 'j1' } })).toEqual(own);
     expect(replayedOrigin({ saidBy: 'U1' })).toEqual({ saidBy: 'U1' });
+    // … and which task it was meant for; a question it answered was closed as it came in.
+    expect(replayedOrigin({ meantFor: { task: 't1', question: 'q1' } } as object)).toEqual({ meantTask: 't1' });
     expect(replayedOrigin({})).toEqual({});
   });
 

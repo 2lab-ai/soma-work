@@ -409,6 +409,8 @@ describe('SlackHandler — work a summary left unfinished', () => {
     sweep();
     await wait();
     expect(handed).toHaveLength(0);
+    // Its card says so: it is not done.
+    expect(handler.unfinishedWorkGoesOn(KEY)).toBe(true);
     waiting = false;
     await wait();
     expect(handed).toHaveLength(1);
@@ -688,9 +690,11 @@ describe('SlackHandler — work a summary left unfinished', () => {
       await read();
       runs.push([chats && 'steered', session.autoContinue.runs]);
       await send({ text: '머지는 하지 말고 열어 둬', ts: '333.555' });
+      // Not as it is sent: it may be withdrawn unread.
       runs.push([uuid !== chats ? 'steered' : '', session.autoContinue.runs]);
-      // The model read it; the executor finds the card older than it (`steerAfterEs`).
       await read();
+      runs.push(['read', session.autoContinue.runs]);
+      // The executor finds the card older than it (`steerAfterEs`).
       releaseEsCard(session);
     };
     sweep();
@@ -699,7 +703,8 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(runs).toEqual([
       ['', 2],
       ['steered', 2],
-      ['steered', 0],
+      ['steered', 2],
+      ['read', 0],
     ]);
     // The person's first message and two automatic runs: no third, and the reply was not run a second time.
     expect(turns).toHaveLength(3);
@@ -729,26 +734,37 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
   });
 
-  it('words typed into the running turn say whose work it is from here, too', async () => {
+  it('words the model read in its running turn say whose work it is from here, too; words taken back unread do not', async () => {
     const by: string[] = [];
-    any.claudeHandler.steerTurn = () => true;
+    let uuid = '';
+    any.claudeHandler.steerTurn = (_key: string, input: { uuid: string }) => {
+      uuid = input.uuid;
+      return true;
+    };
+    const receipt = (phase: string) =>
+      any.streamExecutor.deps.onSteerLifecycle({ sessionKey: KEY, uuid, phase, turnEpoch: 1 });
     onTurn = async (n) => {
       if (n > 1) return;
       // An agent's mail runs as the owner; then the owner speaks, then a guest.
       session.autoContinue.by = 'other';
       session.executiveSummary = { tldr: ['x'], at: 1, source: 'es' };
+      await send({ text: '아니다', ts: '333.0' });
+      await receipt('cancelled');
+      by.push(session.autoContinue.by);
       await send({ text: '그거 말고 이거', ts: '333.1' });
+      await receipt('read');
       by.push(session.autoContinue.by);
       await send({ text: '저도요', ts: '333.2', user: 'U_GUEST', saidBy: 'U_GUEST' });
+      await receipt('completed');
       by.push(session.autoContinue.by);
     };
     await send();
     await settle();
-    expect(by).toEqual(['U_OWNER', 'U_GUEST']);
+    expect(by).toEqual(['other', 'U_OWNER', 'U_GUEST']);
   });
 
   describe('whose word starts the count again', () => {
-    const before = { since: 5, runs: 10, reason: REASON, same: 0 };
+    const before = { since: 5, runs: 10, reasons: [REASON] };
     beforeEach(() => {
       session.autoContinue = before;
       onTurn = () => void summary(REASON);
@@ -935,6 +951,21 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
   });
 
+  it('a queued message that was refused waits for a person: work left behind it is told so, and nothing starts', async () => {
+    const ended = waits();
+    any.authorizeFollowupDispatch = () => ({ allowed: false, reason: 'another folder' });
+    const row = { user: 'U_OWNER', channel: 'C123', thread_ts: '111.222', ts: '222.8', text: 'no' };
+    onTurn = (n) => {
+      summary(REASON);
+      if (n === 1) any.followupQueue.enqueue(KEY, row);
+    };
+    sweep();
+    await send();
+    await wait();
+    expect(handed).toHaveLength(0);
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
+  });
+
   it('… also one refused as its turn was prepared, while that end was written up', async () => {
     const ended = waits();
     const between = any.sweepSteerBucketsIfIdle.bind(handler);
@@ -1017,6 +1048,19 @@ describe('SlackHandler — work a summary left unfinished', () => {
       await wait();
       expect(handed).toHaveLength(0);
       child.actionPanel = undefined;
+      await wait();
+      expect(handed).toHaveLength(1);
+    });
+
+    it('waits while a result is on its way to a child', async () => {
+      others = [['C123:9.9', { parentTaskId: 'task-1', taskId: 'task-2' }]];
+      let coming = true;
+      handler.setHostResultProbe((key) => key === 'C123:9.9' && coming);
+      sweep();
+      await send();
+      await wait();
+      expect(handed).toHaveLength(0);
+      coming = false;
       await wait();
       expect(handed).toHaveLength(1);
     });
@@ -1325,7 +1369,11 @@ describe('SlackHandler — work a summary left unfinished', () => {
     it('… also when they did so just before it; of a turn it cut the boot tells the end itself', async () => {
       for (const [cut, told] of [
         [[], 1],
-        [[{ sessionKey: KEY, shouldAutoResume: false }], 0],
+        // A clean stop leaves such a record of every idle session.
+        [[{ sessionKey: KEY, shouldAutoResume: false, activityState: 'idle' }], 1],
+        [[{ sessionKey: KEY, shouldAutoResume: true, activityState: 'idle' }], 0],
+        [[{ sessionKey: KEY, shouldAutoResume: false, resumeHeld: true, activityState: 'idle' }], 0],
+        [[{ sessionKey: KEY, shouldAutoResume: false, activityState: 'working' }], 0],
       ] as const) {
         session = { ...session, endOwed: true, followUp: { reason: REASON, at: 1, by: 'U_OWNER', handledAt: 2 } };
         any.endsOwed.clear();
@@ -1352,18 +1400,25 @@ describe('SlackHandler — work a summary left unfinished', () => {
       session.followUp = { reason: REASON, at: 1, by: 'U_OWNER', handledAt: 2, cut: true };
       const cut = (ts: string, over: object = {}): [string, any] => [
         `C9:${ts}`,
-        { followUp: { reason: `x${ts}`, at: 1, handledAt: 2, cut: true }, channelId: 'C9', threadTs: ts, ...over },
+        {
+          followUp: { reason: `x${ts}`, at: 1, by: 'U_OWNER', handledAt: 2, cut: true },
+          channelId: 'C9',
+          threadTs: ts,
+          ...over,
+        },
       ];
-      others = [cut('1'), cut('2'), cut('3', { parentTaskId: 'task-9' })];
+      // An older version's warning names nobody: its end was told then, and nothing was to go on for it.
+      const nameless = { followUp: { reason: 'x4', at: 1, handledAt: 2, cut: true } };
+      others = [cut('1'), cut('2'), cut('3', { parentTaskId: 'task-9' }), cut('4', nameless)];
       // The first is resumed; the turn of the second was cut, and waits for a person.
       any.claudeHandler.getCrashRecoveredSessions = () => [
         { sessionKey: 'C9:1', shouldAutoResume: true },
-        { sessionKey: 'C9:2', shouldAutoResume: false },
+        { sessionKey: 'C9:2', shouldAutoResume: false, resumeHeld: true, activityState: 'working' },
       ];
-      expect(handler.tellLeftWork()).toBe(3);
+      expect(handler.tellLeftWork()).toBe(4);
       sweep();
       await wait();
-      expect(notices).toEqual([REASON, 'x2', 'x3'].map((reason) => expect.stringContaining(reason)));
+      expect(notices).toEqual([REASON, 'x2', 'x3', 'x4'].map((reason) => expect.stringContaining(reason)));
       expect(turns).toHaveLength(0);
       // Who waits for it had no end of it. The boot itself tells that of a turn that was cut, and of an epic's child.
       expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
