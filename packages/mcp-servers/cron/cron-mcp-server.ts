@@ -540,6 +540,10 @@ export function handleUpdate(
   }
 
   const ownerNote = ownerResult.owner !== context.user ? ` (owner: ${ownerResult.owner})` : '';
+  const ran = (job.target ?? 'channel') === 'channel' && (updated.target ?? 'channel') !== 'channel';
+  const queuedNote = ran
+    ? '\nFrom its next fire on: one that already waits for a busy session still runs the prompt.'
+    : '';
   const modeLine = updated.mode === 'fastlane' ? '\nMode: fastlane' : '';
   return {
     text:
@@ -547,7 +551,7 @@ export function handleUpdate(
       `Expression: ${updated.expression}\n` +
       `Channel: ${updated.channel}${modeLine}\n` +
       `Model: ${describeModel(updated.modelConfig)}\n` +
-      `Target: ${describeTarget(updated)}\n` +
+      `Target: ${describeTarget(updated)}${queuedNote}\n` +
       `Condition: ${updated.condition ?? '(none — always fires)'}\n` +
       `Run on: ${updated.runOn === 'node' ? 'node (your default run location)' : 'main'}\n` +
       `Prompt: ${updated.prompt.substring(0, 200)}`,
@@ -698,7 +702,7 @@ export class CronMcpServer extends BaseMcpServer {
         description:
           'Update fields of an existing cron job (partial update — omitted fields stay unchanged). ' +
           "Model: model_type 'default' clears the override so the job uses the creator's current default model at fire time; 'opus' / 'fable' use the latest opus / fable (1M) resolved at fire time; 'fast' uses the sonnet tier of the creator's current default model (Claude → sonnet, Codex → terra, Grok → grok), resolved at fire time; 'custom' requires model_name. " +
-          "Output: target 'channel' runs the prompt as a model turn; a job that was 'thread' keeps its thread and runs in that thread's session while it is awake, until clear_threadTs: true drops it. 'thread' (requires threadTs) and 'dm' (the job owner) only post the prompt TEXT there, and nothing runs it. " +
+          "Output: target 'channel' runs the prompt as a model turn: with mode fastlane always in a thread of its own; with mode default in the session of the job's thread, or the one an earlier fire opened, while that is awake, else in a new message. A job that was 'thread' keeps its thread until clear_threadTs: true drops it. 'thread' (requires threadTs) and 'dm' (the job owner) only post the prompt TEXT there, and nothing runs it. " +
           "Admins may pass owner to update another user's job.",
         inputSchema: {
           type: 'object',
@@ -722,7 +726,7 @@ export class CronMcpServer extends BaseMcpServer {
               type: 'string',
               enum: ['channel', 'thread', 'dm'],
               description:
-                "Delivery target. channel: the prompt runs as a model turn — in the session of the job's thread while it has one that is awake (a thread job keeps it; clear_threadTs: true drops it), else in a new message in channel. thread (requires threadTs) and dm (the job owner): the prompt TEXT is posted there and nothing runs it — a reminder, not a task. For a result by DM keep channel; the owner types 'cron output <name> <@person>'.",
+                "Delivery target. channel: runs the prompt as a model turn: with mode fastlane always in a thread of its own; with mode default in the session of the job's thread, or the one an earlier fire opened, while that is awake, else in a new message. A job that was 'thread' keeps its thread until clear_threadTs: true drops it. thread (requires threadTs) and dm (the job owner): the prompt TEXT is posted there and nothing runs it — a reminder, not a task. For a result by DM keep channel; the owner types 'cron output <name> <@person>'.",
             },
             condition: CONDITION_SCHEMA,
             run_on: RUN_ON_SCHEMA,

@@ -22,7 +22,7 @@ description: "Use when the user wants to see or change scheduled jobs, including
 
 - 이름, 스케줄(`0 9 * * 1-5` + 사람이 읽는 설명, KST 변환 포함 — cron은 UTC 평가)
 - **모델**: `model:default(creator current model)` → "만든 사람(오너)의 현재 기본 모델을 실행 시점에 사용" / `opus(latest)` · `fable(latest)` → 실행 시점의 최신 opus·fable(1M) / `fast` → sonnet / `custom(<id>)` → 고정 모델
-- **출력 대상**: `target:channel`(채널에 새 메시지) / `thread(ts:...)`(스레드 답글) / `dm`(오너에게 프롬프트 글만 DM) — 기본값도 생략하지 말고 명시
+- **출력 대상**: `target:channel`(모델이 실행) / `thread(ts:...)`(스레드에 프롬프트 글만 답글) / `dm`(오너에게 프롬프트 글만 DM) — 기본값도 생략하지 말고 명시
 - admin 뷰면 owner(`<@U...>`)도 표기
 
 잡이 없으면 "등록된 크론잡 없음" + `cron_create` 사용법 한 줄로 끝낸다.
@@ -55,8 +55,8 @@ description: "Use when the user wants to see or change scheduled jobs, including
 
 **출력 대상 변경** 선택 시:
 
-- `channel` — 채널에 새 메시지 (thread anchor 자동 해제)
-- `thread` — 지정 스레드에 답글 (threadTs 필요 — 현재 스레드를 쓰려면 컨텍스트의 threadTs 전달)
+- `channel` — 프롬프트를 모델이 실행한다. `fastlane`이면 늘 새 스레드, `default`면 깨어 있는 잡의 세션에서, 없으면 채널에 새 메시지. `thread`였던 잡은 그 스레드를 그대로 지닌다(떼려면 `clear_threadTs: true`)
+- `thread` — 프롬프트 글만 지정 스레드에 답글 (threadTs 필요 — 현재 스레드를 쓰려면 컨텍스트의 threadTs 전달)
 - `dm` — 프롬프트 **글만** 잡 오너에게 DM으로 보낸다. 모델은 실행하지 않는데 히스토리에는 `success`로 남는다(`thread`도 같다) — 알림용이다. 결과를 DM으로 받을 잡은 `channel`로 두고 아래 `cron output <name> <@사람>`을 쓴다
 
 ### 4. 적용 + 확인

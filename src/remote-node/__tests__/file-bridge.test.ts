@@ -114,6 +114,21 @@ describe('the file bridge (V4b.4)', () => {
     expect(reads).toHaveLength(1);
   });
 
+  it('a file whose size changes while it comes over is refused: its pieces would be of two files', async () => {
+    const b = new FileBridge({
+      workDir: WORK,
+      alive: () => true,
+      stagingRoot: staging,
+      read: async ({ offset }) => {
+        const size = offset === 0 ? MAX_FRAME_DATA_BYTES + 10 : MAX_FRAME_DATA_BYTES + 5;
+        const piece = Buffer.alloc(offset === 0 ? MAX_FRAME_DATA_BYTES : 5, 0x41);
+        return { size: String(size), data: toWireData(piece) };
+      },
+    });
+    await expect(b.fetch(`${WORK}/a.txt`)).rejects.toThrow(/changed/);
+    expect(fs.readdirSync(b.stagingDir())).toEqual([]);
+  });
+
   it('rewrites only the file argument of the tools that take one', async () => {
     nodeFiles.set(`${WORK}/x.png`, Buffer.from('png'));
     const b = bridge();

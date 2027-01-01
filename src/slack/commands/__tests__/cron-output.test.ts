@@ -1,4 +1,5 @@
 /** `cron output` (#1584): the owner declares the channels a job's turn may read and post in; the model cannot. */
+import { registerDisplayCatalog, runWithDisplayLang, translateText } from '@soma/common/i18n';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -11,8 +12,7 @@ vi.mock('../../../user-settings-store', () => ({
 vi.mock('../../../admin-utils', () => ({ isAdminUser: vi.fn((u: string) => u === 'U_ADMIN') }));
 const project = vi.hoisted(() => ({ waits: false, asked: [] as string[] }));
 vi.mock('../../../projects/crons', () => ({
-  CRON_WAITS_TEXT: 'waits',
-  projectStopOf: (job: { letIn?: object }) => (project.waits && !job.letIn ? 'waits' : undefined),
+  waitsInProject: (job: { letIn?: object }) => project.waits && !job.letIn,
 }));
 vi.mock('../../../conversation/project-crons', () => ({
   askAboutCron: (job: { name: string }) => project.asked.push(job.name),
@@ -20,6 +20,7 @@ vi.mock('../../../conversation/project-crons', () => ({
 vi.mock('../../../cron-scheduler', () => ({ getActiveCronScheduler: vi.fn(() => undefined) }));
 
 import { CronStorage, outputChannelsOf } from 'somalib/cron/cron-storage';
+import english from '../../../../packages/common/src/i18n-catalog/en-text.json';
 import { buildCronCard } from '../../cron-blocks';
 import { CronCommandHandler } from '../cron-handler';
 
@@ -124,6 +125,12 @@ describe('cron output', () => {
     // The same list again is no change: nothing new to ask about.
     expect(await type('cron output report C0AAA U0ANN12345')).toContain('다시 허락');
     expect(project.asked).toEqual(['report']);
+    // The answer that does not reach them takes nothing from the project's owner: the change is saved by then.
+    const say = vi.fn().mockRejectedValue(new Error('expired'));
+    const turn = { user: 'U_ALICE', channel: 'C123', threadTs: 't', text: 'cron output report C0CCC', say };
+    await expect(handler.execute(turn as never)).rejects.toThrow('expired');
+    expect(job().outputChannels).toEqual(['C0CCC']);
+    expect(project.asked).toEqual(['report', 'report']);
     project.waits = false;
     expect(await type('cron output report C0AAA')).not.toContain('다시 허락');
   });
@@ -222,5 +229,13 @@ describe('a target that only posts the prompt', () => {
       .find((b) => b.type === 'actions')
       .elements.find((e: { action_id: string }) => e.action_id.includes('target'));
     expect(select.initial_option.text.text).toContain('글만');
+  });
+
+  it('says so in English too, in the whole answer', async () => {
+    registerDisplayCatalog('en', english);
+    const said = await runWithDisplayLang('en', () => type('cron target report thread 1712345678.000100'));
+    const shown = translateText(said, 'en');
+    expect(shown).toContain('no model runs it');
+    expect(shown).not.toMatch(/[가-힣]/);
   });
 });

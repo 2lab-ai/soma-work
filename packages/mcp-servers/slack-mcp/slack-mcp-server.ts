@@ -408,6 +408,7 @@ export class SlackMcpServer extends BaseMcpServer {
           'messages, again oldest first: put them in front), in a thread the page after it.',
           'has_more without next_cursor: ask again, in a channel with latest = the first ts here, in a thread with oldest = the last.',
           "Of a person's DM it gives only what this cron job posted there; incomplete says that it did not look through all of it.",
+          'Files an earlier turn sent there are not in it: that one is missing does not say that it did not arrive.',
           where,
         ].join('\n'),
         inputSchema: {
@@ -601,7 +602,7 @@ export class SlackMcpServer extends BaseMcpServer {
     if (typeof text_file !== 'string' || !text_file) throw new Error('text_file must be the absolute path of a file');
     const roots = uploadRoots(this.env);
     const limit = { bytes: MAX_TEXT_FILE_BYTES, refusal: () => TEXT_TOO_LONG };
-    const { resolvedPath, cleanup } = await validateFilePath(text_file, roots.own, roots.extra, limit);
+    const { resolvedPath, size, cleanup } = await validateFilePath(text_file, roots.own, roots.extra, limit);
     try {
       const file = await fs.open(resolvedPath);
       try {
@@ -611,6 +612,7 @@ export class SlackMcpServer extends BaseMcpServer {
         for await (const part of bytes) parts.push(part);
         const read = Buffer.concat(parts);
         if (read.length > MAX_TEXT_FILE_BYTES) throw new Error(TEXT_TOO_LONG);
+        if (read.length !== size) throw new Error('text_file changed while it was read: post it once it is written');
         const text = utf8Text(read);
         if (text.length > MAX_TEXT) throw new Error(TEXT_TOO_LONG);
         return { ...args, text };

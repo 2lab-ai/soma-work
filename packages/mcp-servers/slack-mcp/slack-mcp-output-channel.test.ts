@@ -1,9 +1,12 @@
 /** #1584 — a cron job's turn reads and posts in the channels its owner declared on the job, and nowhere else. */
 import * as fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import http from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { isAsWritten } from '@soma/common/i18n';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { connectInProcess } from '../__fixtures__/in-process-client.js';
 import { SlackMcpServer } from './slack-mcp-server.js';
@@ -510,9 +513,15 @@ describe('a file for a declared channel', () => {
   }
 
   it.each(['send_file', 'send_media'])('%s puts it under the bot’s own message there', async (name) => {
+    let asWritten = false;
+    complete.mockImplementation(async () => {
+      asWritten = isAsWritten();
+      return { files: [{ id: 'F1', permalink: 'https://slack.test/f1' }] };
+    });
     const { here, isError, text } = await send(name, { channel: OPEN, thread_ts: '10.0' });
     expect(isError).toBe(false);
     expect(complete).toHaveBeenCalledWith(expect.objectContaining({ channel_id: OPEN, thread_ts: '10.0' }));
+    expect(asWritten).toBe(true);
     expect(here).not.toHaveBeenCalled();
     // Not this card's artifact: the card's readers are not the channel's.
     expect(JSON.parse(text)).toMatchObject({ uploaded: true, channel: OPEN, thread_ts: '10.0', elsewhere: true });
@@ -749,6 +758,16 @@ describe('a person the owner declared: their DM with the bot', () => {
     expect(slack.conversations.history).toHaveBeenCalledTimes(10);
   });
 
+  it('says nothing of a long thread that is not the job’s: the same as of one that is not there', async () => {
+    const theirs = { ts: '20.0', user: PERSON, text: 'x' };
+    const page = { messages: [theirs], has_more: true, response_metadata: { next_cursor: 'on' } };
+    slack.conversations.replies.mockResolvedValue(page);
+    const long = await call('get_channel_messages', { channel: PERSON, thread_ts: '20.0' });
+    slack.conversations.replies.mockResolvedValue({ messages: [] });
+    expect(await call('get_channel_messages', { channel: PERSON, thread_ts: '20.0' })).toEqual(long);
+    expect(long.text).not.toContain('incomplete');
+  });
+
   it('keeps what that person did with the job’s message to themselves', async () => {
     const reactions = [{ name: 'angry', count: 1, users: [PERSON] }];
     slack.conversations.history.mockResolvedValue({ messages: [{ ...THREADS['10.0'], reactions }] });
@@ -784,6 +803,20 @@ describe('a person the owner declared: their DM with the bot', () => {
   });
 });
 
+describe('the words of a job', () => {
+  it('go out as written: the bot, which shows its own in the reader’s language, leaves them alone', async () => {
+    const written: boolean[] = [];
+    post.mockImplementation(async () => ({ ok: true, ts: String(written.push(isAsWritten())) }));
+    slack.chat.update = vi.fn(async () => ({ ok: !!written.push(isAsWritten()) }));
+    declared = [OPEN, PERSON];
+    for (const channel of declared) {
+      expect((await call('post_channel_message', { channel, text: 'x' })).isError).toBe(false);
+      expect((await call('update_channel_message', { channel, ts: '10.0', text: 'x' })).isError).toBe(false);
+    }
+    expect(written).toEqual([true, true, true, true]);
+  });
+});
+
 describe('a message whose text is a file', () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'slack-mcp-text-')));
   const file = (name: string, text: string) => {
@@ -791,7 +824,6 @@ describe('a message whose text is a file', () => {
     return path.join(dir, name);
   };
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const snapshots = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('slack-mcp-upload-')).length;
   async function postFile(args: Record<string, unknown>, roots = [dir]) {
     const client = await clientOf({ env: { SOMA_UPLOAD_ROOTS: JSON.stringify(roots) } });
     const r = await callOn(client, 'post_channel_message', { channel: OPEN, ...args });
@@ -814,15 +846,47 @@ describe('a message whose text is a file', () => {
   });
 
   it('is refused by its size before it is copied or read, and leaves no copy behind', async () => {
-    const before = snapshots();
     const big = path.join(dir, 'big.log');
     fs.writeFileSync(big, '');
     fs.truncateSync(big, 512 * 1024 * 1024);
-    const r = await postFile({ text_file: big });
-    fs.rmSync(big);
-    expect(r.text).toContain('thread_ts');
-    expect((await postFile({ text_file: file('ok.txt', 'x') })).isError).toBe(false);
-    expect(snapshots()).toBe(before);
+    const copies = fs.mkdtempSync(path.join(dir, 'copies-'));
+    vi.stubEnv('TMPDIR', copies);
+    try {
+      // Nothing can be copied here: a copy that is tried fails with other words.
+      fs.chmodSync(copies, 0o500);
+      expect((await postFile({ text_file: big })).text).toContain('thread_ts');
+      fs.chmodSync(copies, 0o700);
+      expect((await postFile({ text_file: file('ok.txt', 'x') })).isError).toBe(false);
+      expect(fs.readdirSync(copies)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(big);
+    }
+  });
+
+  it('is refused by its length in characters, which its size does not tell', async () => {
+    expect((await postFile({ text_file: file('fits.txt', 'x'.repeat(40_000)) })).isError).toBe(false);
+    expect((await postFile({ text_file: file('over.txt', 'x'.repeat(40_001)) })).text).toContain('40000');
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('is refused when it changed while it was read: a part of a report is no report', async () => {
+    const written = file('feed.txt', 'the whole of the report');
+    const open = fsPromises.open;
+    const spy = vi.spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
+      fs.truncateSync(written, 9);
+      return open(...args);
+    });
+    syncBuiltinESMExports();
+    // An admin's file is read where it is, from a folder uploads may come from.
+    const env = { SOMA_UPLOAD_EXTRA_ROOTS: JSON.stringify([dir]) };
+    const client = await clientOf({ env });
+    const r = await callOn(client, 'post_channel_message', { channel: OPEN, text_file: written });
+    spy.mockRestore();
+    syncBuiltinESMExports();
+    await client.close();
+    expect(r.text).toContain('changed');
+    expect(post).not.toHaveBeenCalled();
   });
 
   it('is refused when it is not UTF-8, instead of posted with characters replaced', async () => {

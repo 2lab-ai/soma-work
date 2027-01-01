@@ -7,6 +7,7 @@
  * the job posts there, and reads, answers and changes only what it posted there itself.
  */
 import { type ConversationsHistoryResponse, ErrorCode, type WebClient } from '@slack/web-api';
+import { runAsWritten } from '@soma/common/i18n';
 import type { JobOutput } from '../types.js';
 import { formatSingleMessage } from './message-formatter.js';
 
@@ -289,11 +290,12 @@ export class OutputChannels {
 
   /**
    * Put something in the channel, once: `work` sends it a single time. Slack's no means nothing is there; its own
-   * failure, or an answer that did not come, says nothing of that. `threadTs`: where to look for it then.
+   * failure, or an answer that did not come, says nothing of that. `threadTs`: where to look for it then. The words
+   * are the job's: the bot, which shows its own in the reader's language, leaves them alone.
    */
   async once<T>(work: () => Promise<T>, threadTs?: string): Promise<T> {
     try {
-      return await work();
+      return await runAsWritten(work);
     } catch (error) {
       const { code, data } = (error ?? {}) as { code?: string; data?: { error?: string } };
       if (code === ErrorCode.RateLimitedError || (data?.error && !SLACK_FAILED.has(data.error))) throw error;
@@ -306,6 +308,8 @@ export class OutputChannels {
    * cursor (it holds a message's time), no count, no empty page and no error tells of it.
    */
   private async ownInDm(range: ChannelRange, limit: number, threadTs?: string): Promise<SlackPage> {
+    // Under a message that is not the job's nothing is (`ownThread`), and whether there is one is not told.
+    if (threadTs && !this.isMine(await this.botsMessage(range.channel, threadTs))) return { messages: [] };
     const ofBot = await this.byBot();
     const { oldest, latest } = range;
     // Slack gives the top of a thread with every page of it, whatever the range.
@@ -317,10 +321,7 @@ export class OutputChannels {
     const own: SlackMessage[] = [];
     let from: ChannelRange | undefined = { ...range, limit: MAX_LIMIT, include_all_metadata: true, cursor: undefined };
     for (let turned = 0; from && turned < DM_PAGES && own.length <= limit; turned++) {
-      const page: SlackPage = await this.page(from, threadTs).catch((error): SlackPage => {
-        if (isNotThere(error)) return {};
-        throw error;
-      });
+      const page: SlackPage = await this.page(from, threadTs);
       const messages = page.messages ?? [];
       // Once a page: the host reads its jobs file for it.
       const job = this.job()?.id;
@@ -456,12 +457,8 @@ export class OutputChannels {
     const { ts } = args;
     if (!this.isMine(await this.botsMessage(await this.open(args.channel), ts))) throw notThisJobs(ts);
     const channel = await this.open(args.channel);
-    await this.slack.chat.update({
-      channel,
-      ts,
-      text,
-      blocks: blocks ?? [],
-    } as Parameters<WebClient['chat']['update']>[0]);
+    const now = { channel, ts, text, blocks: blocks ?? [] } as Parameters<WebClient['chat']['update']>[0];
+    await runAsWritten(() => this.slack.chat.update(now));
     return { updated: true, channel: String(args.channel), ts };
   }
 }

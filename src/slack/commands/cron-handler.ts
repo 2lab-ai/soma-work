@@ -1,3 +1,4 @@
+import { tr } from '@soma/common/i18n';
 import * as path from 'path';
 import {
   type CronJob,
@@ -14,7 +15,8 @@ import {
 import { isAdminUser } from '../../admin-utils';
 import { getActiveCronScheduler } from '../../cron-scheduler';
 import { DATA_DIR } from '../../env-paths';
-import { CRON_WAITS_TEXT, projectStopOf } from '../../projects/crons';
+import { Logger } from '../../logger';
+import { waitsInProject } from '../../projects/crons';
 import { userSettingsStore } from '../../user-settings-store';
 import { buildCronCard, outputMentions } from '../cron-blocks';
 import {
@@ -23,6 +25,8 @@ import {
   requestCronRunPermission,
 } from '../cron-run-permission-request';
 import type { CommandContext, CommandHandler, CommandResult } from './types';
+
+const logger = new Logger('CronCommand');
 
 /**
  * CronCommandHandler — `cron` / `schedule` as a first-class user command.
@@ -276,7 +280,7 @@ export class CronCommandHandler implements CommandHandler {
       if (!explicitTs && !resolved.job.threadTs) {
         patch.channel = ctx.channel;
       }
-      desc = `thread(ts:${ts}) — 프롬프트 글만 그 스레드에 답글 (모델은 실행하지 않음)`;
+      desc = tr`thread(ts:${ts}) — 프롬프트 글만 그 스레드에 답글 (모델은 실행하지 않음)`;
     }
 
     const updated = this.storage().updateJob(resolved.owner, name, patch, editorOf(ctx));
@@ -421,7 +425,7 @@ export class CronCommandHandler implements CommandHandler {
     const channels = clear ? [] : [...new Set(rest.map(outputIdOf))];
     if (!name || !channels.every(isOutputId) || (!clear && channels.length === 0)) {
       await ctx.say({
-        text: '사용법: `cron output <name> <#채널 | @사람> …` (또는 ID, 사람은 봇의 DM) · 비우기: `cron output <name> none`',
+        text: '사용법: `cron output <name> <#채널 | @사람> …` (사람은 봇의 DM, `/z` 에서는 채널도 사람도 ID로) · 비우기: `cron output <name> none`',
         thread_ts: ctx.threadTs,
       });
       return;
@@ -443,6 +447,11 @@ export class CronCommandHandler implements CommandHandler {
       { outputChannels: clear ? null : channels },
       ctx.user,
     );
+    // Its project's owner let in a job that posted elsewhere: it waits for their word again. They are asked before the
+    // answer here, which may not reach anyone: the change is saved, and the same list again would be no change.
+    const waits = updated !== null && waitsInProject(updated);
+    const list = (job: CronJob) => JSON.stringify(outputChannelsOf(job.outputChannels) ?? []);
+    if (waits && list(resolved.job) !== list(updated)) await askProjectOwner(updated);
     const now = clear
       ? '없음 (자기 스레드에만 씁니다)'
       : `${outputMentions(channels)} — 이 잡의 턴이 여기에 봇으로 게시할 수 있습니다 (채널은 읽기도, 사람의 DM은 자기 글만)`;
@@ -450,15 +459,11 @@ export class CronCommandHandler implements CommandHandler {
       text: updated ? `✅ *${name}* 게시 채널 → ${now}` : `❌ 크론잡 \`${name}\` 을 찾을 수 없습니다.`,
       thread_ts: ctx.threadTs,
     });
-    // Its project's owner let in a job that posted elsewhere: it waits for their word again.
-    if (!updated || projectStopOf(updated) !== CRON_WAITS_TEXT) return;
+    if (!waits) return;
     await ctx.say({
       text: '⚠️ 이 잡은 프로젝트를 만든 사람이 다시 허락할 때까지 실행하지 않습니다.',
       thread_ts: ctx.threadTs,
     });
-    const [was, is] = [resolved.job, updated].map((job) => JSON.stringify(outputChannelsOf(job.outputChannels) ?? []));
-    // Loaded here: it brings the dashboard with it.
-    if (was !== is) (await import('../../conversation/project-crons')).askAboutCron(updated);
   }
 
   private async changeSchedule(ctx: CommandContext, args: string[]): Promise<void> {
@@ -679,6 +684,16 @@ export class CronCommandHandler implements CommandHandler {
 }
 
 // --- helpers ---
+
+/** Ask the owner of the job's project to let it in again. The project page shows it too, when this fails. */
+async function askProjectOwner(job: CronJob): Promise<void> {
+  try {
+    // Loaded here: it brings the dashboard with it.
+    (await import('../../conversation/project-crons')).askAboutCron(job);
+  } catch (error) {
+    logger.warn('The owner of a project was not asked about a cron job that waits', { name: job.name, error });
+  }
+}
 
 /** Whose words a change to a job has: nobody's for a send nobody signed, though it runs as the card's owner. */
 const editorOf = (ctx: CommandContext): string | undefined => (ctx.unsigned ? undefined : ctx.user);

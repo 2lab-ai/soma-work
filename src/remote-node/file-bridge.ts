@@ -101,6 +101,7 @@ export class FileBridge {
     const target = path.join(dir, path.posix.basename(inside) || `file-${randomBytes(4).toString('hex')}`);
     const fd = fs.openSync(target, 'wx', 0o600);
     let received = 0;
+    let first: number | undefined;
     try {
       for (;;) {
         if (!options.alive()) throw new FileBridgeRefusedError('the turn has ended');
@@ -110,12 +111,16 @@ export class FileBridge {
         if (size > maxBytes) {
           throw new FileBridgeRefusedError(`the file is ${size} bytes, over the ${maxBytes}-byte cap`);
         }
+        // The node opens the file anew for every piece: of another size, it is another file by now.
+        first ??= size;
+        if (size !== first) throw new FileBridgeRefusedError('the file changed while it was read');
         const piece = fromWireData(answer.data ?? '');
         received += piece.length;
         if (received > size || received > maxBytes) {
           throw new FileBridgeRefusedError(`the node sent more than the file's ${size} bytes`);
         }
-        fs.writeSync(fd, piece);
+        // All of it, or an error: `writeSync` may write a part and say so.
+        fs.writeFileSync(fd, piece);
         if (received === size) break;
         if (piece.length === 0) throw new FileBridgeRefusedError('the node sent the file short');
       }

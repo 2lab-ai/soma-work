@@ -1210,7 +1210,7 @@
   "사용법: `cron channel <name> <#채널>` (또는 채널 ID)": "Usage: `cron channel <name> <#channel>` (or a channel ID)",
   "사용법: `cron delete <name>`": "Usage: `cron delete <name>`",
   "사용법: `cron mode <name> <default|fastlane>`": "Usage: `cron mode <name> <default|fastlane>`",
-  "사용법: `cron output <name> <#채널 | @사람> …` (또는 ID, 사람은 봇의 DM) · 비우기: `cron output <name> none`": "Usage: `cron output <name> <#channel | @person> …` (or IDs; a person is the bot's DM to them) · clear: `cron output <name> none`",
+  "사용법: `cron output <name> <#채널 | @사람> …` (사람은 봇의 DM, `/z` 에서는 채널도 사람도 ID로) · 비우기: `cron output <name> none`": "Usage: `cron output <name> <#channel | @person> …` (a person is the bot's DM to them; with `/z` give channels and people by ID) · clear: `cron output <name> none`",
   "사용법: `cron model <name> <default|opus|fable|fast|모델>`\n{0}": "Usage: `cron model <name> <default|opus|fable|fast|model>`\n{0}",
   "사용법: `cron prompt <name> <새 프롬프트…>` (1-4000자)": "Usage: `cron prompt <name> <new prompt…>` (1-4000 characters)",
   "사용법: `cron rename <name> <새이름>` (영문/숫자/하이픈/언더스코어 1-64자)": "Usage: `cron rename <name> <new-name>` (letters/digits/hyphens/underscores, 1-64 characters)",

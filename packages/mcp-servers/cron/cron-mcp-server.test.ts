@@ -1145,6 +1145,18 @@ describe('cron_update', () => {
     for (const said of [tool.description, tool.inputSchema.properties.target.description]) {
       expect(said).toContain('clear_threadTs');
       expect(said).not.toContain('clears thread anchor');
+      // fastlane never goes on in a session that is there.
+      expect(said).toContain('fastlane');
     }
+  });
+
+  it('says of a job made a reminder that a fire which already waits still runs', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cron-mcp-queued-'));
+    const storage = new CronStorage(path.join(dir, 'cron-jobs.json'));
+    const owner = { user: 'U_OWNER', channel: 'C_DEFAULT' };
+    handleCreate({ name: 'daily', expression: '0 0 * * *', prompt: 'p' }, owner, storage);
+    expect(handleUpdate({ name: 'daily', target: 'dm' }, owner, storage).text).toContain('already waits');
+    expect(handleUpdate({ name: 'daily', target: 'channel' }, owner, storage).text).not.toContain('already waits');
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });
