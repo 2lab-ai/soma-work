@@ -207,7 +207,11 @@ function headingsOver(before: string, text: string): string[] {
     while (ranked.length && ranked[ranked.length - 1].rank >= rank) ranked.pop();
   };
   let section: string[] = [];
-  for (const line of before.split('\n')) {
+  const lines = before.split('\n').map((line) => line.trimEnd());
+  for (const [n, each] of lines.entries()) {
+    // “Private” over a line of dashes is a heading too.
+    const drawn = each && !RANKED.test(each) && lines[n + 1]?.match(/^ {0,3}(=+|-{2,})$/)?.[1];
+    const line = drawn ? `${drawn[0] === '=' ? '#' : '##'} ${each}` : each;
     const rank = line.match(RANKED)?.[1].length;
     if (!rank) {
       section.push(line);
@@ -229,10 +233,15 @@ function labelsOver(before: string, text: string): string[] {
   for (const block of before.split(/\n[ \t]*\n/).reverse()) {
     const labels = block.match(LABEL) ?? [];
     const only = labels.length > 0 && !block.replace(LABEL, '').trim();
+    // So is one that says nothing else: “Private”.
+    const alone = block
+      .split('\n')
+      .filter((line) => line.trim().split(/\s+/).length <= 2 && !/[.!?…。]\s*$/.test(line) && saidPrivate(line));
     // Over these there was one already: what comes before it is another section.
-    if (!own && found.length && !only) break;
+    if (!own && found.length && !only && !alone.length) break;
     // Its lines are under it; after an empty line that is so for a list that goes on.
     if (own || only || /^\s*([-*•]|\d+[.)])\s/.test(text)) found.unshift(...labels);
+    found.unshift(...alone);
     own = false;
   }
   return found;

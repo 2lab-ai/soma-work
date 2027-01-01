@@ -1311,6 +1311,8 @@ describe('private tasks (O17, S12)', () => {
       ['a heading in another form says so', { words: '- We hire Kim.' }, 'private'],
       ['the heading over a part of its section says so', { words: '- Our offer is $9m.' }, 'private'],
       ['the line over them says not to pass it on', { words: '계약 금액은 5억 원입니다.' }, 'private'],
+      ['a heading with a line under it says so', { words: 'We move to Busan.' }, 'private'],
+      ['a word alone over them says so', { words: '사무실을 옮깁니다.' }, 'private'],
       ['they leave out the heading over them', { words: '- It stays with us.' }, 'heading'],
       ['they leave out a condition after a dash', { words: 'Send “Approved.”' }, 'whole sentences'],
       ['they leave out what is said of a quote in Korean', { words: '이렇게 보내: "승인됨."' }, 'whole sentences'],
@@ -1332,6 +1334,8 @@ describe('private tasks (O17, S12)', () => {
         offer:
           '## Private\nFor leadership only.\n\n### Negotiations:\n- Our offer is $9m.\n\n## Site\n- Paint it blue.',
         계약: '다음 내용은 전달하지 마세요:\n계약 금액은 5억 원입니다.\n\n색은 파랑입니다.',
+        Busan: 'Private\n-------\nWe stay until May. We move to Busan.\n\nSite\n----\nPaint it blue.',
+        사무실: '비공개\n\n사무실을 옮깁니다.\n\n공개\n\n색은 파랑입니다.',
         'stays with': 'Only for you:\n- It stays with us.\n\nPaint it blue.',
         Kim: '## Confidential\n\n- We hire Kim.\n\n## Site\n\n- Paint it blue.',
         '“Approved': 'Send “Approved.” — only after legal signs off.',
@@ -1495,6 +1499,12 @@ describe('private tasks (O17, S12)', () => {
       const words = '그리고 푸터 작업에는 회색으로 바꾸라고 전해줘.';
       expect((await calls('instruct_task', { task: 'open', context: '', words }, {}, both)).ok).toBe(true);
       expect(arrived.map(({ order }) => order.words)).toEqual([words]);
+    });
+
+    it('a line after one that only asks about the private task', async () => {
+      const words = '로그인 페이지를 파랗게 해줘';
+      const both = `DM 작업 상태 알려줘\n\n${words}`;
+      expect((await calls('instruct_task', { task: 'open', context: '', words }, {}, both)).ok).toBe(true);
     });
 
     it('not all of a message of which the private task got its part', async () => {
