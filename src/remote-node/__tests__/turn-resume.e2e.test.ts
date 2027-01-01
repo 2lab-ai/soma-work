@@ -405,6 +405,18 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     expect(DEFAULT_AGENT_TIMING.earlierTurnWaitMs).toBeLessThanOrEqual(WAITING_CHANNEL_TOKEN_TTL_MS - 10_000);
   });
 
+  it('… as long as the main side lets it, when that is less than the node would wait', async () => {
+    await mainWithTokensFor(2_000);
+    await startNode(60_000);
+    const first = await startEchoTurn('first', 'thread');
+    first.input('line-1');
+    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    const second = await startEchoTurn('second', 'thread');
+    await waitFor(() => second.closes.length === 1, 15_000, 'the second turn over');
+    const gaveUp = () => agentLog.some((l) => l.includes('an earlier turn of its session has not ended here'));
+    await waitFor(gaveUp, 1_000, 'the node to have given up too');
+  });
+
   it('one that ends late: the later turn has waited, and goes on with what it was asked', async () => {
     await mainWithTokensFor(30_000);
     await startNode(60_000);

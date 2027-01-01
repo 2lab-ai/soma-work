@@ -106,6 +106,7 @@ import {
   createCliProcessLedger,
   newRunId,
   processStartTime,
+  type SeenRun,
   SWEEP_KILL_GRACE_MS,
   sweepOrphanClis,
   type UnreadableRecord,
@@ -597,7 +598,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
       cleanupDeadlineMs: timing.cleanupDeadlineMs,
       exclude: running,
       hooks: sweepHooks,
-      noted: (runId) => cliRuns.get(runId)?.noted,
+      seen: (runId) => cliRuns.get(runId),
+      // With its record, so that no write still to come brings that back.
+      onRemoved: (runId) => cliRuns.delete(runId),
       onError: (message) => log(`${why}: ${message}`),
       // Kept on disk before the record goes: a result is never only in memory.
       onCleared: (record) => {
@@ -610,7 +613,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
       },
     });
     if (result.ended.length > 0) log(`${why}: ended ${result.ended.length} CLI session(s) left running`);
-    for (const record of result.cleared) cliRuns.delete(record.runId);
     if (result.kept.length > 0) {
       result.kept.forEach(keepNoted);
       log(`${why}: ${result.kept.length} CLI session(s) not confirmed gone; kept for the next try`);
@@ -680,10 +682,13 @@ export function startAgent(options: AgentOptions): RunningAgent {
   /**
    * What is left here of the session's earlier turns, as far as this agent can tell. `turn`: one it opened that has not
    * ended (its CLI runs, or may still start). Else what the records say of CLIs no turn here runs any more, of an
-   * earlier agent maybe.
+   * earlier agent maybe. `self`: the turn that asks, when it stands among them: it waits for those before it.
    */
-  const leftOfSession = (sessionKey: string) => {
-    for (const turn of turns.values()) if (turn.ref.sessionKey === sessionKey) return 'turn';
+  const leftOfSession = (sessionKey: string, self?: TurnState) => {
+    for (const turn of turns.values()) {
+      if (turn === self) break;
+      if (turn.ref.sessionKey === sessionKey) return 'turn';
+    }
     return ledger.leftFor(sessionKey, timing.earlierTurnLookMs);
   };
 
@@ -702,13 +707,14 @@ export function startAgent(options: AgentOptions): RunningAgent {
   /** The CLI runs of this agent whose record is there: the record, and what the executor has seen the CLI start (live). */
   const cliRuns = new Map<
     string,
-    {
+    SeenRun & {
       readonly record: Parameters<typeof ledger.record>[0];
-      readonly noted: ReadonlyMap<number, string>;
       /** What of `noted` stands in the record. */
       written?: ReadonlyMap<number, string>;
       /** The next write of it, while the CLI runs. */
       soon?: ReturnType<typeof setTimeout>;
+      /** The log has said that it cannot be written. */
+      told?: true;
     }
   >();
   /** The record may outlive its turn, and this process: a later agent knows only what stands there. */
@@ -724,11 +730,13 @@ export function startAgent(options: AgentOptions): RunningAgent {
       ledger.record({ ...run.record, noted: living });
       run.written = new Map(living);
     } catch (error) {
-      log(`turn ${run.record.turnId}: cannot add what its CLI had started to its record: ${(error as Error).message}`);
+      const tell = run.told ? () => undefined : log;
+      run.told = true; // Once: on a disk that is full this comes back every second.
+      tell(`turn ${run.record.turnId}: cannot add what its CLI had started to its record: ${(error as Error).message}`);
       try {
         ledger.unnamed(runId);
       } catch (renaming) {
-        log(`turn ${run.record.turnId}: … nor mark the record: ${(renaming as Error).message}`);
+        tell(`turn ${run.record.turnId}: … nor mark the record: ${(renaming as Error).message}`);
       }
     }
   };
@@ -760,50 +768,70 @@ export function startAgent(options: AgentOptions): RunningAgent {
     return true;
   };
 
+  /** One turn's wait for the earlier ones of its session ({@link leftOfSession}). */
+  const earlierTurns = (sessionKey: string, self?: TurnState) => {
+    const since = performance.now();
+    let sweepsBefore: number | undefined;
+    const waited = () => performance.now() - since;
+    return {
+      waited,
+      /** Something of them is left. A sweep comes for it, one that began after the first look. */
+      left(): boolean {
+        const left = leftOfSession(sessionKey, self);
+        if (typeof left === 'object') tellUnreadable(left);
+        if (left && left !== 'turn') {
+          sweepsBefore ??= sweeps;
+          if (sweeps === sweepsBefore) retrySweep();
+        }
+        return left !== undefined;
+      },
+      pause: () =>
+        new Promise<void>((resolve) =>
+          setTimeout(resolve, timing.earlierTurnLookMs * Math.min(10, 1 + waited() / 10_000)),
+        ),
+    };
+  };
+
   /** The channels whose turn waits for an earlier one of its session; one the main side does not want any more leaves. */
   const waitingChannels = new Set<string>();
 
   const openChannel = async (frame: OpenChannelFrame) => {
-    // Now, and again after the wait below: an offer can come while the turn waits.
     if (!comesBeforeUpdate(frame)) return;
     // The CLI of an earlier turn of the session may still run here: that one ends first. A main host that was killed and is
     // back resumes the session at once, and has the cut turn ended only now (its `resume-turn` is answered
     // `resume-refused`). Or a turn ended without a sign that its processes are gone: the next sweep comes now, for all that
     // wait. Until then nothing of this turn is here. What the main side sends for it waits there, and a turn stopped
     // meanwhile ends there.
-    const from = accepted;
-    const since = performance.now();
-    let sweepsBefore: number | undefined;
-    waitingChannels.add(frame.channelId);
-    for (;;) {
-      const left = leftOfSession(frame.sessionKey);
-      const waited = performance.now() - since;
-      // Asked first: a look that comes late (this process was held up) opens nothing with a token about to expire either.
-      // Not told: the token runs out right after, and the main side says why to the person.
-      if (waited >= timing.earlierTurnWaitMs) {
-        waitingChannels.delete(frame.channelId);
-        log(`channel ${frame.channelId}: an earlier turn of its session has not ended here in time; not opening it`);
-        return;
+    // A main side from before this wait (one that went back to an older version) does not say how long it may be, and its
+    // token is for a dial at once: such a turn waits behind its connection (below).
+    if (frame.waitMs !== undefined) {
+      const from = accepted;
+      const waitMs = Math.min(timing.earlierTurnWaitMs, frame.waitMs);
+      const earlier = earlierTurns(frame.sessionKey);
+      waitingChannels.add(frame.channelId);
+      for (;;) {
+        const left = earlier.left();
+        // Asked first: a look that comes late (this process was held up) opens nothing with a token about to expire
+        // either. Not told: the token runs out right after, and the main side says why to the person.
+        if (earlier.waited() >= waitMs) {
+          waitingChannels.delete(frame.channelId);
+          log(`channel ${frame.channelId}: an earlier turn of its session has not ended here in time; not opening it`);
+          return;
+        }
+        if (!left) break;
+        await earlier.pause();
+        if (finishing || accepted !== from) {
+          waitingChannels.delete(frame.channelId);
+          return; // Its token went with that connection.
+        }
+        if (!waitingChannels.has(frame.channelId)) {
+          log(`channel ${frame.channelId}: its turn was stopped while it waited; not opening it`);
+          return;
+        }
       }
-      if (!left) break;
-      if (typeof left === 'object') tellUnreadable(left);
-      if (left !== 'turn') {
-        sweepsBefore ??= sweeps;
-        if (sweeps === sweepsBefore) retrySweep();
-      }
-      const pause = timing.earlierTurnLookMs * Math.min(10, 1 + waited / 10_000);
-      await new Promise((resolve) => setTimeout(resolve, pause));
-      if (finishing || accepted !== from) {
-        waitingChannels.delete(frame.channelId);
-        return; // Its token went with that connection.
-      }
-      if (!waitingChannels.has(frame.channelId)) {
-        log(`channel ${frame.channelId}: its turn was stopped while it waited; not opening it`);
-        return;
-      }
+      waitingChannels.delete(frame.channelId);
+      if (!comesBeforeUpdate(frame)) return; // An offer can have come meanwhile.
     }
-    waitingChannels.delete(frame.channelId);
-    if (!comesBeforeUpdate(frame)) return;
     // From the last look to `turns.set` below nothing is awaited (the CLI is fetched after it): the turn there is what the
     // next one of its session sees, so of two that wait, or come at once, one goes first.
     const runId = newRunId();
@@ -1029,6 +1057,17 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // A turn that brings a turn token is refused by the executor (no LLM path); the others run as before.
       log(`channel ${frame.channelId}: the turn proxy could not start: ${(error as Error).message}`);
     }
+    if (frame.waitMs === undefined) {
+      // See above. What the main side sent waits as it did while the CLI was fetched; a stop in it ends the wait.
+      const before = earlierTurns(frame.sessionKey, turn);
+      while (usable() && !refused && !waiting.some((held) => held.type === 'kill') && before.left()) {
+        if (before.waited() >= timing.earlierTurnWaitMs) {
+          refuseInput('an earlier turn of its session has not ended here in time');
+          break;
+        }
+        await before.pause();
+      }
+    }
     if (!usable() || refused) {
       // Closed, refused, or its control lost while the CLI was fetched: what waited is dropped, and nothing starts.
       waiting.length = 0;
@@ -1057,7 +1096,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
               turnStartedAt: event.since,
             };
             ledger.record(record);
-            cliRuns.set(runId, { record, noted: event.noted });
+            cliRuns.set(runId, { record, noted: event.noted, looking: event.looking });
           } catch (error) {
             const reason = (error as Error).message;
             log(`channel ${frame.channelId}: could not record CLI pid ${event.pid} (${reason}); not starting it`);

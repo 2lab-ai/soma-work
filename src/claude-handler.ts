@@ -23,6 +23,7 @@ import {
   type ContextAnchorSession,
   type ContextRewindRecord,
   consumePendingRewind,
+  type PendingRewind,
   resetChainTracking,
   trackChainPoint,
 } from '@soma/slack/context-anchor';
@@ -493,6 +494,15 @@ interface RunHandle {
   abandon?: () => void;
   /** #1768 — the turn asks its node again: nothing of it went out before. */
   nodeAskedBefore?: boolean;
+  /** #1768 — the rollback this try took from the session, with the Redo that ended with it: owed again if it did not start. */
+  rollbackTaken?: {
+    readonly rewind: PendingRewind;
+    readonly redo: ConversationSession['rewindRedo'];
+    /** The conversation it is a point of: another one (`/new` meanwhile) is not owed it. */
+    readonly sessionId: string | undefined;
+  };
+  /** #1768 — the files the turn gave back to the session for its next try, until that one takes them. */
+  givenBack?: NonNullable<ConversationSession['nodeUploads']>;
 }
 
 /**
@@ -515,9 +525,9 @@ const ownerToldBefore = (port: NodeTurnsPort): NodeTurnsPort => ({
 /** Nothing of the turn ran, in words none of which the error retry takes for a passing fault. */
 function nodeTurnNotStartedText(why: NodeTurnNotStarted): string {
   const cause =
-    why === 'lost'
-      ? '노드와의 연결이 이 요청을 보내기 전에 거듭 끊겼습니다'
-      : '이 카드의 앞 실행이 노드에서 아직 끝나지 않았습니다';
+    why === 'earlier-run'
+      ? '이 카드의 앞 실행이 노드에서 아직 끝나지 않았습니다'
+      : '노드와의 연결이 이 요청을 보내기 전에 거듭 끊겼습니다';
   return `${cause} — 이 요청은 하나도 실행되지 않았습니다. 다시 보내 주세요`;
 }
 
@@ -1621,6 +1631,8 @@ export class ClaudeHandler implements TurnSteeringPort {
       try {
         yield* loop;
       } finally {
+        // No try took them: the bot's copies go with the turn, and the session's next one must not name them.
+        if (session && run.givenBack && session.nodeUploads === run.givenBack) delete session.nodeUploads;
         markEnded();
       }
     };
@@ -1696,7 +1708,8 @@ export class ClaudeHandler implements TurnSteeringPort {
         takeNodeTurnNotStarted(sessionKey); // One an earlier turn left is not this turn's.
       }
       // What a try takes from the session: it is given back before the next one.
-      const { nodeUploads, pendingRewind, rewindRedo } = session ?? {};
+      const nodeUploads = session?.nodeUploads;
+      run.rollbackTaken = undefined;
       const nodeId = session?.nodePlacement?.nodeId;
       let begun = false;
       try {
@@ -1717,18 +1730,24 @@ export class ClaudeHandler implements TurnSteeringPort {
       } catch (error) {
         const why = sessionKey ? takeNodeTurnNotStarted(sessionKey) : undefined;
         if (!why || !session || begun) throw error;
-        if (pendingRewind && !session.pendingRewind) {
-          session.pendingRewind = pendingRewind;
-          session.rewindRedo = rewindRedo;
+        // Only one the try really took: one its owner took back while it was prepared is not there to give.
+        const rollback = run.rollbackTaken as RunHandle['rollbackTaken'];
+        if (rollback && !session.pendingRewind && session.sessionId === rollback.sessionId) {
+          session.pendingRewind = rollback.rewind;
+          session.rewindRedo = rollback.redo;
         }
         const over = () => new NodeTurnUnavailableError(nodeTurnNotStartedText(why), { whole: true });
-        if (tries >= NODE_TURN_TRIES) throw over();
+        // A node that is away was not asked: no try of the three, but the hour goes on. Past it the gate has the words.
+        if (why === 'away') {
+          if (awayLeftMs <= 0) throw error instanceof NodeTurnUnavailableError ? error : over();
+          tries -= 1;
+        } else if (tries >= NODE_TURN_TRIES) throw over();
         this.logger.info('A turn did not start on its node — it asks again', { sessionKey, why, tries });
         awayLeftMs = await this.waitForNode(
           session,
           run,
           abortController?.signal,
-          NODE_TURN_AGAIN_MS[tries - 1],
+          why === 'away' ? NODE_TURN_LOOK_MS : NODE_TURN_AGAIN_MS[tries - 1],
           awayLeftMs,
         );
         if (run.abandoned || abortController?.signal.aborted) return; // As a turn stopped before its query started.
@@ -1736,7 +1755,7 @@ export class ClaudeHandler implements TurnSteeringPort {
         // these words were made for that node.
         if (session.nodePlacement?.nodeId !== nodeId) throw over();
         // Its files only for a next try: the bot's copies go with the turn, and a request sent again brings its own.
-        if (nodeUploads) session.nodeUploads = nodeUploads;
+        if (nodeUploads) session.nodeUploads = run.givenBack = nodeUploads;
         run.nodeAskedBefore = true;
       }
     }
@@ -1939,6 +1958,8 @@ export class ClaudeHandler implements TurnSteeringPort {
           }
           throw new NodeTurnUnavailableError(nodeOfflineFallbackText(handed), { whole: handed });
         }
+        // Gone again before this try could ask it: a turn that asks again waits on (`streamOrdinaryTurn`).
+        if (dispatch.offline && run?.nodeAskedBefore && sessionKey) noteNodeTurnNotStarted(sessionKey, 'away');
         throw new NodeTurnUnavailableError(dispatch.reason);
       }
       // A note left by an earlier turn of this session is not this turn's (review round 2 of #1571).
@@ -2017,11 +2038,13 @@ export class ClaudeHandler implements TurnSteeringPort {
       // refused uuid fails one turn, never every turn.
       if (session && !incident && options.resume) {
         // A turn runs: a rollback waiting now is applied below and cannot be taken back (Redo ends).
+        const redoBefore = session.rewindRedo;
         session.rewindRedo = undefined;
         const spansBefore = session.contextRewinds;
         const anchorBefore = session.contextAnchor;
         const rewind = consumePendingRewind(session);
         if (rewind) {
+          if (run) run.rollbackTaken = { rewind: rewind.rewind, redo: redoBefore, sessionId: session.sessionId };
           options.resumeSessionAt = rewind.uuid;
           // The goal's first failure lies on the dropped branch now (#745): the
           // next failure starts a new one.
@@ -2924,7 +2947,7 @@ export class ClaudeHandler implements TurnSteeringPort {
             this.sessionRegistry.saveSessions();
           } else if (hasRunOnNode(session)) {
             // It was there at the gate a moment ago: the same as a connection that went before the start (#1768).
-            noteNodeTurnNotStarted(sessionKey, 'lost');
+            noteNodeTurnNotStarted(sessionKey, 'away');
           }
         }
         // Attach stderr content to error so downstream handlers can inspect it

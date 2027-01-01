@@ -30,8 +30,8 @@
  * - a link that closes without `end` is a loss, not an end: the channel stays open for its listeners (sends wait) and
  *   the window ({@link RESUME_WINDOW_MS}) starts; a new link {@link TurnLink.attach}ed in time carries on, else the
  *   channel closes with {@link connectionLostReason} — the reason the card shows;
- * - a link lost before its first resume exchange (nothing crossed either way) fails the channel at once, as
- *   `neverOpened`; a link that closes on a message it could not read or take (`malformed` — undecodable, or larger
+ * - a link lost, or closed by the peer, before its first resume exchange (nothing crossed either way) fails the channel
+ *   at once, as `neverOpened` and `lost`; a link that closes on a message it could not read or take (`malformed` — undecodable, or larger
  *   than its peer takes) fails it too (it would only come again); a frame larger than the peer takes
  *   ({@link TurnLinkOptions.maxFrameBytes}) is never queued: the channel fails at once ({@link frameTooLargeReason});
  * - deadlines of their own (review round 1 of #1679, G1 · G4): a new link whose peer sends no resume within
@@ -429,10 +429,10 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
       fail(`protocol: ${reason}`);
       return;
     }
-    // Before the first resume exchange nothing was written either way: nothing of the turn crossed. A network that went
-    // is still one: the turn may be run again.
+    // Before the first resume exchange nothing was written either way: nothing of the turn crossed. A network that went,
+    // or a peer that did (its process stops: it closes this before it says so), is a loss: the turn may be run again.
     if (!everReady) {
-      fail(reason, info?.lost ? { lost: true } : {});
+      fail(reason, info?.lost || info?.initiatedLocally === false ? { lost: true } : {});
       return;
     }
     if (stalledSeq === undefined && head < kept.length) stalledSeq = (kept[head] as Kept).seq;

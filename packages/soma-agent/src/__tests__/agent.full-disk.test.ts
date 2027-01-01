@@ -59,40 +59,54 @@ afterEach(async () => {
   if (helper !== undefined && isProcessAlive(helper)) process.kill(helper, 'SIGKILL');
 });
 
-it('the record says that it lacks the names, a later agent keeps it, and this one ends what they name', async () => {
-  const findMarked = async () => []; // the helper has no marker, and the real scan reads every process here
-  h.start({ timing: { ...FAST, killGraceMs: 2_500 }, processes: { findMarked } });
-  await h.main.waitFor('hello');
-  const { channel, turn } = await h.turn({ sessionKey: 'sess-full', turnId: 'full-1' });
-  channel.send({
-    type: 'spawn',
-    cwd: path.join(h.credentials.workRoot, 'full'),
-    args: ['helper', 'stubborn'],
-    env: {},
-    cliVersion: CLI,
-    turnId: channel.turnId,
-  });
-  await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
-  const { child } = JSON.parse(turn.stdout()) as { child: number };
-  helper = child;
-  disk.full = true;
-  channel.send({ type: 'kill', signal: 'SIGTERM' });
-  const records = () => fs.readdirSync(h.paths.run).filter((name) => name.startsWith('turn-'));
-  await waitFor(() => records().some((name) => name.endsWith('.unnamed.json')), 5_000, 'the record marked');
-  expect(records()).toHaveLength(1);
-  expect(isProcessAlive(child)).toBe(true);
+it.each([
+  ['at the CLI’s end', false],
+  ['while the CLI runs', true], // the agent may be killed then, too
+])(
+  'the record says that it lacks the names, a later agent keeps it, and this one ends what they name: %s',
+  async (_when, running) => {
+    const findMarked = async () => []; // the helper has no marker, and the real scan reads every process here
+    h.start({ timing: { ...FAST, killGraceMs: 2_500 }, processes: { findMarked } });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-full', turnId: 'full-1' });
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'full'),
+      args: ['helper', 'stubborn'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
+    const { child } = JSON.parse(turn.stdout()) as { child: number };
+    helper = child;
+    disk.full = true;
+    const records = () => fs.readdirSync(h.paths.run).filter((name) => name.startsWith('turn-'));
+    const marked = () =>
+      waitFor(() => records().some((name) => name.endsWith('.unnamed.json')), 5_000, 'the record marked');
+    if (running) await marked();
+    channel.send({ type: 'kill', signal: 'SIGTERM' });
+    await marked();
+    expect(records()).toHaveLength(1);
+    expect(isProcessAlive(child)).toBe(true);
 
-  // An agent that starts now, on what this one would leave: it cannot see the helper, and does not say it is over.
-  for (const name of records()) fs.copyFileSync(path.join(h.paths.run, name), path.join(left, name));
-  expect(await sweepOrphanClis(left, { graceMs: 200, hooks: { findMarked } })).toMatchObject({
-    kept: [expect.any(String)],
-    cleared: [],
-  });
-  expect(isProcessAlive(child)).toBe(true);
+    // An agent that starts now, on what this one would leave: it cannot see the helper, and does not say it is over.
+    for (const name of records()) fs.copyFileSync(path.join(h.paths.run, name), path.join(left, name));
+    expect(await sweepOrphanClis(left, { graceMs: 200, hooks: { findMarked } })).toMatchObject({
+      kept: [expect.any(String)],
+      cleared: [],
+    });
+    expect(isProcessAlive(child)).toBe(true);
 
-  disk.full = false;
-  await waitFor(() => turn.exit(), 15_000, 'the turn to end');
-  expect(turn.exit()).toMatchObject({ cleared: true });
-  expect(isProcessAlive(child)).toBe(false);
-  expect(records()).toEqual([]);
-}, 60_000);
+    // Said once, not at every try to write them.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(h.logs.filter((line) => line.includes('cannot add what its CLI had started'))).toHaveLength(1);
+
+    disk.full = false;
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    expect(turn.exit()).toMatchObject({ cleared: true });
+    expect(isProcessAlive(child)).toBe(false);
+    expect(records()).toEqual([]);
+  },
+  60_000,
+);

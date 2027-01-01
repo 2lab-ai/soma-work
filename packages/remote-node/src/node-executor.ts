@@ -181,6 +181,8 @@ export type NodeExecutorEvent =
        * its own and does not hold the marker is found by nothing else (`turn-end.ts` {@link TurnIdentity}).
        */
       readonly noted: ReadonlyMap<number, string>;
+      /** The look under way that may still add to `noted`, its end; none once the CLI has exited and that one is over. */
+      readonly looking: () => Promise<void> | undefined;
     }
   | { readonly type: 'refused'; readonly turnId?: string; readonly reason: string }
   /**
@@ -833,7 +835,16 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       }
     });
     if (pid === undefined) return;
-    emit({ type: 'spawned', pid, turnId: frame.turnId, cwd: frame.cwd, marker, since: cliStartedAt, noted });
+    emit({
+      type: 'spawned',
+      pid,
+      turnId: frame.turnId,
+      cwd: frame.cwd,
+      marker,
+      since: cliStartedAt,
+      noted,
+      looking: () => noting,
+    });
 
     // A CLI that broke its own stdin while still running would leave every later control answer undelivered: unless it
     // exits right away (EPIPE on the way out is ordinary), the channel fails and the CLI tree is ended.

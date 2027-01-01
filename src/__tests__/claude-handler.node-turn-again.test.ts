@@ -31,11 +31,14 @@ vi.mock('../auth/query-env-builder', async (original) => ({
 }));
 /** What each try was built with. As the real builder: the uploads are the node's from then on, the session has none. */
 const built: Array<{ uploads: unknown }> = [];
+/** What happens while a try is prepared. */
+let whilePrepared: (() => void) | undefined;
 vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({
   buildStreamOptions: vi.fn(async ({ session }: { session: ConversationSession }, deps: { nodeTurns: typeof PORT }) => {
     deps.nodeTurns.prepare({});
     built.push({ uploads: session.nodeUploads });
     delete session.nodeUploads;
+    whilePrepared?.();
     return { options: { model: 'claude-test', resume: session.sessionId }, getStderrBuffer: () => '' };
   }),
 }));
@@ -63,6 +66,16 @@ const U = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}
 const UPLOADS = [{ source: '/tmp/report.pdf', target: 'uploads/report.pdf', size: 7 }];
 
 let online: boolean;
+/** In place of `online`, at each look. */
+let look: (() => boolean) | undefined;
+/** There when the turn that waits looks, gone when it comes to the gate. */
+const goneAtTheGate = () => {
+  const gate = new Error().stack?.includes('resolveNodeDispatch') === true;
+  if (gate) gates += 1;
+  return !gate;
+};
+let gates: number;
+let removed: boolean;
 let handler: ClaudeHandler;
 /** Per try: the words it was given, and its rollback. */
 let asked: Array<{ text: unknown; resumeSessionAt?: string }>;
@@ -171,11 +184,15 @@ beforeEach(() => {
   built.length = 0;
   asked = [];
   online = true;
+  look = undefined;
+  gates = 0;
+  removed = false;
+  whilePrepared = undefined;
   setRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' });
   setUserNodeDirectory({
-    get: (id) => ({ id, owner: OWNER, name: 'mac', workRoot: '/w' }),
+    get: (id) => (removed ? undefined : { id, owner: OWNER, name: 'mac', workRoot: '/w' }),
     ownedBy: () => [],
-    isOnline: () => online,
+    isOnline: () => look?.() ?? online,
     setSandbox: () => {
       throw new Error('unused');
     },
@@ -266,6 +283,60 @@ describe('a turn that did not start on its node', () => {
     expect(turn.error).toBeInstanceOf(NodeTurnUnavailableError);
     expect(turn.error?.message).toContain('오프라인');
     expect(retried(turn.error)).toBe(false);
+  });
+
+  it('… not for one that was away when the turn came: nobody has asked it yet, and the person hears it at once', async () => {
+    online = false;
+    tries('opens');
+    const turn = runTurn(card());
+    await pass(100);
+    expect(turn.error?.message).toContain('오프라인');
+    expect(asked).toHaveLength(0);
+  });
+
+  it('… also one that is gone again when the next try comes to it: it waits on, and that costs no try', async () => {
+    tries('lost', 'lost', 'opens');
+    const session = card({ nodeUploads: UPLOADS });
+    const turn = runTurn(session);
+    await pass(100);
+    look = goneAtTheGate;
+    for (let i = 0; i < 20; i++) await pass(1_000);
+    expect(gates).toBeGreaterThan(15);
+    expect(turn.over).toBe(false);
+    expect(asked).toHaveLength(1);
+    look = undefined;
+    await pass(40_000);
+    expect(turn).toMatchObject({ over: true, error: undefined });
+    expect(built.map((one) => one.uploads)).toEqual([UPLOADS, UPLOADS, UPLOADS]);
+  });
+
+  it('… an hour at most, in the words of the gate, and its files do not stay for the next turn', async () => {
+    tries('lost', 'opens');
+    const session = card({ nodeUploads: UPLOADS });
+    const turn = runTurn(session);
+    await pass(100);
+    look = goneAtTheGate;
+    // Each round costs the hour its pause, also where the node is back at every look.
+    let seconds = 0;
+    for (; seconds < 4_000 && !turn.over; seconds++) await pass(1_000);
+    expect(seconds).toBeGreaterThan(3_500);
+    expect(seconds).toBeLessThan(3_700);
+    expect(turn.error).toBeInstanceOf(NodeTurnUnavailableError);
+    expect(turn.error?.message).toContain('오프라인');
+    expect(asked).toHaveLength(1);
+    expect(session.nodeUploads).toBeUndefined();
+  });
+
+  it('… and not one that was removed: the gate’s refusal is the end, at once', async () => {
+    tries('offline', 'opens');
+    const session = card({ nodeUploads: UPLOADS });
+    const turn = runTurn(session);
+    await pass(100);
+    removed = true;
+    await pass(3_000);
+    expect(turn.error).toBeInstanceOf(NodeTurnUnavailableError);
+    expect(asked).toHaveLength(1);
+    expect(session.nodeUploads).toBeUndefined();
   });
 
   it('… its pauses included', async () => {
@@ -371,6 +442,35 @@ describe('a turn that did not start on its node', () => {
     session.pendingRewind = undefined;
     await pass(3_000);
     expect(asked.map((one) => one.resumeSessionAt)).toEqual([U(3), undefined]);
+  });
+
+  it('… and one its owner took back while the try was prepared is not put back', async () => {
+    tries('lost', 'opens');
+    const session = card(rollback());
+    whilePrepared = () => {
+      session.pendingRewind = undefined;
+      whilePrepared = undefined;
+    };
+    const turn = runTurn(session);
+    await pass(3_000);
+    expect(turn).toMatchObject({ over: true, error: undefined });
+    expect(asked.map((one) => one.resumeSessionAt)).toEqual([undefined, undefined]);
+    expect(session.pendingRewind).toBeUndefined();
+  });
+
+  it('… nor one of a conversation the card has left meanwhile', async () => {
+    tries('lost', 'opens');
+    const session = card(rollback());
+    const query = queryMock.getMockImplementation() as (args: unknown) => unknown;
+    queryMock.mockImplementationOnce((args: unknown) => {
+      session.sessionId = 'another-conversation'; // `/new` while the node was asked
+      return query(args);
+    });
+    const turn = runTurn(session);
+    await pass(1_000);
+    expect(session.pendingRewind).toBeUndefined();
+    await pass(2_000);
+    expect(turn).toMatchObject({ over: true, error: undefined });
   });
 
   it('a message sent while it waits is not taken into a try that may not start: only once the CLI opened the turn', async () => {

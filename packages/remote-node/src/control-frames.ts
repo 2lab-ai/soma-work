@@ -137,6 +137,12 @@ export interface OpenChannelFrame {
   /** The session and turn this data connection is for (`turn-ended` and `hello.liveTurns` name them back). */
   readonly sessionKey: string;
   readonly turnId: string;
+  /**
+   * #1768 — how long (ms) the node may let the turn wait for an earlier one of its session before it dials: its token
+   * lives a little longer. Sent only to an agent of {@link NODE_WAITS_AGENT_VERSION} or later (an older one refuses the
+   * field). Absent — a main side from before the wait — the token is one for a dial at once: the turn waits behind it.
+   */
+  readonly waitMs?: number;
 }
 export interface TurnEndedFrame {
   readonly type: 'turn-ended';
@@ -411,7 +417,7 @@ export const CONTROL_FRAME_FIELDS: Readonly<Record<ControlFrame['type'], readonl
  * `(선택)`. Each is sent only to an agent that knows it (`agentAtLeast`).
  */
 export const CONTROL_FRAME_OPTIONAL_FIELDS: Readonly<Partial<Record<ControlFrame['type'], readonly string[]>>> = {
-  'open-channel': ['resume'],
+  'open-channel': ['resume', 'waitMs'],
 };
 
 const SENDER_LABEL: Readonly<Record<ControlSide | 'either', string>> = {
@@ -441,6 +447,8 @@ export const MAX_CONTROL_FRAME_BYTES = 256 * 1024;
 export const MAX_AGENT_BUNDLE_BYTES = 64 * 1024 * 1024;
 /** The most turns one `hello` lists. */
 export const MAX_LIVE_TURNS = 256;
+/** The longest `open-channel.waitMs` (ms). */
+export const MAX_OPEN_WAIT_MS = 60 * 60_000;
 
 /** Node ids and channel ids: URL path segments and file names. */
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -602,10 +610,10 @@ function bounded(value: Fields, key: string, max: number): string {
   return v;
 }
 
-function count(value: Fields, key: string, max: number): number {
+function count(value: Fields, key: string, max: number, min = 0): number {
   const v = value[key];
-  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0 || v > max)
-    fail(`${String(value.type)}.${key} must be an integer from 0 to ${max}`);
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min || v > max)
+    fail(`${String(value.type)}.${key} must be an integer from ${min} to ${max}`);
   return v;
 }
 
@@ -702,9 +710,9 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
       only(value, ['type', ...CONTROL_FRAME_FIELDS[type as 'ping' | 'pong' | 'revoked']]);
       return { type: type as 'ping' | 'pong' | 'revoked' };
     case 'open-channel': {
-      const resumable = value.resume !== undefined;
-      only(value, ['type', ...CONTROL_FRAME_FIELDS['open-channel'], ...(resumable ? ['resume'] : [])]);
-      const frame: OpenChannelFrame = {
+      const given = (CONTROL_FRAME_OPTIONAL_FIELDS['open-channel'] ?? []).filter((field) => value[field] !== undefined);
+      only(value, ['type', ...CONTROL_FRAME_FIELDS['open-channel'], ...given]);
+      return {
         type: 'open-channel',
         channelId: matching(value, 'channelId', ID, 'an id'),
         token: matching(value, 'token', TOKEN, 'a token'),
@@ -712,8 +720,9 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
         cliVersion: version(value, 'cliVersion'),
         sessionKey: matching(value, 'sessionKey', SESSION_KEY, 'a session key'),
         turnId: matching(value, 'turnId', TURN_ID, 'a turn id'),
+        ...(given.includes('resume') && { resume: matching(value, 'resume', RESUME_SECRET, 'a resume secret') }),
+        ...(given.includes('waitMs') && { waitMs: count(value, 'waitMs', MAX_OPEN_WAIT_MS, 1) }),
       };
-      return resumable ? { ...frame, resume: matching(value, 'resume', RESUME_SECRET, 'a resume secret') } : frame;
     }
     case 'resume-turn':
       only(value, ['type', ...CONTROL_FRAME_FIELDS['resume-turn']]);

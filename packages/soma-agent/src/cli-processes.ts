@@ -39,7 +39,7 @@ import {
   signalGroup,
   signalPids,
 } from '@soma/remote-node/process-tree';
-import { endTurnProcesses, type TurnIdentity, type TurnLookups } from '@soma/remote-node/turn-end';
+import { endTurnProcesses, type TurnEnd, type TurnIdentity, type TurnLookups } from '@soma/remote-node/turn-end';
 import { makeDir, readJsonFile, writeFileAtomic } from './fs-util';
 
 /** A turn on this node, from before its data connection opens: no CLI of it has run. */
@@ -255,14 +255,19 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
         turnStartedAt: record.turnStartedAt,
         ...(record.noted ? { noted: record.noted } : {}),
       });
-      fs.rmSync(unnamedFile(record.runId), { force: true });
+      try {
+        fs.rmSync(unnamedFile(record.runId), { force: true });
+      } catch {
+        // The names are written: of the two, the sweep takes this record and removes the other.
+      }
     },
     unnamed(runId) {
       if (fs.existsSync(file(runId))) fs.renameSync(file(runId), unnamedFile(runId));
     },
     remove(runId) {
-      fs.rmSync(file(runId), { force: true });
+      // That one first: left alone by an agent killed in between, it would stand for a turn nobody can confirm.
       fs.rmSync(unnamedFile(runId), { force: true });
+      fs.rmSync(file(runId), { force: true });
     },
     list() {
       if (!fs.existsSync(runDir)) return [];
@@ -299,6 +304,17 @@ export interface ProcessHooks {
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
+/** What this process knows of a CLI run of its own, as its executor sees it. */
+export interface SeenRun {
+  /** What the CLI has started, kept up to date; the record has what was there when it was written. */
+  readonly noted: ReadonlyMap<number, string>;
+  /** The look under way that may still add to it. */
+  readonly looking: () => Promise<void> | undefined;
+}
+
+const sameEntries = (a: ReadonlyMap<number, string>, b: ReadonlyMap<number, string>) =>
+  a.size === b.size && [...a].every(([pid, started]) => b.get(pid) === started);
+
 export type SessionSweep = 'ended' | 'cleared' | 'reused' | 'blind';
 
 /**
@@ -314,12 +330,12 @@ export async function sweepCliSession(
     /** The longest ending the turn's processes may take (ms) — default `turn-end`'s DEFAULT_CLEANUP_DEADLINE_MS. */
     readonly cleanupDeadlineMs?: number;
     readonly hooks?: ProcessHooks;
-    /** What a run's executor has noted, as far as this process knows: looked for besides what the record names. */
-    readonly noted?: (runId: string) => ReadonlyMap<number, string> | undefined;
+    readonly seen?: (runId: string) => SeenRun | undefined;
     readonly onError?: (message: string) => void;
   },
 ): Promise<SessionSweep> {
   const hooks = options.hooks ?? {};
+  const seen = options.seen?.(record.runId);
   const signal = hooks.signal ?? ((pid: number, sig: NodeJS.Signals) => signalPids([pid], sig));
   const listProcesses = hooks.table ?? processTableAsync;
   try {
@@ -340,7 +356,7 @@ export async function sweepCliSession(
       sid: sessionIsOurs ? record.pid : undefined,
       marker: record.marker,
       since: record.turnStartedAt,
-      noted: new Map([...(record.noted ?? []), ...(options.noted?.(record.runId) ?? [])]),
+      noted: seen?.noted ?? new Map(record.noted),
     };
     const lookups: TurnLookups = {
       listSession: hooks.listSession ?? ((sid: number) => sessionMembers(sid)),
@@ -354,11 +370,25 @@ export async function sweepCliSession(
         : undefined,
       sleep: hooks.sleep,
     };
-    const end = await endTurnProcesses(turn, lookups, {
-      killGraceMs: options.graceMs,
-      deadlineMs: options.cleanupDeadlineMs,
-      onBlind: (reason) => options.onError?.(reason),
-    });
+    let end: TurnEnd;
+    let known: ReadonlyMap<number, string>;
+    let something = false;
+    do {
+      // A look its executor began while the CLI ran may come in only now, and name a helper nothing else finds. So until
+      // none is under way and none has come since the turn was read as over.
+      await seen?.looking();
+      known = new Map(turn.noted);
+      end = await endTurnProcesses(turn, lookups, {
+        killGraceMs: options.graceMs,
+        deadlineMs: options.cleanupDeadlineMs,
+        onBlind: (reason) => options.onError?.(reason),
+      });
+      something ||= end === 'ended';
+    } while (
+      seen &&
+      (end === 'none' || end === 'ended') &&
+      (seen.looking() !== undefined || !sameEntries(known, seen.noted))
+    );
     if (rows === undefined) {
       // Its session was never read (its identity unverified): what is left in it — a child without the marker — was
       // not seen. Kept for a sweep that can read the list.
@@ -367,8 +397,8 @@ export async function sweepCliSession(
       );
       return 'blind';
     }
-    if (end === 'none') return sessionIsOurs ? 'cleared' : 'reused';
-    if (end === 'ended') return 'ended';
+    if (end === 'none' && !something) return sessionIsOurs ? 'cleared' : 'reused';
+    if (end === 'none' || end === 'ended') return 'ended';
     if (end === 'left')
       options.onError?.(`a process of CLI pid ${record.pid}'s turn was still there at the cleanup deadline`);
     return 'blind';
@@ -392,7 +422,10 @@ export interface SweepResult {
   readonly cleared: TurnRecord[];
 }
 
-/** Sweep every record in `runDir` except the runs in `exclude` (the turns still going here). Never throws for a process list. */
+/**
+ * Sweep every record in `runDir` except the runs in `exclude` (the turns still going here). Never throws for a process
+ * list; throws when the folder is there and cannot be read (nothing was swept then).
+ */
 export async function sweepOrphanClis(
   runDir: string,
   options: {
@@ -401,7 +434,7 @@ export async function sweepOrphanClis(
     readonly cleanupDeadlineMs?: number;
     readonly exclude?: ReadonlySet<string>;
     readonly hooks?: ProcessHooks;
-    readonly noted?: (runId: string) => ReadonlyMap<number, string> | undefined;
+    readonly seen?: (runId: string) => SeenRun | undefined;
     /** Why a turn could not be confirmed gone (a process list that failed, a process still there at the deadline). */
     readonly onError?: (message: string) => void;
     /**
@@ -409,22 +442,31 @@ export async function sweepOrphanClis(
      * (`turn-reports.ts`). A throw keeps the record for the next try.
      */
     readonly onCleared?: (record: TurnRecord) => void;
+    /** Called once its record is gone, in the same step. */
+    readonly onRemoved?: (runId: string) => unknown;
   },
 ): Promise<SweepResult> {
   const result: SweepResult = { ended: [], reused: [], kept: [], cleared: [] };
-  if (!fs.existsSync(runDir)) return result;
-  const names = fs.readdirSync(runDir).sort();
+  let names: string[];
+  try {
+    names = fs.readdirSync(runDir).sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result;
+    throw error;
+  }
+  // A run with two records: its names were written after all, and the agent ended before it removed the `.unnamed` one.
+  // The other counts. Before any is judged: once that one is gone, this one would stand for a turn nobody can confirm.
+  const twice = (name: string) => {
+    const match = name.match(RECORD);
+    return match?.[2] !== undefined && names.includes(`turn-${match[1]}.json`);
+  };
+  for (const name of names) if (twice(name)) fs.rmSync(path.join(runDir, name), { force: true });
   for (const name of names) {
     const match = name.match(RECORD);
-    if (!match) continue;
+    if (!match || twice(name)) continue;
     const runId = match[1];
     if (options.exclude?.has(runId)) continue;
     const full = path.join(runDir, name);
-    if (match[2] && names.includes(`turn-${runId}.json`)) {
-      // Its names were written after all, and the agent ended before it removed this one: the other record counts.
-      fs.rmSync(full, { force: true });
-      continue;
-    }
     let record: TurnRecord | undefined;
     let problem = 'is not a turn record of its own';
     try {
@@ -449,7 +491,7 @@ export async function sweepOrphanClis(
       result.kept.push(runId);
       continue;
     }
-    if (match[2] && !options.noted?.(runId)) {
+    if (match[2] && !options.seen?.(runId)) {
       options.onError?.(
         `${full}: what this CLI had started could not be written down, so nobody can tell that it is over: kept. Remove the file once nothing of it runs`,
       );
@@ -461,6 +503,7 @@ export async function sweepOrphanClis(
     try {
       options.onCleared?.(record);
       fs.rmSync(full, { force: true });
+      options.onRemoved?.(runId);
     } catch (error) {
       // This one stays for the next try; the others go on.
       options.onError?.((error as Error).message);

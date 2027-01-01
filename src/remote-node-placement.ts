@@ -661,10 +661,10 @@ export function takeNodeOfflineBeforeSpawn(sessionKey: string): boolean {
 }
 
 /**
- * Why a turn did not start on its node, though the node took the question: its connection went before anything was sent
- * (`lost`), or an earlier run of the card did not end there in time (`earlier-run`).
+ * Why a turn did not start on its node: its connection went before anything was sent (`lost`), an earlier run of the card
+ * did not end there in time (`earlier-run`), or the node was away when it was to be asked (`away`).
  */
-export type NodeTurnNotStarted = 'lost' | 'earlier-run';
+export type NodeTurnNotStarted = 'lost' | 'earlier-run' | 'away';
 
 /** By session key, until the claude handler reads it — the main side's own knowledge, not the words of an error. */
 const notStarted = new Map<string, NodeTurnNotStarted>();

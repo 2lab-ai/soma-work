@@ -126,6 +126,8 @@ export const CHANNEL_TOKEN_TTL_MS = 30_000;
 export const WAITING_CHANNEL_TOKEN_TTL_MS = 10 * 60_000 + 10_000;
 /** Why such a token ran out: the agent is there and says at once what else keeps it from opening a turn. */
 export const EARLIER_TURN_REASON = 'an earlier run of this card has not ended on the node';
+/** Why any other token ran out. */
+const TOKEN_EXPIRED_REASON = 'channel token expired unused';
 /** Why a channel nobody waits for any more is not opened. */
 const TURN_STOPPED_REASON = 'the turn was stopped before the node came';
 /** Data connections (running turns) one node may hold at once (.prd/42 §3). */
@@ -295,6 +297,9 @@ export interface ChannelClaim {
 
 export type ClaimRefusal = 'unknown' | 'bad-token' | 'expired' | 'stale-generation' | 'node-offline' | 'too-many';
 
+/** What made a refusal that is none of this side's choice; see {@link HubRefusedError}. */
+type HubRefusedCause = { readonly lost?: boolean; readonly earlierTurn?: boolean };
+
 export class HubRefusedError extends Error {
   /**
    * #1535 (review round 2 of #1571) — refused because the node is not online, before anything was sent to it (no
@@ -308,10 +313,7 @@ export class HubRefusedError extends Error {
   readonly lost: boolean;
   /** The node waited for an earlier turn of the session to end there, as long as it may ({@link EARLIER_TURN_REASON}). */
   readonly earlierTurn: boolean;
-  constructor(
-    message: string,
-    options: { readonly offline?: boolean; readonly lost?: boolean; readonly earlierTurn?: boolean } = {},
-  ) {
+  constructor(message: string, options: HubRefusedCause & { readonly offline?: boolean } = {}) {
     super(message);
     this.name = 'HubRefusedError';
     this.offline = options.offline === true;
@@ -404,6 +406,8 @@ interface PendingChannel {
   readonly tokenHash: Buffer;
   readonly expiresAt: number;
   readonly timer: ReturnType<typeof setTimeout>;
+  /** What the turn hears when the token ran out unused, whoever finds that: the timer, or a dial that comes too late. */
+  readonly expired: { readonly reason: string; readonly cause?: HubRefusedCause };
   readonly resolve: (channel: FrameChannel) => void;
   readonly reject: (error: Error) => void;
   /** RN-10b — see {@link ChannelClaim.resumeHash}. */
@@ -1025,6 +1029,12 @@ export class RemoteNodeHub {
     const lost = { lost: opts.cause === 'lost' || (opts.cause === undefined && opts.close === 'bye') };
     for (const pending of [...state.pending.values()]) this.dropPending(state, pending, reason, lost);
     for (const claim of [...state.claimed.values()]) this.abandonClaim(claim, reason, lost);
+    // … nor one whose data connection is there and has not said its first word: no spawn crossed, and no window waits.
+    if (lost.lost) {
+      for (const turn of [...state.resumables.values()]) {
+        if (turn.link.neverOpened) turn.link.abandon(reason, { lost: true });
+      }
+    }
     // A plain channel's turn ends with it; a resumable turn's link only detaches (the window starts).
     if (opts.cause === 'broken') for (const turn of state.resumables.values()) turn.link.protocolFailed();
     for (const data of [...state.data.values()]) data.close(reason, opts.cause === 'lost' ? { lost: true } : undefined);
@@ -1277,12 +1287,13 @@ export class RemoteNodeHub {
       : undefined;
     const waits = agentAtLeast(control.hello.agentVersion, NODE_WAITS_AGENT_VERSION);
     const ttlMs = waits ? this.timing.waitingChannelTokenTtlMs : this.timing.channelTokenTtlMs;
+    const expired = waits
+      ? { reason: EARLIER_TURN_REASON, cause: { earlierTurn: true } }
+      : { reason: TOKEN_EXPIRED_REASON, cause: { lost: true } };
     return new Promise<FrameChannel>((resolve, reject) => {
       const timer = setTimeout(() => {
         const pending = state.pending.get(channelId);
-        if (!pending) return;
-        if (waits) this.dropPending(state, pending, EARLIER_TURN_REASON, { earlierTurn: true });
-        else this.dropPending(state, pending, 'channel token expired unused', { lost: true });
+        if (pending) this.dropPending(state, pending, expired.reason, expired.cause);
       }, ttlMs);
       timer.unref?.();
       request.unwanted?.addEventListener(
@@ -1305,6 +1316,7 @@ export class RemoteNodeHub {
         tokenHash: hashToken(token),
         expiresAt: this.now() + ttlMs,
         timer,
+        expired,
         resolve,
         reject,
         ...(resume ? { resumeHash: hashToken(resume) } : {}),
@@ -1320,6 +1332,8 @@ export class RemoteNodeHub {
           sessionKey: request.sessionKey,
           turnId: request.turnId,
           ...(resume ? { resume } : {}),
+          // A little less than the token lives: the dial needs its time too.
+          ...(waits ? { waitMs: ttlMs - Math.min(10_000, Math.ceil(ttlMs / 10)) } : {}),
         }),
       );
     });
@@ -1354,7 +1368,10 @@ export class RemoteNodeHub {
       refusal = 'too-many';
     if (refusal) {
       this.unclaimed(state, pending);
-      pending.reject(new HubRefusedError(`data connection for ${channelId} refused: ${refusal}`));
+      // Too late, or the connection that asked for it is going: nothing of the turn ran, and it may be asked again.
+      const cause = refusal === 'expired' ? pending.expired.cause : { lost: refusal !== 'too-many' };
+      const why = refusal === 'expired' ? pending.expired.reason : refusal;
+      pending.reject(new HubRefusedError(`data connection for ${channelId} refused: ${why}`, cause));
       return { refused: refusal };
     }
     const claim: ChannelClaim = {
@@ -1606,7 +1623,7 @@ export class RemoteNodeHub {
     const token = randomBytes(32).toString('base64url');
     const timer = setTimeout(() => {
       const pending = state.pending.get(channelId);
-      if (pending) this.dropPending(state, pending, 'channel token expired unused');
+      if (pending) this.dropPending(state, pending, TOKEN_EXPIRED_REASON);
     }, this.timing.channelTokenTtlMs);
     timer.unref?.();
     state.pending.set(channelId, {
@@ -1618,6 +1635,7 @@ export class RemoteNodeHub {
       tokenHash: hashToken(token),
       expiresAt: this.now() + this.timing.channelTokenTtlMs,
       timer,
+      expired: { reason: TOKEN_EXPIRED_REASON },
       // Nothing waits on a re-attach's token: the turn's channel was handed over at its first connection.
       resolve: () => undefined,
       reject: () => undefined,
@@ -1627,12 +1645,7 @@ export class RemoteNodeHub {
     send({ type: 'resume-channel', sessionKey: frame.sessionKey, turnId: frame.turnId, channelId, token });
   }
 
-  private dropPending(
-    state: NodeState,
-    pending: PendingChannel,
-    reason: string,
-    cause?: { readonly lost?: boolean; readonly earlierTurn?: boolean },
-  ): void {
+  private dropPending(state: NodeState, pending: PendingChannel, reason: string, cause?: HubRefusedCause): void {
     state.pending.delete(pending.channelId);
     clearTimeout(pending.timer);
     // The token was never used: the node never had this turn's data connection, so nothing of it ran there.

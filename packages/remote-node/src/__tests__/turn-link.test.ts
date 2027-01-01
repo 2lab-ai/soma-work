@@ -331,14 +331,23 @@ describe('the resumable turn link (RN-10b)', () => {
     expect(seen.closes).toEqual([lost]);
     expect(main.neverOpened).toBe(true);
 
-    // … a close on purpose is none.
-    const refused = createTurnLink();
-    const seenRefused = watch(refused);
+    // … so did a peer that closes it: a node agent that stops does that before it says goodbye (bot review of #1768).
+    const left = createTurnLink();
+    const seenLeft = watch(left);
     const second = linkPair();
-    refused.attach(second.a);
-    second.b.close('server stopping');
+    left.attach(second.a);
+    second.b.close('agent stopping');
     await settle();
-    expect(seenRefused.closes).toEqual([{ initiatedLocally: true, reason: 'server stopping', neverOpened: true }]);
+    expect(seenLeft.closes).toEqual([{ ...lost, reason: 'agent stopping' }]);
+
+    // … an end of this side’s own choice is none.
+    for (const end of ['close', 'abandon', 'detach'] as const) {
+      const ended = createTurnLink();
+      const seenEnded = watch(ended);
+      ended.attach(linkPair().a);
+      ended[end]('node revoked');
+      expect(seenEnded.closes).toEqual([{ initiatedLocally: true, reason: 'node revoked', neverOpened: true }]);
+    }
   });
 
   it('… as one that breaks the protocol there does: nothing crossed, and it is not run again', async () => {

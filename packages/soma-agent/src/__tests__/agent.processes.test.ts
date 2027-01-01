@@ -351,6 +351,54 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(isProcessAlive(child)).toBe(false);
   });
 
+  // Bot review of #1768 at 5576013b: the sweep found nothing and ended, and with it the agent, before that look came in.
+  it('revoked: … also one that only a look still under way has seen', async () => {
+    let look: () => void = () => undefined;
+    const looked = new Promise<void>((resolve) => (look = resolve));
+    let held = false;
+    const seesHelper = (rows: ReadonlyArray<{ pid: number; ppid: number }>) =>
+      rows.some((row) => rows.some((parent) => parent.pid === row.ppid && parent.ppid === process.pid));
+    const agent = h.start({
+      timing: { ...FAST, killGraceMs: 20_000 },
+      processes: {
+        findMarked: noMarked,
+        table: async () => {
+          const rows = await processTableAsync();
+          if (!held && seesHelper(rows)) {
+            held = true;
+            await looked;
+          }
+          return rows;
+        },
+      },
+    });
+    let left = false;
+    void agent.done.then(() => (left = true));
+    await h.main.waitFor('hello');
+    const { pid, child } = await stubbornHelper('helper-6', false);
+    await waitFor(() => held, 15_000, 'a look that saw the helper');
+    process.kill(pid, 'SIGKILL'); // not through the channel: that would look first
+    await waitFor(() => !isProcessAlive(pid), 5_000, 'the CLI to end');
+    h.main.revoke(h.credentials.nodeId);
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect([left, isProcessAlive(child)]).toEqual([false, true]);
+    look();
+    expect(await agent.done).toBe(EXIT_REVOKED);
+    expect(isProcessAlive(child)).toBe(false);
+  });
+
+  it('revoked: a record that is gone does not come back with a write that was still to come', async () => {
+    const agent = h.start({ timing: { ...FAST, killGraceMs: 20_000 }, processes: { findMarked: noMarked } });
+    await h.main.waitFor('hello');
+    await stubbornHelper('helper-7', false);
+    await new Promise((r) => setTimeout(r, 600)); // a look has seen the helper, and its write comes within the second
+    expect(createCliProcessLedger(h.paths.run).list()[0]).not.toHaveProperty('noted');
+    h.main.revoke(h.credentials.nodeId);
+    expect(await agent.done).toBe(EXIT_REVOKED);
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
+  });
+
   it('went blind during the turn: one answer — the exit the main side reads, the record and turn-ended all say not cleared', async () => {
     // The session listing fails once (while a kill is under way) and works after: the executor's final check came
     // out clear, but part of the cleanup was not seen. The node decides `cleared` once, and every report carries it.

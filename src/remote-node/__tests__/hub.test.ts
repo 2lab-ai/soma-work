@@ -525,6 +525,60 @@ describe('channel tokens (C2 · C3)', () => {
       end(peer, node);
       await expect(promise).rejects.toMatchObject({ lost, offline: false });
     }
+    // Bot review of #1768 at 5576013b: … or used, and the node has not said its first word there. The spawn is not out.
+    const node = addNode();
+    const peer = await login(node, { agentVersion: '0.7.1' });
+    await peer.next('pong');
+    const { channel, closed } = await silentData(peer, node);
+    end(peer, node);
+    const close = await closed;
+    expect(close).toMatchObject({ neverOpened: true });
+    expect(close.lost === true).toBe(lost);
+    expect(channel.isClosed).toBe(true);
+  });
+
+  it('… also when the node closes that data connection first, as an agent that stops does', async () => {
+    const node = addNode();
+    const peer = await login(node, { agentVersion: '0.7.1' });
+    await peer.next('pong');
+    const { data, closed } = await silentData(peer, node);
+    data.close(1000, 'agent stopping');
+    expect(await closed).toMatchObject({ neverOpened: true, lost: true });
+  });
+
+  /** The turn's data connection is there, and its node has not sent the first message of it. */
+  async function silentData(peer: Peer, node: Node) {
+    const { promise, frame } = await asked(peer, node);
+    const data = new WebSocket(wsUrl(`/agent/channel/${frame.channelId}`), {
+      headers: { authorization: `Bearer ${frame.token}` },
+    });
+    const channel = await promise;
+    return { data, channel, closed: new Promise<ChannelClose>((resolve) => channel.onClose(resolve)) };
+  }
+
+  // Bot review of #1768 at 5576013b: an agent that waits must know for how long its token is good; an older main side
+  // says nothing (and an older agent refuses the field).
+  it('tells an agent that lets a turn wait how long it may: less than the token lives', async () => {
+    await main.close();
+    const hub = { channelTokenTtlMs: 200, waitingChannelTokenTtlMs: 1_000, pingIntervalMs: 60_000 };
+    for (const [timing, waitMs] of [
+      [hub, 900],
+      [{ pingIntervalMs: 60_000 }, 600_000],
+    ] as const) {
+      main = await startRoutesServer({ dataDir, hub: timing });
+      for (const [agentVersion, told] of [
+        ['0.7.1', waitMs],
+        ['0.7.0', undefined],
+      ] as const) {
+        const node = addNode();
+        const peer = await login(node, { agentVersion });
+        await peer.next('pong');
+        const { frame } = await asked(peer, node);
+        expect(frame.waitMs).toBe(told);
+      }
+      await main.close();
+    }
+    main = await startRoutesServer({ dataDir });
   });
 
   // Bot review of #1768 at 81d8b134. From 0.6.0 on a turn link holds the spawn until the node has said something.
@@ -1338,12 +1392,12 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
   }
 
   /** A control connection driven frame by frame, authenticated and online. */
-  function drive(node: Node, socket = fakeSocket()) {
+  function drive(node: Node, socket = fakeSocket(), agentVersion = HELLO.agentVersion) {
     main.services.hub.acceptControl(socket as unknown as WebSocket, '203.0.113.7');
     const challenge = JSON.parse(socket.sent[0]) as { nonce: string };
     const say = (frame: ControlFrame) => socket.emit('message', Buffer.from(encodeControlFrame(frame)));
     say(createNodeAuthFrame({ privateKey: node.keys.privateKey, nodeId: node.id, nonce: challenge.nonce }));
-    say(HELLO);
+    say({ ...HELLO, agentVersion });
     const sent = () => socket.sent.map((text) => JSON.parse(text) as ControlFrame);
     return { socket, say, sent };
   }
@@ -1501,7 +1555,11 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     );
   });
 
-  it('a turn whose spent token never became a channel holds no place: an abandoned upgrade, a token used too late', async () => {
+  it.each([
+    ['0.7.0', { lost: true, earlierTurn: false }],
+    // It waited for an earlier turn of the session as long as it could, and dialled a moment too late.
+    ['0.7.1', { lost: false, earlierTurn: true }],
+  ])('a turn whose spent token never became a channel holds no place: an abandoned upgrade, a token used too late (agent %s)', async (agentVersion, late) => {
     await main.close();
     let clock = Date.now();
     main = await startRoutesServer({
@@ -1511,7 +1569,7 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
       limits: { maxUnconfirmedTurnsPerNode: 1 },
     });
     const node = addNode();
-    const { socket } = drive(node);
+    const { socket } = drive(node, undefined, agentVersion);
     const lastOpen = () => JSON.parse(socket.sent[socket.sent.length - 1]) as OpenChannelFrame;
     main.services.hub
       .openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'abandoned' })
@@ -1520,11 +1578,23 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     const claim = main.services.hub.claimChannel(first.channelId, `Bearer ${first.token}`);
     if ('refused' in claim) throw new Error(`refused: ${claim.refused}`);
     main.services.hub.abandonClaim(claim, 'the connection closed during the upgrade');
-    main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'late' }).catch(() => undefined);
+    const tooLate = main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'late' });
+    // Bot review of #1768 at 5576013b: what the turn hears is what it would have heard from the timer.
+    const heard = expect(tooLate).rejects.toMatchObject(late);
     const second = lastOpen();
     expect(second.turnId).toBe('late');
-    clock += 60_000;
+    clock += 11 * 60_000;
     expect(main.services.hub.claimChannel(second.channelId, `Bearer ${second.token}`)).toEqual({ refused: 'expired' });
+    await heard;
+    // One used while the connection that asked for it is on its way out: lost with it.
+    const going = main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'going' });
+    const gone = expect(going).rejects.toMatchObject({ lost: true });
+    const third = lastOpen();
+    socket.readyState = WebSocket.CLOSING;
+    const claimed = main.services.hub.claimChannel(third.channelId, `Bearer ${third.token}`);
+    expect(claimed).toEqual({ refused: 'node-offline' });
+    await gone;
+    socket.readyState = WebSocket.OPEN;
     turn(node, socket, 'next').drop();
   });
 

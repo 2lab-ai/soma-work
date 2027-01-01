@@ -156,6 +156,66 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
     held.release();
   });
 
+  // Bot review of #1768 at 5576013b: a main side from before the wait (it went back to an older version) says nothing of
+  // it, and its token is good for 30 s.
+  describe('on a main side that does not say how long a turn may wait for an earlier one of its session', () => {
+    /** An earlier turn whose end the node cannot confirm until the test says so. */
+    async function withEarlierTurn(earlierTurnWaitMs: number) {
+      createCliProcessLedger(h.paths.run).record({
+        runId: newRunId(),
+        pid: 2 ** 22 + 4501,
+        startedAt: 'Mon Nov 30 10:00:00 2026',
+        sessionKey: 'sess-old',
+        turnId: 'old-1',
+        channelId: 'ch_old',
+        marker: 'marker-old',
+        turnStartedAt: Date.now() - 5_000,
+      });
+      const earlier = { ended: false };
+      h.start({
+        timing: { ...FAST, orphanRetryMs: 150, earlierTurnWaitMs },
+        processes: {
+          findMarked: async () => {
+            if (!earlier.ended) throw new Error('injected: the marker scan fails');
+            return [];
+          },
+        },
+      });
+      await h.main.waitFor('hello');
+      const { channel, turn } = await h.turn({ sessionKey: 'sess-old', turnId: 'next-1', waitMs: null });
+      const marker = path.join(h.root, 'next-ran');
+      channel.send(markSpawn(channel, marker));
+      channel.send({ type: 'stdin-end' });
+      return { channel, turn, marker, earlier };
+    }
+
+    it('it dials at once, and its CLI starts once the earlier turn has ended', async () => {
+      const { turn, marker, earlier } = await withEarlierTurn(60_000);
+      await new Promise((r) => setTimeout(r, 1_000));
+      expect([turn.closed(), fs.existsSync(marker), started()]).toEqual([false, false, []]);
+      earlier.ended = true;
+      await waitFor(() => turn.exit(), 15_000, 'the turn to run');
+      expect(turn.exit()).toMatchObject({ code: 0, cleared: true });
+      expect(fs.existsSync(marker)).toBe(true);
+    });
+
+    it('… a stop meanwhile ends it there, and no CLI runs', async () => {
+      const { channel, turn, marker } = await withEarlierTurn(60_000);
+      await new Promise((r) => setTimeout(r, 300));
+      channel.send({ type: 'kill', signal: 'SIGTERM' });
+      await waitFor(() => turn.exit(), 5_000, 'the turn to end');
+      expect(turn.exit()).toMatchObject({ cleared: true });
+      expect(fs.existsSync(marker)).toBe(false);
+    });
+
+    it('… and it is refused, in words, when that takes too long', async () => {
+      const { turn, marker } = await withEarlierTurn(500);
+      await waitFor(() => turn.closed(), 5_000, 'the turn to end');
+      expect(errors(turn).join()).toContain('an earlier turn of its session has not ended here in time');
+      expect([fs.existsSync(marker), started()]).toEqual([false, []]);
+    });
+  });
+
   it('a turn the node cannot keep on disk gets no data connection, and the main side hears it at once', async () => {
     h.start();
     await h.main.waitFor('hello');

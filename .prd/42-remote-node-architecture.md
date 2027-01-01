@@ -227,7 +227,7 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | `hello` | 노드 → 메인 | `agentVersion` · `os` · `arch` · `cores` · `memBytes` · `workRoot` · `cliVersions` · `liveTurns` |
 | `ping` | 양쪽 | — |
 | `pong` | 양쪽 | — |
-| `open-channel` | 메인 → 노드 | `channelId` · `token` · `sdkVersion` · `cliVersion` · `sessionKey` · `turnId` · `resume`(선택) |
+| `open-channel` | 메인 → 노드 | `channelId` · `token` · `sdkVersion` · `cliVersion` · `sessionKey` · `turnId` · `resume`(선택) · `waitMs`(선택) |
 | `revoked` | 메인 → 노드 | — |
 | `bye` | 양쪽 | `reason` |
 | `turn-ended` | 노드 → 메인 | `sessionKey` · `turnId` · `cleared` |
@@ -253,7 +253,8 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 
 - `hello.liveTurns`: 노드가 아직 CLI 세션이 다 끝났다고 확인하지 못한 턴(`{sessionKey, turnId}`, 최대 256) — 돌고 있는 턴과,
   끝났지만 확인 못 한 턴. 재접속 뒤 메인이 붙들고 있는 턴과 대조한다.
-- `open-channel`: 그 턴의 `sessionKey` · `turnId`, 노드가 쓸 SDK · CLI 버전, 1회용 채널 토큰.
+- `open-channel`: 그 턴의 `sessionKey` · `turnId`, 노드가 쓸 SDK · CLI 버전, 1회용 채널 토큰. `waitMs`(에이전트 0.7.1부터만 보낸다, #1768):
+  노드가 그 토큰을 쥔 채 같은 세션의 앞 턴을 기다려도 되는 시간 — 토큰의 수명보다 조금 짧다.
 - `turn-ended {sessionKey, turnId, cleared}`: 노드는 **모든 턴의 최종 결과**를 control로 보낸다(멱등) — data 연결이 어떻게 닫혔는지는
   증거가 아니다(메인이 먼저 깨끗한 close를 시작하면 그 채널은 뒤에 온 `exit`를 받지 않는다). CLI 세션이 나중에야 비었다고 확인되면
   그것도 보낸다. `cleared`는 노드가 그 턴에 한 번 정한 답이고, data의 `exit` · 노드의 기록 · `turn-ended`가 같은 값을 싣는다. 노드는
@@ -286,7 +287,7 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | 수명(TTL) | 30 s. 앞 턴을 기다리는 에이전트(0.7.1)에 준 새 턴의 것은 10분 10초(#1768) — 멈춤과 control 종료는 바로 무효 | RN-2b |
 | 전달 | data 연결 업그레이드의 `Authorization: Bearer <token>` 헤더로만 — URL · 로그 · 파일에 값 없음. 메인은 해시만 보관 | 노드(RN-2a, 시험 C2) · RN-2b |
 | 수락 | 그 순간 발급한 노드의 같은 세대 control이 살아 있을 때만(C3) | RN-2b |
-| CLI 다운로드와 TTL | 노드가 data 연결을 먼저 열어 토큰을 바로 쓰고 CLI는 그 뒤 확보한다(최대 10 분). 같은 세션의 앞 턴이 그 노드에서 아직 끝나지 않았으면 그것을 기다린 뒤에 연다(10분까지 — 넘으면 열지 않는다; 다른 이유로 열지 않으면 바로 `turn-ended`; 어느 쪽이든 메인의 그 턴이 새 turnId로 스스로 다시 묻고 — 세 번까지, 노드가 꺼져 있으면 모두 합쳐 한 시간까지 기다린다 — 끝내 못 하면 아무것도 돌지 않았다고 알린다; 그사이 멈춘 턴은 메인에서 바로 끝나 아무것도 나가지 않는다, 에이전트 0.7.1, #1768). 그동안 메인이 보낸 프레임은 순서대로 기다린다 — 받은 메시지 바이트 합 16 MiB · 1024개까지, 두 번째 `spawn`은 쌓기 전에 거절. 그 사이 data가 닫히거나 control이 끊기면 기다린 프레임은 버리고 CLI를 시작하지 않는다. 노드는 data 연결을 열기 **전에** 그 턴(sessionKey · turnId · `preparing`)을 디스크에 남긴다 — 남기지 못하면 data 연결을 열지 않는다(토큰 미사용). CLI 확보 중 에이전트가 죽으면 다음 에이전트가 기동 때 그 턴을 `turn-ended {cleared: true}`로 보낸다(CLI는 실행된 적 없음, ack까지 재전송) — C4, 노드 시험 C4 · `agent.waiting.test.ts` · `cli.test.ts` 'killed while it fetched' | 노드(RN-2a) |
+| CLI 다운로드와 TTL | 노드가 data 연결을 먼저 열어 토큰을 바로 쓰고 CLI는 그 뒤 확보한다(최대 10 분). 같은 세션의 앞 턴이 그 노드에서 아직 끝나지 않았으면 그것을 기다린 뒤에 연다(`open-channel.waitMs`와 10분 중 짧은 쪽까지 — `waitMs`가 없는 메인에는 바로 열고 CLI를 확보한 뒤 그 연결 뒤에서 기다린다; 넘으면 열지 않는다; 다른 이유로 열지 않으면 바로 `turn-ended`; 어느 쪽이든 메인의 그 턴이 새 turnId로 스스로 다시 묻고 — 세 번까지, 노드가 꺼져 있으면 모두 합쳐 한 시간까지 기다린다 — 끝내 못 하면 아무것도 돌지 않았다고 알린다; 그사이 멈춘 턴은 메인에서 바로 끝나 아무것도 나가지 않는다, 에이전트 0.7.1, #1768). 그동안 메인이 보낸 프레임은 순서대로 기다린다 — 받은 메시지 바이트 합 16 MiB · 1024개까지, 두 번째 `spawn`은 쌓기 전에 거절. 그 사이 data가 닫히거나 control이 끊기면 기다린 프레임은 버리고 CLI를 시작하지 않는다. 노드는 data 연결을 열기 **전에** 그 턴(sessionKey · turnId · `preparing`)을 디스크에 남긴다 — 남기지 못하면 data 연결을 열지 않는다(토큰 미사용). CLI 확보 중 에이전트가 죽으면 다음 에이전트가 기동 때 그 턴을 `turn-ended {cleared: true}`로 보낸다(CLI는 실행된 적 없음, ack까지 재전송) — C4, 노드 시험 C4 · `agent.waiting.test.ts` · `cli.test.ts` 'killed while it fetched' | 노드(RN-2a) |
 | 다른 검사 | 턴 토큰(R7) · git 토큰(R8) 검사를 대신하지 않는다 | — |
 
 끊김과 폐기 (C5 · C6 · C7):
