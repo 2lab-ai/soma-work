@@ -13,7 +13,6 @@ import {
   isWord,
   leftNotice,
   nextStep,
-  noteRunCameBack,
   noteRunStarted,
   noteRunsEnded,
   noteTurnFor,
@@ -43,12 +42,15 @@ function idle(overrides: Record<string, any> = {}): any {
     activityState: 'idle',
     state: 'MAIN',
     followUp: { reason: REASON, at: NOW - 60_000, by: 'U1' },
-    autoContinue: { since: WORD, runs: 0 },
+    autoContinue: { since: WORD, runs: 0, by: 'U1' },
     actionPanel: {},
     ...overrides,
   };
 }
 const next = (s: any, hostActs = false) => nextStep(s, { hostActs, now: NOW });
+const RUNS = expect.objectContaining({ run: expect.any(Number) });
+/** The person has the word: nothing starts, and who waits hears that the work is unfinished. */
+const PERSONS = { leave: 'person', reason: REASON };
 
 /** One look of the host: the run it would start (its turn takes the verdict), the end it would tell, or work it leaves. */
 function look(s: any): 'run' | 'told' | 'quiet' | 'left' | undefined {
@@ -90,7 +92,9 @@ describe('a stopped, unfinished task', () => {
     summary(guests, REASON, 'U_GUEST');
     expect(next(guests)).toEqual({ leave: 'other', reason: REASON });
     expect(next(idle({ autoContinue: { since: WORD, runs: 0, by: 'U_GUEST' } }))).toMatchObject({ leave: 'other' });
-    expect(next(idle({ autoContinue: { since: WORD, runs: 0, by: 'U1' } }))).toMatchObject({ run: 1 });
+    expect(next(idle())).toMatchObject({ run: 1 });
+    // Nobody the host knows of wrote here: an agent's mail opened the thread, or the card is from before this was kept.
+    expect(next(idle({ autoContinue: undefined }))).toMatchObject({ leave: 'other' });
     // A verdict of an older version, or a writer that does not know its turn: never the owner by default.
     for (const by of [undefined, '']) {
       const s = idle({ followUp: { reason: REASON, at: 1, by } });
@@ -99,10 +103,17 @@ describe('a stopped, unfinished task', () => {
     }
   });
 
+  it('nor an environment user’s: an admin approves one run of it, not the next', () => {
+    const env = 'env:acme-dev2';
+    const s = idle({ ownerId: env, followUp: undefined, autoContinue: { since: WORD, runs: 0, by: env } });
+    summary(s, REASON, env);
+    expect(next(s)).toEqual({ leave: 'other', reason: REASON });
+  });
+
   it('nor an epic’s child: its epic goes on with it', () => {
     expect(next(idle({ parentTaskId: 'task-1' }))).toEqual({ leave: 'epic', reason: REASON });
     // What it asks a person is not the epic's to answer.
-    expect(next(idle({ parentTaskId: 'task-1', actionPanel: { waitingForChoice: true } }))).toBeUndefined();
+    expect(next(idle({ parentTaskId: 'task-1', actionPanel: { waitingForChoice: true } }))).toEqual(PERSONS);
   });
 });
 
@@ -136,7 +147,7 @@ describe('it does not repeat for ever', () => {
   });
 
   it('a reason told before is not told again when another one came between', () => {
-    const s = idle({ autoContinue: { since: WORD, runs: FOLLOW_UP_MAX_RUNS } });
+    const s = idle({ autoContinue: { since: WORD, runs: FOLLOW_UP_MAX_RUNS, by: 'U1' } });
     const reasons = ['PR #1 CI red', 'PR #1 conflict', 'PR #1 CI red'];
     expect(turns(s, 3, (i) => reasons[i])).toEqual(['told', 'told', 'quiet']);
   });
@@ -154,7 +165,7 @@ describe('it does not repeat for ever', () => {
     const s = idle();
     turns(s, 4, () => REASON);
     noteUserWord(s, NOW + 5);
-    expect(s.autoContinue).toEqual({ since: NOW + 5, runs: 0 });
+    expect(s.autoContinue).toEqual({ since: NOW + 5, runs: 0, by: 'U1' });
     expect(turns(s, 3, () => REASON)).toEqual(['run', 'run', 'told']);
   });
 
@@ -208,13 +219,13 @@ describe('it does not repeat for ever', () => {
     expect(followUpTurnText({ reason: REASON, run: 2, same: 1 })).toMatch(/same reason/i);
   });
 
-  it('a run that failed comes back with its reason, and counts', () => {
+  it('a run that never began left its verdict open: it is tried again, and counts', () => {
     const s = idle();
-    expect(look(s)).toBe('run');
-    expect(noteRunCameBack(s)).toBe(true);
-    expect(look(s)).toBe('run');
-    expect(noteRunCameBack(s)).toBe(true);
-    expect(look(s)).toBe('told');
+    for (const run of [1, 2]) {
+      expect(next(s)).toMatchObject({ run });
+      noteRunStarted(s, next(s) as any);
+    }
+    expect(next(s)).toMatchObject({ stop: true, runs: 2 });
   });
 });
 
@@ -232,14 +243,14 @@ describe('a person’s decision or a permission only a person can give', () => {
       { pendingChoice: { kind: 'single' } },
       { waitingForChoice: true },
     ]) {
-      expect(next(idle({ actionPanel }))).toBeUndefined();
+      expect(next(idle({ actionPanel }))).toEqual(PERSONS);
     }
   });
 
   const task = (over: object) => [{ id: 'a', status: 'pending', optional: false, createdAt: WORD + 1, ...over }];
 
   it('a required task handed to the person since their last word holds it; an old, answered or optional one does not', () => {
-    const may = (userActions: unknown) => next(idle({ userActions })) !== undefined;
+    const may = (userActions: unknown) => RUNS.asymmetricMatch(next(idle({ userActions })));
     expect(may(task({}))).toBe(false);
     expect(may(task({ status: 'done' }))).toBe(true);
     expect(may(task({ optional: true }))).toBe(true);
@@ -294,15 +305,13 @@ describe('what holds it', () => {
     expect(next(idle({ followUp: undefined }))).toBeUndefined();
     expect(next(idle({ followUp: { reason: '  ', at: 1, by: 'U1' } }))).toBeUndefined();
     expect(next(idle({ followUp: { reason: REASON, at: 1, by: 'U1', handledAt: 2 } }))).toBeUndefined();
-    // A session from before the count was kept.
-    expect(next(idle({ autoContinue: undefined }))).toMatchObject({ run: 1 });
   });
 
   it('a turn, a session that is not idle, a plan that waits for its start', () => {
     expect(next(idle(), true)).toBeUndefined();
     expect(next(idle({ activityState: 'working' }))).toBeUndefined();
     expect(next(idle({ activityState: 'waiting' }))).toBeUndefined();
-    expect(next(idle({ taskPlan: { state: 'awaiting' } }))).toBeUndefined();
+    expect(next(idle({ taskPlan: { state: 'awaiting' } }))).toEqual(PERSONS);
   });
 
   it('the agent about to act again: goal eval, eval backoff, error retry', () => {
@@ -311,7 +320,7 @@ describe('what holds it', () => {
     expect(next(idle({ goal: { ...goal, evalBackoffUntil: NOW + 1000 } }))).toBeUndefined();
     expect(next(idle({ sessionId: 's1', pendingRetryAt: NOW + 1000, pendingRetrySessionId: 's1' }))).toBeUndefined();
     // an active goal whose loop is not about to act: goes on
-    expect(next(idle({ goal }))).toBeDefined();
+    expect(next(idle({ goal }))).toEqual(RUNS);
   });
 
   it('the goal loop’s own limits: its cap or stall question, a loop that stopped itself', () => {
@@ -327,15 +336,16 @@ describe('what holds it', () => {
   });
 
   it('a person’s stop, or a goal they set aside, until they write again', () => {
-    expect(next(idle({ lastPersonStopAtMs: WORD + 1 }))).toBeUndefined();
-    expect(next(idle({ lastPersonStopAtMs: WORD - 1 }))).toBeDefined();
+    expect(next(idle({ lastPersonStopAtMs: WORD + 1 }))).toEqual(PERSONS);
+    expect(next(idle({ lastPersonStopAtMs: WORD - 1 }))).toEqual(RUNS);
     const paused = { status: 'paused', goalId: 'g1', updatedAt: WORD + 1 };
-    expect(next(idle({ goalPaused: [paused] }))).toBeUndefined();
-    expect(next(idle({ goal: paused }))).toBeUndefined();
-    expect(next(idle({ goalPaused: [{ ...paused, updatedAt: WORD - 1 }] }))).toBeDefined();
+    expect(next(idle({ goalPaused: [paused] }))).toEqual(PERSONS);
+    expect(next(idle({ goal: paused }))).toEqual(PERSONS);
+    expect(next(idle({ goalPaused: [{ ...paused, updatedAt: WORD - 1 }] }))).toEqual(RUNS);
   });
 
-  it('a sleeping, terminated or halted session', () => {
+  it('a sleeping, terminated or halted session, and an incident’s (its thread is between two bots)', () => {
+    expect(next(idle({ incidentRequest: { incident_id: 'i1' } }))).toBeUndefined();
     expect(next(idle({ state: 'SLEEPING' }))).toBeUndefined();
     expect(next(idle({ terminated: true }))).toBeUndefined();
     expect(next(idle({ safeguardHalt: { at: 1 } }))).toBeUndefined();

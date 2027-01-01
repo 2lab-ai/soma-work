@@ -546,7 +546,7 @@ export interface SummarySessionInfo {
   /**
    * #829 — the latest Executive Summary left an own issue/PR unfinished (its ⚠️ TL;DR line). Set and cleared only by
    * an Executive Summary (`displayOnThread`, or the model-run es through UPDATE_SESSION) — the next user input does
-   * not clear it. #917 — it waits on the user through the host's follow-up question, never on its own.
+   * not clear it. An open one goes on by itself (`src/slack/follow-up-continue.ts`); it never asks.
    */
   followUp?: SessionFollowUp;
   actionPanel?: {

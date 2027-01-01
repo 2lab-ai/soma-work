@@ -10,6 +10,7 @@ import { hasOpenVerdict } from '../slack/follow-up-continue';
 import { HandoffBudgetExhaustedError } from '../slack/handoff-budget';
 import { applyFollowUp, releaseEsCard, voidFollowUp } from '../slack/summary-service';
 import { SlackHandler } from '../slack-handler';
+import { chainEndOf } from '../task-turn/thread-handover';
 import { userSettingsStore } from '../user-settings-store';
 import { setActiveUserTaskQueue } from '../user-task-queue/active';
 import { type RunningTask, UserTaskQueue } from '../user-task-queue/user-task-queue';
@@ -55,6 +56,8 @@ describe('SlackHandler — work a summary left unfinished', () => {
       threadRootTs: '111.222',
       sessionId: 'sess-1',
       state: 'MAIN',
+      // The owner wrote last.
+      autoContinue: { since: 0, runs: 0, by: 'U_OWNER' },
     };
     others = [];
     turns = [];
@@ -168,6 +171,12 @@ describe('SlackHandler — work a summary left unfinished', () => {
   const sweep = () => {
     stopSweep ??= handler.startUnfinishedWorkSweep(2);
   };
+  /** Who waits for the work: the ends they hear. That a chain is over while its work goes on is none (`chainEndOf`). */
+  const waits = () => {
+    const ended = vi.fn();
+    handler.setChainSettledListener((key, outcome) => void (chainEndOf(outcome) && ended(key, outcome)));
+    return ended;
+  };
   const wait = async (ms = 30) => {
     await new Promise((r) => setTimeout(r, ms));
     await settle();
@@ -251,32 +260,34 @@ describe('SlackHandler — work a summary left unfinished', () => {
     });
   });
 
-  it('a run that fails is tried again within the limits; who waits hears one end, after the last', async () => {
-    for (const fails of ['in its turn', 'before it'] as const) {
-      turns.length = notices.length = handed.length = 0;
-      const ended = vi.fn();
-      handler.setChainSettledListener(ended);
-      onTurn = () => void summary(REASON);
-      beforeModel = (text) => {
-        if (fails === 'in its turn' && text.startsWith('[unfinished-work')) throw new Error('spawn failed');
-      };
-      await send({ ts: fails === 'in its turn' ? '222.1' : '222.2' });
-      const invalid = async () => ({ valid: false });
-      if (fails === 'before it') any.sessionInitializer.validateWorkingDirectory = invalid;
-      sweep();
-      await wait(60);
-      expect(handed, fails).toHaveLength(2);
-      expect(
-        notices.map((n) => n.slice(0, 2)),
-        fails,
-      ).toEqual(['▶️', '▶️', '⏹️']);
-      expect(ended.mock.calls, fails).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
-    }
+  it('a run that fails ends as any failed turn: who waits hears that, and nothing starts again', async () => {
+    const ended = waits();
+    onTurn = () => void summary(REASON);
+    beforeModel = (text) => {
+      if (text.startsWith('[unfinished-work')) throw new Error('spawn failed');
+    };
+    sweep();
+    await send();
+    await wait(60);
+    expect(handed).toHaveLength(1);
+    expect(notices).toEqual([expect.stringMatching(/^▶️/)]);
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.any(String) }]]);
+  });
+
+  it('a run that never begins is tried again within the limits; who waits hears one end, after the last', async () => {
+    const ended = waits();
+    onTurn = () => void summary(REASON);
+    any.sessionInitializer.validateWorkingDirectory = async () => ({ valid: false });
+    summary(REASON);
+    sweep();
+    await wait(60);
+    expect(handed).toHaveLength(2);
+    expect(notices.map((n) => n.slice(0, 2))).toEqual(['▶️', '▶️', '⏹️']);
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
   });
 
   it('a person who stops it on its way ends it there: that is the end who waits hears', async () => {
-    const ended = vi.fn();
-    handler.setChainSettledListener(ended);
+    const ended = waits();
     onTurn = () => void summary(REASON);
     beforeModel = (text) => {
       if (!text.startsWith('[unfinished-work')) return;
@@ -304,8 +315,7 @@ describe('SlackHandler — work a summary left unfinished', () => {
     const GUEST = { user: 'U_GUEST', saidBy: 'U_GUEST' };
 
     it('a guest’s turn, also after a context reset (the writer names the turn’s user itself)', async () => {
-      const ended = vi.fn();
-      handler.setChainSettledListener(ended);
+      const ended = waits();
       onTurn = () => {
         const by = users[users.length - 1];
         session.currentInitiatorId = undefined;
@@ -327,6 +337,20 @@ describe('SlackHandler — work a summary left unfinished', () => {
       onTurn = (n) => void (n === 2 && summary(REASON));
       await send();
       await send({ user: 'U_GUEST', saidBy: undefined, ts: '222.5' });
+      await left();
+    });
+
+    it('a thread the owner never wrote in: another agent’s mail opened it', async () => {
+      session.autoContinue = undefined;
+      onTurn = () => void summary(REASON);
+      await host('mail', { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true });
+      await left();
+    });
+
+    it('an environment user’s: an admin approved one run of it', async () => {
+      session.ownerId = 'env:acme-dev2';
+      onTurn = () => void summary(REASON);
+      await host('/deploy', { skipAutoBotThread: true, cronFire: true }, { user: 'env:acme-dev2' });
       await left();
     });
 
@@ -383,6 +407,24 @@ describe('SlackHandler — work a summary left unfinished', () => {
     await send();
     await wait();
     expect(turns).toHaveLength(1);
+  });
+
+  it('a step handed to the person: who waits hears that the work is unfinished, and it goes on once that is settled', async () => {
+    const ended = waits();
+    onTurn = (n) => {
+      if (n > 1) return void summary();
+      summary(REASON);
+      session.userActions = [{ title: '승인 클릭', status: 'pending', createdAt: Date.now() + 1 }];
+    };
+    sweep();
+    await send();
+    await wait();
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
+    expect(handed).toHaveLength(0);
+    expect(notices).toHaveLength(0);
+    session.userActions[0].status = 'done';
+    await wait();
+    expect(handed).toHaveLength(1);
   });
 
   describe('after a turn that did not end well nothing goes on, now or at a later look', () => {
@@ -451,8 +493,7 @@ describe('SlackHandler — work a summary left unfinished', () => {
   });
 
   it('a message the restart had cut whose work is left unfinished: who waits for it hears that', async () => {
-    const ended = vi.fn();
-    handler.setChainSettledListener(ended);
+    const ended = waits();
     session.parentTaskId = 'task-9';
     onTurn = () => void summary(REASON);
     any.followupQueue.enqueue(KEY, { user: 'U_OWNER', channel: 'C123', ts: '222.9', thread_ts: '111.222', text: 'x' });
@@ -675,8 +716,7 @@ describe('SlackHandler — work a summary left unfinished', () => {
 
     it('its child’s work is left to it: the child’s end says so, also when that is known only minutes later', async () => {
       Object.assign(session, { kind: undefined, parentTaskId: 'task-9' });
-      const ended = vi.fn();
-      handler.setChainSettledListener(ended);
+      const ended = waits();
       sweep();
       await send();
       await wait();
@@ -718,9 +758,8 @@ describe('SlackHandler — work a summary left unfinished', () => {
     });
 
     it('takes a child’s end first: its wake carries the result', async () => {
-      session.epicEvents = [{ id: 'e1', planNodeId: 'n1', outcome: 'completed', state: 'pending', at: 1 }];
-      const ended = vi.fn();
-      handler.setChainSettledListener(ended);
+      handler.setEpicStarts({ refusal: () => undefined, record: () => undefined, waking: () => true });
+      const ended = waits();
       await send();
       await settle();
       expect(handed).toHaveLength(0);
@@ -741,8 +780,7 @@ describe('SlackHandler — work a summary left unfinished', () => {
 
     it('one that passes is waited for, and the start counts', async () => {
       refused = { reason: 'at most 3 children', final: false };
-      const ended = vi.fn();
-      handler.setChainSettledListener(ended);
+      const ended = waits();
       sweep();
       await send();
       await wait();
@@ -758,8 +796,7 @@ describe('SlackHandler — work a summary left unfinished', () => {
 
     it('one that stays (its cost) ends the runs: the thread is told, and who waits hears no success', async () => {
       refused = { reason: 'cost limit ($50)', final: true };
-      const ended = vi.fn();
-      handler.setChainSettledListener(ended);
+      const ended = waits();
       sweep();
       await send();
       await wait();
@@ -782,8 +819,7 @@ describe('SlackHandler — work a summary left unfinished', () => {
   });
 
   it('who waits for work that stopped at its limits hears that it stopped unfinished', async () => {
-    const ended = vi.fn();
-    handler.setChainSettledListener(ended);
+    const ended = waits();
     onTurn = () => void summary(REASON);
     await send();
     await settle();
@@ -792,13 +828,14 @@ describe('SlackHandler — work a summary left unfinished', () => {
   });
 
   it('who waits for the work hears its end once, after the last automatic run', async () => {
-    const ended = vi.fn();
-    handler.setChainSettledListener(ended);
+    const heard: unknown[] = [];
+    handler.setChainSettledListener((_key, outcome) => void heard.push(chainEndOf(outcome)));
     onTurn = (n) => void summary(n < 3 ? `${REASON} ${n}` : undefined);
     await send();
     await settle();
     expect(turns).toHaveLength(3);
-    expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
+    // The chains before it are over too, with no end in them: an epic's wake is done, a project's chat has none to miss.
+    expect(heard).toEqual([undefined, undefined, { outcome: 'completed' }]);
   });
 
   describe('a summary that comes minutes after the turn (the host’s own)', () => {
@@ -852,8 +889,7 @@ describe('SlackHandler — work a summary left unfinished', () => {
     });
 
     it('a person who stops it while it waits for a slot: that is its end', async () => {
-      const ended = vi.fn();
-      handler.setChainSettledListener(ended);
+      const ended = waits();
       onTurn = () => void summary(REASON);
       await host('[work-queue] 차례가 왔습니다', { skipAutoBotThread: true, hostTurn: true });
       await settle();
@@ -954,16 +990,25 @@ describe('SlackHandler — work a summary left unfinished', () => {
     });
 
     it('work that an unclean end of the bot left is told, not started; what the boot resumes is not told', async () => {
+      const ended = waits();
       session.followUp = { reason: REASON, at: 1, by: 'U_OWNER', handledAt: 2, cut: true };
-      others = [
-        ['C9:9', { followUp: { reason: 'x', at: 1, handledAt: 2, cut: true }, channelId: 'C9', threadTs: '9' }],
+      const cut = (ts: string, over: object = {}): [string, any] => [
+        `C9:${ts}`,
+        { followUp: { reason: `x${ts}`, at: 1, handledAt: 2, cut: true }, channelId: 'C9', threadTs: ts, ...over },
       ];
-      any.claudeHandler.getCrashRecoveredSessions = () => [{ sessionKey: 'C9:9', shouldAutoResume: true }];
-      expect(handler.tellLeftWork()).toBe(1);
+      others = [cut('1'), cut('2'), cut('3', { parentTaskId: 'task-9' })];
+      // The first is resumed; the turn of the second was cut, and waits for a person.
+      any.claudeHandler.getCrashRecoveredSessions = () => [
+        { sessionKey: 'C9:1', shouldAutoResume: true },
+        { sessionKey: 'C9:2', shouldAutoResume: false },
+      ];
+      expect(handler.tellLeftWork()).toBe(3);
       sweep();
       await wait();
-      expect(notices).toEqual([expect.stringContaining(REASON)]);
+      expect(notices).toEqual([REASON, 'x2', 'x3'].map((reason) => expect.stringContaining(reason)));
       expect(turns).toHaveLength(0);
+      // Who waits for it had no end of it. The boot itself tells that of a turn that was cut, and of an epic's child.
+      expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
       expect(handler.tellLeftWork()).toBe(0);
     });
 

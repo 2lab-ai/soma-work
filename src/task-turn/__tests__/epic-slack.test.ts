@@ -383,16 +383,27 @@ describe('the Slack epic waker (#854)', () => {
     return { epic, deps, waker: createSlackEpicWaker(deps) };
   }
 
-  it('W0 — while a wake is on its way the epic is being woken: its events are no longer pending', async () => {
+  it('W0 — a wake comes, or is on its way, while ends wait for it — not once the epic is done or its retry is spent', async () => {
     let sent = (_: unknown) => {};
     const w = wakerWorld({ send: vi.fn(() => new Promise((resolve) => (sent = resolve))) });
-    expect(w.waker.waking('C1-1.0')).toBe(false);
+    expect(w.waker.waking('C1-1.0')).toBe(true);
     w.waker.wake('C1-1.0');
     await tick();
+    // Delivered to it: no longer pending.
+    w.epic.epicEvents = [];
     expect(w.waker.waking('C1-1.0')).toBe(true);
     sent(undefined);
     await tick();
     expect(w.waker.waking('C1-1.0')).toBe(false);
+    expect(wakerWorld({}, { plan: { nodes: [], done: { by: 'epic', at: 1 } } }).waker.waking('C1-1.0')).toBe(false);
+
+    const refused = wakerWorld({ gate: { refusal: () => 'no', record: vi.fn() } as any, retryMs: 1 });
+    refused.waker.wake('C1-1.0');
+    await tick();
+    expect(refused.waker.waking('C1-1.0')).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Nothing wakes it any more: its own work need not wait for that.
+    expect(refused.waker.waking('C1-1.0')).toBe(false);
   });
 
   it('W1 — an idle epic with pending ends wakes once: delivered first, then the fixed text into its thread', async () => {

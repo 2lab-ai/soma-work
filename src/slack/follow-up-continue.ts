@@ -11,16 +11,17 @@
  * - **It approves nothing.** The turn is the host's (`hostTurn`, no `saidBy`, no approval id): every gate stands as
  *   before it, and its text tells the model so. A merge, a deploy or a deletion still needs its own approval.
  * - **It is for the owner's own work.** The turn runs as the session's owner, so it goes on only with what the owner
- *   asked: when someone else wrote last, or the turn that left the work was not the owner's, the thread is told that work
- *   is left — no question, and no run with rights its author does not have. An epic's child is not for the host either:
- *   its epic hears that it left work, and decides.
+ *   asked: when someone else wrote last, nobody did (another agent's mail opened the thread), or the turn that left the
+ *   work was not the owner's, the thread is told that work is left — no question, and no run with rights its author does
+ *   not have. So is an environment user's: an admin approves one run of it, not the next. An epic's child is not for the
+ *   host either: its epic hears that it left work, and decides.
  * - **A person's part is asked for itself**, not "how should I go on": the text sends a decision to ASK_USER_QUESTION
  *   and a step only they can take to instruct_user. While one of these is open, the host waits for the person.
  * - **It ends.** {@link FOLLOW_UP_SAME_REASON_RUNS} runs in a row that come back with the same reason, or
  *   {@link FOLLOW_UP_MAX_RUNS} runs in all, since the person's last word: then the thread is told, not asked. Every run
- *   counts as it is sent, also one that fails or never reaches the model — it comes back with its reason. Only a person's
- *   word (or their cron job's next fire) starts the count again ({@link isWord}) — never a summary, which the model
- *   writes, nor what another agent tells this one.
+ *   counts as it is sent, also one that never begins (it is tried again within the limits). One that fails ends as any
+ *   failed turn: it has its own retry, or its person. Only a person's word (or their cron job's next fire) starts the
+ *   count again ({@link isWord}) — never a summary, which the model writes, nor what another agent tells this one.
  * - **A person's stop holds it** (a stopped turn, a goal set aside) until they write again.
  *
  * A verdict is open until something handles it (`handledAt`): a turn of the model starts ({@link takeVerdict} — it judges
@@ -64,6 +65,7 @@ export interface UnfinishedSession {
   state?: string;
   terminated?: boolean;
   safeguardHalt?: unknown;
+  incidentRequest?: unknown;
   followUp?: { reason?: string; at?: number; by?: string; handledAt?: number };
   autoContinue?: AutoContinue;
   actionPanel?: { pendingQuestion?: unknown; pendingChoice?: unknown; waitingForChoice?: boolean };
@@ -167,9 +169,11 @@ function personHolds(session: UnfinishedSession): boolean {
   );
 }
 
-/** The work is out of play: nothing of the host's may start it again. */
+/** The work is out of play: nothing of the host's may start it again. An incident's thread is between two bots. */
 function outOfPlay(session: UnfinishedSession): boolean {
-  return session.terminated === true || session.state === 'SLEEPING' || !!session.safeguardHalt;
+  return (
+    session.terminated === true || session.state === 'SLEEPING' || !!session.safeguardHalt || !!session.incidentRequest
+  );
 }
 
 /** A turn runs, or something is about to act: the goal loop (or its own question and limits), an armed error retry. */
@@ -204,11 +208,14 @@ export interface StopStep {
   openTask?: string;
 }
 
-/** Work the host does not go on with: an epic's child's (its epic decides), or not the owner's own. */
+/** Work the host does not go on with: the person has the word, its epic decides, or it is not the owner's own. */
 export interface LeaveStep {
-  leave: 'epic' | 'other';
+  leave: 'person' | 'epic' | 'other';
   reason: string;
 }
+
+/** An environment user (`src/env-users.ts`): each run of it needs an admin's approval. No Slack id has this shape. */
+const isEnvironment = (ownerId: string | undefined): boolean => ownerId?.startsWith('env:') === true;
 
 /** An open verdict that names whose turn left it. */
 export function hasOpenVerdict(session: Pick<UnfinishedSession, 'followUp'> | undefined): boolean {
@@ -218,19 +225,21 @@ export function hasOpenVerdict(session: Pick<UnfinishedSession, 'followUp'> | un
 
 /**
  * What comes after a stop that left work unfinished: the next run, the end of the runs, work that is not the host's to
- * go on with, or nothing now — no open verdict, the person holds it, or something acts already. `hostActs`: a turn runs,
- * or the host is about to act.
+ * go on with, or nothing now — no open verdict, or something acts already. `hostActs`: a turn runs, or the host is about
+ * to act.
  */
 export function nextStep(
   session: UnfinishedSession | undefined,
   input: { hostActs: boolean; now: number },
 ): RunStep | StopStep | LeaveStep | undefined {
   if (!session || !hasOpenVerdict(session)) return undefined;
-  if (outOfPlay(session) || personHolds(session) || somethingActs(session, input)) return undefined;
+  if (outOfPlay(session) || somethingActs(session, input)) return undefined;
+  const { ownerId } = session;
   const { reason = '', by } = session.followUp ?? {};
-  const { runs = 0, reason: lastReason, same: lastSame = 0, by: wroteLast = by } = session.autoContinue ?? {};
+  const { runs = 0, reason: lastReason, same: lastSame = 0, by: wroteLast } = session.autoContinue ?? {};
+  if (personHolds(session)) return { leave: 'person', reason };
   if (session.parentTaskId) return { leave: 'epic', reason };
-  if (by !== session.ownerId || wroteLast !== session.ownerId) return { leave: 'other', reason };
+  if (by !== ownerId || wroteLast !== ownerId || isEnvironment(ownerId)) return { leave: 'other', reason };
   // How many automatic runs in a row were given this very reason and came back with it.
   const same = lastReason === oneLine(reason) ? lastSame + 1 : 0;
   // A required task the person had before their last word is still open: likely what this waits for. One try is enough.
@@ -245,13 +254,6 @@ export function nextStep(
 export function noteRunStarted(session: object, step: RunStep): void {
   const s = session as UnfinishedSession;
   s.autoContinue = { since: 0, ...s.autoContinue, runs: step.run, reason: oneLine(step.reason), same: step.same };
-}
-
-/** The run ended without a word of the model on the work (it failed, or never began): its verdict is open again. */
-export function noteRunCameBack(session: object): boolean {
-  const { followUp } = session as UnfinishedSession;
-  if (followUp) followUp.handledAt = undefined;
-  return !!followUp;
 }
 
 /** The runs are over for this verdict. True: the thread has not been told for this reason since the person wrote. */

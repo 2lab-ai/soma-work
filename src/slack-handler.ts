@@ -180,7 +180,6 @@ import {
   isWord,
   leftNotice,
   nextStep,
-  noteRunCameBack,
   noteRunStarted,
   noteRunsEnded,
   noteTurnFor,
@@ -528,7 +527,7 @@ export interface EpicStarts {
   refusal(epic: ConversationSession): { reason: string; final: boolean } | undefined;
   /** Count a start in the tree's window. */
   record(epic: ConversationSession): void;
-  /** A wake is on its way to this epic: its children's results are in it. */
+  /** A wake is on its way to this epic, or comes for what its children reported: their results are in it. */
   waking(sessionKey: string): boolean;
 }
 
@@ -8850,10 +8849,13 @@ export class SlackHandler {
     }
     if (!outcome || this.followupDispatcher?.isBusy(sessionKey)) return;
     // The chain is over: work its Executive Summary left unfinished goes on at once, in the slot it just held — then this
-    // is not its end for whoever waits for it.
-    const end = this.settleUnfinishedWork(sessionKey, outcome);
-    if (end && !this.followupDispatcher?.isBusy(sessionKey)) this.tellChainEnd(sessionKey, end);
+    // is no end for whoever waits for the work, but they hear that the chain is over: an epic's wake is done with it, and
+    // a project's chat has nothing to catch up on after a restart.
+    this.tellChainEnd(sessionKey, this.settleUnfinishedWork(sessionKey, outcome) ?? SlackHandler.WORK_GOES_ON);
   }
+
+  /** A chain that is over while its work goes on: `chainEndOf` reads no end in it. */
+  private static readonly WORK_GOES_ON: RunReport['outcome'] = { result: 'blocked', reason: 'unfinished work goes on' };
 
   private tellChainEnd(sessionKey: string, outcome: RunReport['outcome']): void {
     try {
@@ -11577,27 +11579,22 @@ export class SlackHandler {
   }
 
   /**
-   * A chain ended: unfinished work of it goes on, or — after a turn that failed or was stopped — is left alone: such a
-   * turn has its own retry, or its person. An automatic run that failed, or never began, comes back with its reason; the
-   * next look tries again within the limits. Where no turn ran (a refused message), or one asks, the verdict stays as it
-   * is.
+   * A chain ended: unfinished work of it goes on, or — after a turn that failed or was stopped, an automatic run too — is
+   * left alone: such a turn has its own retry, or its person. Where no turn ran (a refused message), or one asks, the
+   * verdict stays as it is, and the next look tries again within the limits.
    *
    * Returns the chain's end as whoever waits for the work is to hear it: nothing while the work goes on, and where it was
    * left unfinished no success.
    */
   private settleUnfinishedWork(slotKey: string, outcome: RunReport['outcome']): RunReport['outcome'] | undefined {
     const sessionKey = this.canonicalFollowupKey(slotKey);
-    const run = this.unfinishedRuns.delete(sessionKey);
+    this.unfinishedRuns.delete(sessionKey);
     const session = this.claudeHandler.getSessionByKey?.(sessionKey);
     if (!session) return outcome;
     const end = chainEndOf(outcome)?.outcome;
     // `completed` also names a turn that ended on an SDK error that did not throw (max turns): `lastTurnError` tells.
     const failed =
       SlackHandler.isGoalResumeFailure(outcome) || end === 'failed' || (end === 'completed' && !!session.lastTurnError);
-    if (run && (failed || (!end && outcome.result === 'blocked')) && noteRunCameBack(session)) {
-      this.claudeHandler.saveSessions?.();
-      return undefined;
-    }
     if (failed || end === 'cancelled') this.closeVerdict(session);
     if (end !== 'completed' || !hasOpenVerdict(session)) return outcome;
     const next = this.goOnUnfinished(sessionKey, { ownSlot: true });
@@ -11628,8 +11625,8 @@ export class SlackHandler {
 
   /**
    * {@link continueUnfinishedWork}, and what came of it: the work goes on, now or once there is room for it; it is left
-   * unfinished (how whoever waits for it hears that); or it is `held` — nothing is unfinished, or a person or something
-   * else is the next to act.
+   * unfinished, to a person too (how whoever waits for it hears that, from the chain's end); or it is `held` — nothing is
+   * unfinished, or something else is the next to act.
    */
   private goOnUnfinished(
     sessionKey: string,
@@ -11643,11 +11640,17 @@ export class SlackHandler {
       if (opts.ownSlot && session.goal?.status === 'active') return 'held';
       const step = nextStep(session, { hostActs: this.hostActsOn(sessionKey), now: Date.now() });
       if (!step) return 'held';
+      const unfinished = (reason: string): RunReport['outcome'] => ({
+        result: 'error',
+        reason: `left unfinished: ${reason}`,
+      });
       const left = (reason: string): RunReport['outcome'] => {
         this.closeVerdict(session);
-        return { result: 'error', reason: `left unfinished: ${reason}` };
+        return unfinished(reason);
       };
       if ('leave' in step) {
+        // The verdict stays open: once the person's part is settled without a turn, the work goes on.
+        if (step.leave === 'person') return opts.ownSlot ? unfinished(step.reason) : 'held';
         // An epic hears it from the chain's end.
         if (step.leave === 'other') this.tellUnfinishedWork(sessionKey, (lang) => leftNotice(lang, step.reason));
         return left(step.reason);
@@ -11738,7 +11741,7 @@ export class SlackHandler {
 
   /**
    * Look every few seconds for verdicts nothing started a run for: the host's own summary (it comes minutes after the
-   * turn), a session whose owner had no free slot, a run that came back, a clean restart. `recovering`: the boot still
+   * turn), a session whose owner had no free slot, a run that never began, a clean restart. `recovering`: the boot still
    * resumes what the restart cut (it posts in many threads, one after the other) — what it is about to resume is left to
    * it, the rest need not wait. Returns its stop.
    */
@@ -11804,7 +11807,7 @@ export class SlackHandler {
   private epicChildrenAct(sessionKey: string): boolean {
     const epic = this.claudeHandler.getSessionByKey(sessionKey);
     if (epic?.kind !== 'epic' || !epic.taskId) return false;
-    if (wakeableEpicEvents(epic.epicEvents).length > 0 || this.epicStarts?.waking(sessionKey)) return true;
+    if (this.epicStarts?.waking(sessionKey)) return true;
     for (const [key, s] of this.claudeHandler.getSessionRegistry().getAllSessions()) {
       if (s.parentTaskId !== epic.taskId || s.terminated) continue;
       if (this.isTaskRunning(key) || SessionOccupancy.ownerQuestionOpen(s) || this.messageWaits(key)) return true;
@@ -11826,6 +11829,7 @@ export class SlackHandler {
   tellLeftWork(): number {
     let found = 0;
     const resumed = this.resumedByBoot();
+    const cutTurns = new Set((this.claudeHandler.getCrashRecoveredSessions?.() ?? []).map((each) => each.sessionKey));
     for (const [key, session] of this.claudeHandler.getSessionRegistry().getAllSessions()) {
       const { followUp, actionPanel } = session;
       const isOld = (asked: unknown): boolean =>
@@ -11841,7 +11845,13 @@ export class SlackHandler {
       if (asked) this.show('withdrawn question', () => this.streamExecutor.retractHostQuestion(key, asked));
       if (!asked && !cut) continue;
       found++;
-      this.tellUnfinishedWork(key, (lang) => leftNotice(lang, followUp?.reason ?? '?'));
+      const reason = followUp?.reason ?? '?';
+      this.tellUnfinishedWork(key, (lang) => leftNotice(lang, reason));
+      // Its project's chat had no end of it: it was to go on. The end of a turn that was cut, and of an epic's child, is
+      // told by the boot itself.
+      if (cut && !session.parentTaskId && !cutTurns.has(key)) {
+        this.tellChainEnd(key, { result: 'error', reason: `left unfinished: ${reason}` });
+      }
     }
     if (found > 0) this.claudeHandler.saveSessions();
     return found;

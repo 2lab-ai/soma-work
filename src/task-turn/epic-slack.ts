@@ -494,7 +494,7 @@ export interface SlackEpicWaker {
    * sent (consumed, not taken yet: a restart before it is taken must deliver it again) — and it may wake.
    */
   chainEnded(sessionKey: string): void;
-  /** A wake is on its way to this epic: its events are no longer pending, and its turn does not run yet. */
+  /** A wake is on its way to this epic, or comes for its pending events: at its chain's end, or at the one retry. */
   waking(sessionKey: string): boolean;
 }
 
@@ -600,5 +600,12 @@ export function createSlackEpicWaker(deps: SlackEpicWakerDeps): SlackEpicWaker {
     wake(sessionKey);
   }
 
-  return { wake, chainEnded, waking: (sessionKey) => sending.has(sessionKey) };
+  function waking(sessionKey: string): boolean {
+    if (sending.has(sessionKey)) return true;
+    const epic = deps.getSession(sessionKey);
+    if (!epic || isEpicDone(epic.plan) || spent.has(sessionKey)) return false;
+    return wakeableEpicEvents(epic.epicEvents).length > 0;
+  }
+
+  return { wake, chainEnded, waking };
 }

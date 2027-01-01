@@ -84,8 +84,8 @@ When **any** own artifact is unfinished, three things are mandatory — in Path 
    While a question is open, or a required user task you handed over since the user last wrote, the host waits for the
    person. Otherwise it goes on up to 2 times for the same ⚠️ reason (once while an older required user task is open)
    and 10 times in all since the user last wrote; then it stops and says so in the thread. It goes on with the session
-   owner's own work only: when someone else wrote last, the thread is told that work is left, and an epic's child
-   reports it to its epic. A card is in **NEEDS YOU** (입력 대기) only while a question is open (#917). The follow-up
+   owner's own work only: when someone else wrote last, or the session is an environment user's, the thread is told that
+   work is left, and an epic's child reports it to its epic. A card is in **NEEDS YOU** (입력 대기) only while a question is open (#917). The follow-up
    clears when the next Executive Summary's TL;DR has no ⚠️ line (the work got finished), or on `/new`.
 
 No unfinished own artifact → no ⚠️ line, no follow-up section. Never invent a blocker to look diligent, and never
