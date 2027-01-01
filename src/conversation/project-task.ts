@@ -53,6 +53,8 @@ export interface TaskPost {
   /** `host`: the bot put it there itself (it goes on after a restart, a goal's next step, a compaction). */
   by: 'person' | 'task' | 'host';
   text: string;
+  /** The host's own turn on work that was left unfinished: its number; `text` is the reason. */
+  run?: number;
   /** The conversation is, or was, compacted here: the page says so in its own words. */
   compact?: 'running' | 'stopped' | 'done';
   name?: string;
@@ -60,8 +62,6 @@ export interface TaskPost {
   /** The project's chat sent it: `text` is the person's words, `added` what the project wrote with them. */
   fromChat?: true;
   added?: string;
-  /** The host's own turn on work that was left unfinished: its number; `text` is the reason. */
-  run?: number;
   /** Names of the files that came with it. */
   files?: string[];
   /** The number the page gave it when it sent it: for who sent it. */
