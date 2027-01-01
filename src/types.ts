@@ -1085,6 +1085,7 @@ export interface ConversationSession {
     cronJobId?: string;
     saidBy?: string;
     meantTask?: string;
+    othersWords?: boolean;
   } | null;
   // Deferred post-compact re-dispatch queue (arrival order, one entry per
   // author burst). `postCompactCompleteIfNeeded` promotes
@@ -1107,6 +1108,7 @@ export interface ConversationSession {
       cronJobId?: string;
       saidBy?: string;
       meantTask?: string;
+      othersWords?: boolean;
     };
     text: string;
   }> | null;

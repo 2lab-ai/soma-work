@@ -1589,7 +1589,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // What the last summary left unfinished is this turn's to act on, and its own summary judges anew. Here, not where its
     // message came in: every turn of the model passes here (a CONTINUE_SESSION leg too), and a message that is refused
     // on its way does not. An SDK command (`/compact`, `/cost`) is no work on it. Nor has it ended well before it says so.
-    if (!shouldForwardAsLocalSlashCommand((params.text ?? '').trim(), params.literalPrompt)) {
+    const isModelTurn = !shouldForwardAsLocalSlashCommand((params.text ?? '').trim(), params.literalPrompt);
+    if (isModelTurn) {
       voidFollowUp(session);
       session.turnEndedWell = false;
     }
@@ -3352,7 +3353,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // terminal result: marked before the save of the idle state, so that a restart reads it too.
       const endedWell = !hasSdkError && streamResult.resultHealthy === true;
       if (!endedWell) voidFollowUp(session);
-      session.turnEndedWell = endedWell;
+      // A compaction says nothing of the work before it: an emergency one comes after a turn that failed.
+      if (isModelTurn) session.turnEndedWell = endedWell;
 
       // Update reaction based on whether user choice is pending.
       // A choice this turn asked can already be answered before the turn ends

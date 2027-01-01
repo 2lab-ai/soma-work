@@ -500,6 +500,8 @@ export class EventRouter {
       saidBy?: string;
       /** The task it was meant for, as it was parked. */
       meantTask?: string;
+      /** Somebody else's words, as they were parked (`routeContext.othersWords`). */
+      othersWords?: boolean;
     },
     text: string,
     opts?: { compactRedispatch?: boolean },
@@ -517,6 +519,7 @@ export class EventRouter {
       // overflowed turn — a turn the gate already let through; the stash's admission binds it to those very words.
       ...(ctx.admittedReplay ? { admittedReplay: ctx.admittedReplay } : {}),
       ...(ctx.cronJobId ? { cronJobId: ctx.cronJobId } : {}),
+      ...(ctx.othersWords ? { othersWords: true } : {}),
     };
     const syntheticEvent = {
       type: 'message',

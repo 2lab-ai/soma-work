@@ -5429,6 +5429,10 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
       }
       await new StreamExecutor(createDeps(stream)).execute(params);
       expect(atModel, text).toEqual([taken, !taken]);
+      // Nor does a compaction say how the work before it ended: an emergency one comes after a turn that failed.
+      params.session.turnEndedWell = undefined;
+      await new StreamExecutor(createDeps(stream)).execute(params);
+      expect(params.session.turnEndedWell, text).toBe(taken ? true : undefined);
     }
   });
 

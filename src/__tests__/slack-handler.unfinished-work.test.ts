@@ -299,6 +299,15 @@ describe('SlackHandler — work a summary left unfinished', () => {
     await settle();
     expect(turns).toHaveLength(2);
     expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining('cut off') }]]);
+    // Nor did one that was too long for the model: the compaction after it ended well, but is no work.
+    ended.mockClear();
+    onTurn = (n) => {
+      session.turnEndedWell = n === 3;
+      if (n === 3) summary(REASON);
+    };
+    await send({ ts: '222.555' });
+    await settle();
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining('cut off') }]]);
     // A person's own turn is told as it always was: they see its answer.
     onTurn = () => void (session.turnEndedWell = false);
     await send({ ts: '222.777' });
@@ -390,6 +399,17 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(handed).toHaveLength(1);
     expect(turns).toHaveLength(1);
     expect(notices).toEqual([expect.stringMatching(/^▶️/)]);
+  });
+
+  it('the board is drawn anew as work begins to wait for a slot: its card stands in RUNNING from there', async () => {
+    const queue = { waitingEntryFor: () => undefined, hasFreeSlot: () => false, mayGoOn: () => false };
+    setActiveUserTaskQueue({ queue: queue as any, limits: {} as any, release: () => undefined });
+    const shown: boolean[] = [];
+    any.claudeHandler.broadcastSessionUpdate = () => void shown.push(handler.unfinishedWorkGoesOn(KEY));
+    onTurn = () => void summary(REASON);
+    await send();
+    await settle();
+    expect(shown[shown.length - 1]).toBe(true);
   });
 
   it('the board is drawn anew as the last run’s chain ends: until then its card stood in RUNNING', async () => {
@@ -620,6 +640,18 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(any.drainIdleRestartRequeued([KEY])).toBe(1);
     await wait();
     expect(heard).toEqual([undefined, { outcome: 'completed' }]);
+  });
+
+  it('a message the restart had cut that finishes the work: the end that was owed is that, not a stop', async () => {
+    const ended = waits();
+    Object.assign(session, { endOwed: true, followUp: { reason: REASON, at: 1, by: 'U_OWNER' } });
+    any.followupQueue.enqueue(KEY, { user: 'U_OWNER', channel: 'C123', ts: '222.9', thread_ts: '111.222', text: 'x' });
+    expect(any.drainIdleRestartRequeued([KEY])).toBe(1);
+    sweep();
+    await wait();
+    expect(turns).toHaveLength(1);
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
+    expect(session.endOwed).toBeUndefined();
   });
 
   it('a message the restart had cut whose work is left unfinished: who waits for it hears that', async () => {
@@ -951,6 +983,25 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
   });
 
+  it('… also one from the queue that is refused as its turn is prepared, and that end is told once', async () => {
+    const ended = waits();
+    const { initialize } = any.sessionInitializer;
+    any.sessionInitializer.initialize = async (event: any) => ({
+      ...(await initialize(event)),
+      halted: event.text === 'no',
+    });
+    const row = { user: 'U_OWNER', channel: 'C123', thread_ts: '111.222', ts: '222.8', text: 'no' };
+    onTurn = (n) => void (n === 1 && any.followupQueue.enqueue(KEY, row));
+    await send();
+    await settle();
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
+    // The next message refused has no end to tell.
+    await send({ ts: '222.9', text: 'no' });
+    await settle();
+    expect(turns).toHaveLength(1);
+    expect(ended).toHaveBeenCalledTimes(1);
+  });
+
   it('a queued message that was refused waits for a person: work left behind it is told so, and nothing starts', async () => {
     const ended = waits();
     any.authorizeFollowupDispatch = () => ({ allowed: false, reason: 'another folder' });
@@ -1063,6 +1114,26 @@ describe('SlackHandler — work a summary left unfinished', () => {
       coming = false;
       await wait();
       expect(handed).toHaveLength(1);
+    });
+
+    it('waits while a child’s turn in the work queue is being announced to it', async () => {
+      const child = { parentTaskId: 'task-1', taskId: 'task-2', channelId: 'C123', threadTs: '9.9' };
+      others = [['C123:9.9', child]];
+      let waking: true | undefined = true;
+      const entry = { queue: 'qa-dev2', entry: 'wq-1', state: 'running', position: 0, keys: [], since: 1 };
+      const statusFor = (_channel: string, thread: string) => (thread === '9.9' ? { ...entry, waking } : undefined);
+      setActiveWorkQueueHost({ statusFor } as any);
+      try {
+        sweep();
+        await send();
+        await wait();
+        expect(handed).toHaveLength(0);
+        waking = undefined;
+        await wait();
+        expect(handed).toHaveLength(1);
+      } finally {
+        setActiveWorkQueueHost(undefined);
+      }
     });
 
     it('waits while its word to a child waits in the owner’s line: the slot is the child’s', async () => {

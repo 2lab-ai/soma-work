@@ -41,6 +41,7 @@ export interface CompactDispatchPayload {
     cronJobId?: string;
     saidBy?: string;
     meantTask?: string;
+    othersWords?: boolean;
   };
   text: string;
 }
@@ -81,6 +82,7 @@ export interface CompactStateSession {
     cronJobId?: string;
     saidBy?: string;
     meantTask?: string;
+    othersWords?: boolean;
   } | null;
   /**
    * Deferred post-compact re-dispatch queue, in arrival order. Multiple
@@ -133,10 +135,15 @@ export interface ReplayedOrigin {
   saidBy?: string;
   /** The task it was meant for (`MessageEvent.meantFor`): closed meanwhile, its thread gets no new one. */
   meantTask?: string;
+  /** Somebody else's words (`routeContext.othersWords`): no work of who it runs as. */
+  othersWords?: boolean;
 }
 
 const sameOrigin = (a: ReplayedOrigin, b: ReplayedOrigin): boolean =>
-  a.cronJobId === b.cronJobId && a.saidBy === b.saidBy && a.meantTask === b.meantTask;
+  a.cronJobId === b.cronJobId &&
+  a.saidBy === b.saidBy &&
+  a.meantTask === b.meantTask &&
+  a.othersWords === b.othersWords;
 
 /**
  * #1584 — what a parked turn keeps of who started it: whose own words it has (a command that asks for a signed-in person,
@@ -144,7 +151,7 @@ const sameOrigin = (a: ReplayedOrigin, b: ReplayedOrigin): boolean =>
  */
 export function replayedOrigin(event: {
   saidBy?: string;
-  routeContext?: { cronJobId?: string };
+  routeContext?: { cronJobId?: string; othersWords?: boolean };
   meantFor?: { task?: string };
 }): ReplayedOrigin {
   const cronJobId = event.routeContext?.cronJobId;
@@ -153,6 +160,7 @@ export function replayedOrigin(event: {
     ...(cronJobId ? { cronJobId } : {}),
     ...(event.saidBy ? { saidBy: event.saidBy } : {}),
     ...(meantTask ? { meantTask } : {}),
+    ...(event.routeContext?.othersWords ? { othersWords: true } : {}),
   };
 }
 

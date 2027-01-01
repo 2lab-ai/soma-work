@@ -1362,6 +1362,7 @@ export class SlackHandler {
         cronJobId?: string;
         saidBy?: string;
         meantTask?: string;
+        othersWords?: boolean;
       },
       text: string,
       opts?: { compactRedispatch?: boolean },
@@ -1669,7 +1670,8 @@ export class SlackHandler {
       runDrain: (sessionKey, settled) => {
         // A click's run that an auto-compact stop ended: the drain below carries it on.
         this.noteAutoCompactCut(sessionKey, settled);
-        return this.runFollowupDrainLoop(sessionKey).then((last) => {
+        const chain = settled && SlackHandler.didRun(settled.outcome) ? { ended: settled } : {};
+        return this.runFollowupDrainLoop(sessionKey, chain).then((last) => {
           // The other boundary a dispatcher run settles into (`Send now`,
           // Resume, Retry): an auto-compact stop — the click's own run, or the
           // drain's last — hands its work on here exactly as in `drainFollowups`.
@@ -1686,7 +1688,8 @@ export class SlackHandler {
           const final = last ?? settled;
           if (final) this.releaseDeferredGoalDriver(sessionKey, final);
           // #854 — and a chain end: a child whose queue a click drained tells its epic (review #872).
-          this.noteChainSettled(sessionKey, final?.outcome, final?.turnEpoch);
+          const end = chain.ended ?? final;
+          this.noteChainSettled(sessionKey, end?.outcome, end?.turnEpoch);
         });
       },
       handToLiveTurn: (sessionKey) => this.handQueuedFollowupsToLiveTurn(sessionKey),
@@ -2130,7 +2133,8 @@ export class SlackHandler {
         continue;
       }
       started++;
-      void this.runFollowupDrainLoop(sessionKey)
+      const chain: { ended?: RunReport } = {};
+      void this.runFollowupDrainLoop(sessionKey, chain)
         .then((last) => {
           // #1305 — the last drained run's boundary: an auto-compact stop of it (or inside it) carries on.
           this.resumeIfAutoCompactStop(sessionKey, last, this.takeNestedAutoCompactStop(sessionKey, last));
@@ -2138,8 +2142,10 @@ export class SlackHandler {
           // Z 2026-12-18 — this drain's chain ended too (it reaches no `noteChainSettled`).
           this.closeChain(sessionKey);
           if (!last || dispatcher.isBusy(sessionKey) || this.isOutrun(sessionKey, last.turnEpoch)) return;
-          const end = this.settleUnfinishedWork(sessionKey, last.outcome);
-          if (end !== last.outcome) this.tellChainEnd(sessionKey, end);
+          const end = this.settleUnfinishedWork(sessionKey, (chain.ended ?? last).outcome);
+          // Who waits hears of this chain what they are owed, or what came of its work.
+          const owed = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey))?.endOwed === true;
+          if (owed || end !== last.outcome) this.tellChainEnd(sessionKey, end);
         })
         .catch((error) =>
           this.logger.error('Restart-cut follow-ups could not be drained', {
@@ -8932,13 +8938,16 @@ export class SlackHandler {
     // request handed back so, and only with the planner (review round 3, fable P2: with a switch off, golden).
     const handedWaits =
       !!this.nodeRunPlanner && this.userTaskQueue?.handedToMain?.(this.nodeRunKeys(sessionKey)) === true;
-    const last = report.canDrain && !handedWaits ? await this.runFollowupDrainLoop(sessionKey) : undefined;
+    // What the chain came to: its last run, not a message that was refused behind it.
+    const chain = SlackHandler.didRun(report.outcome) ? { ended: report } : {};
+    const last = report.canDrain && !handedWaits ? await this.runFollowupDrainLoop(sessionKey, chain) : undefined;
     const final = last ?? report;
+    const end = chain.ended ?? final;
     // Read AFTER the drain: a stop inside a run the drain started belongs to
     // that run, and only the boundary of the run that held the slot takes it.
     this.resumeIfAutoCompactStop(sessionKey, final, this.takeNestedAutoCompactStop(sessionKey, final));
     this.releaseDeferredGoalDriver(sessionKey, final);
-    this.noteChainSettled(sessionKey, final.outcome, final.turnEpoch);
+    this.noteChainSettled(sessionKey, end.outcome, end.turnEpoch);
   }
 
   /**
@@ -8968,9 +8977,14 @@ export class SlackHandler {
   /** The newest run of each slot that ended, by its number ({@link isOutrun}). */
   private readonly newestRun = new Map<string, number>();
 
-  /** A run ended. A message that was refused ran nothing, so it came after nobody, though it was given a number. */
+  /** Whether anything ran for this report: a message that was refused is given a number too. */
+  private static didRun(outcome: RunReport['outcome'] | undefined): boolean {
+    return !!outcome && (outcome.result !== 'blocked' || chainEndOf(outcome) !== undefined);
+  }
+
+  /** A run ended: it came after the ones before it. */
   private noteRan(slotKey: string, outcome: RunReport['outcome'] | undefined, turnEpoch: number | undefined): void {
-    if (!outcome || turnEpoch === undefined || (outcome.result === 'blocked' && !chainEndOf(outcome))) return;
+    if (turnEpoch === undefined || !SlackHandler.didRun(outcome)) return;
     const key = this.canonicalFollowupKey(slotKey);
     this.newestRun.set(key, Math.max(turnEpoch, this.newestRun.get(key) ?? 0));
   }
@@ -9353,7 +9367,10 @@ export class SlackHandler {
    * the action handlers use after a `Send now` / `Resume` — they never re-enter
    * the dispatcher themselves.
    */
-  private async runFollowupDrainLoop(sessionKey: string): Promise<RunReport | undefined> {
+  private async runFollowupDrainLoop(
+    sessionKey: string,
+    chain: { ended?: RunReport } = {},
+  ): Promise<RunReport | undefined> {
     // The other admission point: a drain is exactly the thing that would run a
     // restored item nobody reconciled.
     this.warnIfReconcileSkipped();
@@ -9383,6 +9400,7 @@ export class SlackHandler {
       const drainedItemId = drained.run.itemId;
       last = await drained.run.settled;
       this.noteRan(sessionKey, last.outcome, last.turnEpoch);
+      if (SlackHandler.didRun(last.outcome)) chain.ended = last;
       // An auto-compact stop opens the boundary (`canDrain`): the next item this
       // loop drains carries the cut conversation on.
       this.noteAutoCompactCut(sessionKey, last);
@@ -11739,13 +11757,15 @@ export class SlackHandler {
       this.closeVerdict(session);
     if (end !== 'completed' || !hasOpenVerdict(session)) return outcome;
     const next = this.goOnUnfinished(sessionKey, { ownSlot: true });
+    // Its card stands in RUNNING from here, also while it waits for a slot: a change of column needs the whole board.
+    if (next === 'goes-on') this.claudeHandler.broadcastSessionUpdate?.();
     return next === 'held' ? outcome : next === 'goes-on' ? SlackHandler.WORK_GOES_ON : next;
   }
 
   /**
    * What came of the work of a run that is reported `safe`: that also names a turn that ended on an SDK error which did
    * not throw (max turns), and a compaction whose replay, run from its teardown, was stopped by a person. `run`: an
-   * automatic run, which did not do the work when its answer was cut off.
+   * automatic run, which did not do the work when its answer was cut off, or when all that came after it was a compaction.
    */
   private static outcomeOfWork(
     session: ConversationSession,
@@ -12017,7 +12037,8 @@ export class SlackHandler {
       if (s.parentTaskId !== epic.taskId || s.terminated) continue;
       if (this.isTaskRunning(key) || SessionOccupancy.ownerQuestionOpen(s)) return true;
       // … or its turn in the work queue, a hand-off, or a result of one is still to come.
-      if (this.messageWaits(key) || this.sessionWaitsOnHost(key) || this.hostResultWaits?.(key) === true) return true;
+      if (this.messageWaits(key) || this.sessionWaitsOnHost(key)) return true;
+      if (this.workQueueWakes(key) || this.hostResultWaits?.(key) === true) return true;
     }
     return false;
   }

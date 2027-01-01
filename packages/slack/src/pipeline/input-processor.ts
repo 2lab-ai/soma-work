@@ -67,6 +67,7 @@ export interface AutoCompactSession {
     cronJobId?: string;
     saidBy?: string;
     meantTask?: string;
+    othersWords?: boolean;
   } | null;
 }
 

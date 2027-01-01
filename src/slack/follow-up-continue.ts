@@ -95,7 +95,11 @@ interface UnfinishedGoal {
  * and with its skill references made inert, so naming one does not run it.
  */
 export function followUpTurnText(input: { reason: string; run: number; same: number }): string {
-  const reason = inertSkillRefs(input.reason).replace(/\$/g, '＄').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const reason = inertSkillRefs(input.reason)
+    .replace(/\$/g, '＄')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
   return [
     `${FOLLOW_UP_TURN_TEXT_PREFIX} ${input.run}] This comes from the host, not the user. Your last summary left work of this session unfinished:`,
     '<unfinished>',
@@ -334,8 +338,10 @@ export function noteTurnFor(session: object, event: TurnEvent, now: number): voi
   const wrote = cronFire || (!event.synthetic && !hostTurn) ? (event.saidBy ?? event.user) : undefined;
   const signed = !!event.saidBy || cronFire || personsOrder;
   const by = othersWords ? 'other' : (signer ?? (signed || wrote !== s.ownerId || !before?.by ? wrote : undefined));
+  // A word that opened the goal itself counted its start.
+  const started = signer ? goal?.goalId : isWord(event) ? s.goal?.goalId : undefined;
   if (isWord(event) || (signer && goal?.goalId !== before?.goal)) noteUserWord(s, now);
-  if (by) s.autoContinue = { since: 0, runs: 0, ...s.autoContinue, by, ...(signer ? { goal: goal?.goalId } : {}) };
+  if (by) s.autoContinue = { since: 0, runs: 0, ...s.autoContinue, by, ...(started ? { goal: started } : {}) };
 }
 
 /** A person spoke (or let their goal act again): the automatic runs count from here. */

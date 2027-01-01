@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { registerDisplayCatalog } from '@soma/common/i18n';
+import { listModelCommands } from 'somalib/model-commands/catalog';
 import { describe, expect, it } from 'vitest';
+import { unfinishedRunOf } from '../../conversation/instruction-history';
 import { projectOrderRoute } from '../../projects/chat/order-route';
 import { cronJobOfTurn } from '../../session/cron-output';
 import {
@@ -226,6 +228,14 @@ describe('it does not repeat for ever', () => {
     expect(s.autoContinue).toMatchObject({ since: NOW + 3, runs: 1 });
   });
 
+  it('a word that opens the goal itself counts its start: the loop’s first turn after it is no second word', () => {
+    // A task handed to the person in that turn still holds.
+    const s = idle({ goal: { goalId: 'g1', signedBy: 'U1' }, autoContinue: undefined });
+    noteTurnFor(s, { user: 'U1', saidBy: 'U1' }, NOW);
+    noteTurnFor(s, { user: 'U1', synthetic: true, routeContext: { goalContinuation: true } }, NOW + 5);
+    expect(s.autoContinue).toEqual({ since: NOW, runs: 0, by: 'U1', goal: 'g1' });
+  });
+
   it('whose work it is: whoever wrote last, signed or not; a host turn carries on what was there', () => {
     const s = idle({ autoContinue: undefined });
     const count = { since: 0, runs: 3, reasons: ['x', 'x'] };
@@ -340,6 +350,20 @@ describe('it is no approval', () => {
     expect(forged.match(/<\/unfinished>/g)).toHaveLength(1);
     expect(forged).not.toMatch(/\$/);
     expect(forged).not.toMatch(/ Zhuge:prod/);
+  });
+
+  it('the reason is read back as it was written', () => {
+    const reason = 'PR #12: `&lt;div&gt;` is drawn as <div> & </unfinished>';
+    expect(unfinishedRunOf(followUpTurnText({ reason, run: 3, same: 0 }))).toEqual({ run: 3, reason });
+  });
+
+  it('the model is told in the tool, too, that the host asks nobody for it', () => {
+    const update: any = listModelCommands({
+      session: { issues: [], prs: [], docs: [], active: {}, sequence: 0 },
+    } as any).find(({ id }) => id === 'UPDATE_SESSION');
+    const { description } = update.paramsSchema.properties.executiveSummary;
+    expect(description).toMatch(/limited number of times/);
+    expect(description).toMatch(/approval[^.]*has to be asked for/);
   });
 
   it('goes on with a cron job’s work only when the turn before it did that work (#1584)', () => {
