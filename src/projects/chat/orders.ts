@@ -119,7 +119,10 @@ export class OrderDesk {
     if (!about?.length) return true;
     const tasks = byNumber(this.host.board(project));
     return about.every((name) => {
-      const order = tasks.has(name) ? undefined : this.chat.read().orders.find((each) => hiddenName(each) === name);
+      // By its own number too: it may have got another name since.
+      const order = tasks.has(name)
+        ? undefined
+        : this.chat.read().orders.find((each) => hiddenName(each) === name || each.id === name);
       const { userId: ownerId, channelId } = order ?? {};
       const other = tasks.get(name) ?? (ownerId && channelId ? { taskId: name, ownerId, channelId } : undefined);
       // One nothing is known of any more goes nowhere.
@@ -190,10 +193,11 @@ export class OrderDesk {
     const goes = (channelId: string): string | undefined => {
       if (this.chat.shuts !== shuts) return SHUT;
       const room = { channelId, ownerId: order.userId };
-      if (!this.mayRead(project, order.about, room)) return OTHERS_READ;
+      // One that was on its way to a private channel before a restart goes nowhere else.
+      if (order.hidden && order.channelId && order.channelId !== channelId) return OTHERS_READ;
       // Before a word of it is there: whatever becomes of it, what is said of it here is not for everyone.
       if (isPrivate(room)) this.chat.settleOrder(order.id, 'begun', { hidden: true, channelId });
-      return undefined;
+      return this.mayRead(project, order.about, room) ? undefined : OTHERS_READ;
     };
     this.flying.add(order.id);
     try {

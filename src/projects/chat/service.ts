@@ -245,6 +245,8 @@ export class ProjectChats {
           : await desk.give(project, {
               runId: `press:${suggestion.id}`,
               rootPostId: suggestion.id,
+              // The messages it has the words of are known to have gone there.
+              posts: suggestion.posts ?? [suggestion.rootPostId],
               words: suggestion.words,
               userId,
               lang: currentDisplayLang(),
@@ -449,7 +451,10 @@ export class ProjectChats {
         const userId = asked.find((each) => !!each && this.host.reads(project, each, task));
         if (!userId) continue;
         const title = task.title || task.request;
-        const said = wait.kind === 'question' ? { text: wait.text } : {};
+        const said = {
+          ...(wait.kind === 'question' ? { text: wait.text } : {}),
+          ...(wait.at === undefined ? {} : { at: wait.at }),
+        };
         people.set(userId, [
           ...(people.get(userId) ?? []),
           { taskId: task.taskId, wait: wait.id, title, kind: wait.kind, ...said },
@@ -457,9 +462,11 @@ export class ProjectChats {
       }
       if (!due.length) return;
       chat.reminded(due);
+      const { shuts } = chat;
+      const still = () => chat.shuts === shuts && !!this.active(projectId);
       for (const [userId, waits] of people) {
         this.host
-          .remind(project, userId, waits)
+          .remind(project, userId, waits, still)
           .catch((error) => logger.warn('A person was not told what waits for them', { projectId, userId, error }));
       }
     } catch (error) {
@@ -590,6 +597,7 @@ export class ProjectChats {
     const letInBy = posts[0]?.letInBy;
     const numbers = byNumber(host.board(project));
     const reported = [...new Set(events.map(({ taskId }) => numbers.get(taskId)?.taskId ?? taskId))];
+    let gone = false;
     const tools = new TurnTools({
       project,
       chat,
@@ -604,6 +612,8 @@ export class ProjectChats {
         live.growing = { ...live.growing, text: '', doing: tool };
         host.growing(project.id);
       },
+      over: () => gone || signal.aborted || this.live.get(project.id) !== live,
+      reads: (about) => chat.noteReads(turn.id, about),
       ...(turn.kind === 'person'
         ? {
             said: {
@@ -617,6 +627,8 @@ export class ProjectChats {
       reported,
     });
 
+    // What an earlier try had read holds for this one, whatever it gave.
+    if (turn.kind === 'person') for (const name of posts.flatMap((post) => post.about ?? [])) tools.about.add(name);
     const given = chat.ordersFor(turn.id, runId, turn.postIds);
     for (const order of chat.triedFor(turn.id, runId, turn.postIds)) tools.recall(order);
 
@@ -650,6 +662,7 @@ export class ProjectChats {
       const said = (error as { code?: string }).code === 'LLMUX_UNAVAILABLE' ? (error as Error).message : FAILED;
       result = { end: 'failed', text: '', error: said };
     }
+    gone = true;
     // Deleted meanwhile: there is no chat to write to.
     if (this.down || this.live.get(project.id) !== live) return;
     this.end(project, chat, turn, tools, result, reported, live);
