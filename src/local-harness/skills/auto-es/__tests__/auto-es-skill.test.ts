@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { FOLLOW_UP_MAX_RUNS, FOLLOW_UP_SAME_REASON_RUNS } from '../../../../slack/follow-up-continue';
 
 /**
  * #857 (drift of #829) — `local:auto-es`: es + the soma-work harness.
@@ -17,7 +18,7 @@ import { describe, expect, it } from 'vitest';
  *  - T2: own issues/PRs/documents marked with their state.
  *  - T3: an unfinished own artifact puts a bold ⚠️ reason line in the TL;DR.
  *  - T4: the very last section is the user follow-up, with state, blocker, who, steps, verify, reply.
- *  - T5: the ⚠️ line keeps the card in NEEDS YOU until a later summary has none.
+ *  - T5: after a ⚠️ line the host goes on by itself; the user is asked only for what a person alone can give.
  *  - T9: the host's turn-end summary runs this skill's turn-end contract (reference/turn-end.md).
  */
 
@@ -102,10 +103,30 @@ describe('T2–T4 — the document', () => {
   });
 });
 
-describe('T5 — the card waits for the user', () => {
-  it('the ⚠️ line moves the card to NEEDS YOU and a later summary without one releases it', () => {
-    const rule = section('Unfinished own artifacts');
-    expect(rule).toMatch(/NEEDS YOU/);
+describe('T5 — unfinished work goes on, and nobody is asked whether it should (Z, 2026-12-31)', () => {
+  const rule = section('Unfinished own artifacts');
+
+  it('the model does not ask how to go on; it asks for the decision, the approval or the step itself', () => {
+    expect(rule).toMatch(/Never ask whether or how to go on/);
+    expect(rule).toMatch(/"How should I proceed\?"[\s\S]*are not decisions/);
+    expect(rule).toContain('`ASK_USER_QUESTION`');
+    expect(rule).toContain('`instruct_user`');
+    expect(rule).toMatch(/approves nothing/);
+    // The old contract ended every unfinished report with a question about what to do next.
+    expect(rule).not.toMatch(/end the turn\s+with `ASK_USER_QUESTION`/);
+    expect(turnEnd).not.toMatch(/asks the user what to do next/);
+  });
+
+  it('says when the automatic runs end, with the host’s own numbers', () => {
+    expect(rule).toMatch(
+      new RegExp(
+        `up to ${FOLLOW_UP_SAME_REASON_RUNS} times for the same ⚠️ reason[\\s\\S]*and ${FOLLOW_UP_MAX_RUNS} times in all`,
+      ),
+    );
+  });
+
+  it('only a question puts the card in NEEDS YOU, and a later summary without a ⚠️ line ends the follow-up', () => {
+    expect(rule).toMatch(/NEEDS YOU[\s\S]*only while a question is open/);
     expect(rule).toMatch(/next (ES|Executive Summary)|later summary/i);
   });
 });

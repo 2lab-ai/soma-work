@@ -265,23 +265,24 @@ export function followUpFromTldr(tldr: readonly string[]): { reason: string } | 
 }
 
 /**
- * #829 / #917 — the follow-up the last Executive Summary left: its ⚠️ reason and when it started (`at`, the idle clock
- * it floors). `askedAt` / `questionTurnId` — the host asked the follow-up question for this verdict
- * (`src/slack/follow-up-question.ts`); each new verdict drops them, so the next stop asks again.
+ * #829 — the follow-up the last Executive Summary left: its ⚠️ reason and when it started (`at`, the idle clock it
+ * floors). `by` — whose turn left it. `handledAt` · `waits` — what the host did with this verdict
+ * (`src/slack/follow-up-continue.ts`); each new verdict drops them, so the next stop goes on again.
  */
 export interface SessionFollowUp {
   reason: string;
   at: number;
-  askedAt?: number;
-  questionTurnId?: string;
+  by?: string;
+  handledAt?: number;
+  waits?: true;
 }
 
-type FollowUpListener = (session: { followUp?: SessionFollowUp }, previous: SessionFollowUp | undefined) => void;
+type FollowUpListener = (session: { followUp?: SessionFollowUp }) => void;
 let followUpListener: FollowUpListener | undefined;
 
 /**
- * #917 — the host hears every verdict on a session's follow-up (set, kept, cleared), with what it was before: a new
- * verdict may ask the follow-up question, a cleared or changed one retracts the question it asked. One slot.
+ * The host hears every verdict on a session's follow-up (set, kept, cleared): it goes on with unfinished work by itself.
+ * One slot.
  */
 export function setFollowUpListener(fn: FollowUpListener | undefined): void {
   followUpListener = fn;
@@ -292,29 +293,26 @@ export function setFollowUpListener(fn: FollowUpListener | undefined): void {
  * keeps its time (the idle clock it floors and the panel's announcement do not restart, so re-running es on an
  * unfinished artifact cannot push sleep out forever); a new reason starts at `at` and clears the sleep warnings sent on
  * the old clock (they named the old expiry, and a sent warning is not sent again until cleared). No ⚠️ line clears it.
- * #917 — every call is a new verdict: the same reason keeps its time but not its asked mark, so the host asks again.
+ * Every call is a new verdict: the same reason keeps its time but not its handled mark, so the host goes on again.
  */
 export function applyFollowUp(session: object, tldr: readonly string[], at: number): string | undefined {
   const s = session as {
     followUp?: SessionFollowUp;
+    currentInitiatorId?: string;
     lastWarningSentAt?: number;
     warningMessageTs?: string;
   };
-  const previous = s.followUp ? { ...s.followUp } : undefined;
+  const previous = s.followUp;
   const next = followUpFromTldr(tldr);
+  const by = s.currentInitiatorId ? { by: s.currentInitiatorId } : {};
   let posted: string | undefined;
   if (!next) {
     s.followUp = undefined;
   } else if (previous?.reason === next.reason) {
-    // A new verdict on the same follow-up: same clock, may be asked again. The question already asked for it stays
-    // bound (`questionTurnId`) — while it is open no second one is asked, and a later clear still takes it back.
-    s.followUp = {
-      reason: next.reason,
-      at: previous.at,
-      ...(previous.questionTurnId ? { questionTurnId: previous.questionTurnId } : {}),
-    };
+    // A new verdict on the same follow-up: same clock, not handled yet.
+    s.followUp = { reason: next.reason, at: previous.at, ...by };
   } else {
-    s.followUp = { reason: next.reason, at };
+    s.followUp = { reason: next.reason, at, ...by };
     // #881 D1 — the warning already posted named the old expiry: hand it back so the caller edits it.
     posted = s.warningMessageTs;
     s.lastWarningSentAt = undefined;
@@ -322,7 +320,7 @@ export function applyFollowUp(session: object, tldr: readonly string[], at: numb
   }
   if (previous || s.followUp) {
     try {
-      followUpListener?.(s, previous);
+      followUpListener?.(s);
     } catch (error) {
       logger.warn('Follow-up listener failed', { error: (error as Error)?.message ?? String(error) });
     }

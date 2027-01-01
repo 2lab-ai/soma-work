@@ -9,8 +9,8 @@
  *       limit=0 answers the count alone. Unknown conversation → 404.
  *
  * Which user turns are instructions: the ones 대화 draws as a person's message. Not a turn soma-work put there itself
- * (a /compact, a restart resume, an error retry, a goal continuation, a background-work resume, a cron fire, a /renew
- * save or load, any other host turn), and not one a context rollback dropped (`rewoundAt`). The rules are the page's
+ * (a /compact, a restart resume, an error retry, a goal continuation, a background-work resume, the automatic
+ * run on unfinished work, a cron fire, a /renew save or load, any other host turn), and not one a context rollback dropped (`rewoundAt`). The rules are the page's
  * `sysTurnInfo` (dashboard.ts); instruction-history.test.ts runs both over the same turns so the two cannot drift.
  *
  * Who may read: as the session's turns (`/api/dashboard/session/:conversationId`) — any signed-in viewer; a private
@@ -68,6 +68,7 @@ export function isHostTurn(t: TurnLike): boolean {
   if (RESTART_HEADS.some((h) => head.startsWith(h))) return true;
   if (/^\[goal-continuation\]/.test(head)) return true;
   if (/^\[background-work-resume \d+\/\d+\]/.test(head)) return true;
+  if (/^\[unfinished-work \d+\]/.test(head)) return true;
   if (/^\[cron:[^\]]+\]/.test(head)) return true;
   if (head.startsWith('This is the saved context of the session before this one:')) return true;
   if (head.startsWith("Use 'local:load' skill with this saved context:")) return true;

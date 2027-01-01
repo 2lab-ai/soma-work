@@ -216,25 +216,37 @@ const ACTIVE_KEY_BY_RESOURCE: Record<SessionResourceType, keyof SessionLinks> = 
  * Serialized session for file persistence
  */
 /** #829 — the card's follow-up comes back only when it is still one (a reason and a time). */
-function restoreFollowUp(
-  v: unknown,
-): { reason: string; at: number; askedAt?: number; questionTurnId?: string } | undefined {
+function restoreFollowUp(v: unknown): ConversationSession['followUp'] {
   if (!v || typeof v !== 'object') return undefined;
-  const { reason, at, askedAt, questionTurnId } = v as {
-    reason?: unknown;
-    at?: unknown;
-    askedAt?: unknown;
-    questionTurnId?: unknown;
-  };
+  // `askedAt`: a record from when the host asked what to do next — that question was this verdict's step.
+  const { reason, at, by, handledAt, askedAt, waits } = v as Record<string, unknown>;
   if (typeof reason !== 'string' || reason.trim() === '' || typeof at !== 'number' || !Number.isFinite(at)) {
     return undefined;
   }
-  // #917 — the question asked for this verdict stays asked across a restart (no second question for it).
+  const handled = [handledAt, askedAt].find((t): t is number => typeof t === 'number' && Number.isFinite(t));
   return {
     reason,
     at,
-    ...(typeof askedAt === 'number' && Number.isFinite(askedAt) ? { askedAt } : {}),
-    ...(typeof questionTurnId === 'string' && questionTurnId ? { questionTurnId } : {}),
+    ...(typeof by === 'string' && by ? { by } : {}),
+    ...(handled !== undefined ? { handledAt: handled } : waits === true ? { waits: true as const } : {}),
+  };
+}
+
+/**
+ * The automatic runs on unfinished work keep their count across a restart: a count that came back at zero would let a
+ * blocked task start over with every deploy.
+ */
+function restoreAutoContinue(v: unknown): ConversationSession['autoContinue'] {
+  if (!v || typeof v !== 'object') return undefined;
+  const { since, runs, reason, same, told } = v as Record<string, unknown>;
+  const count = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  if (!count(since) || !count(runs)) return undefined;
+  return {
+    since,
+    runs,
+    ...(typeof reason === 'string' ? { reason } : {}),
+    ...(count(same) ? { same } : {}),
+    ...(typeof told === 'string' ? { told } : {}),
   };
 }
 
@@ -371,7 +383,9 @@ interface SerializedSession {
   // restart like the thread head that shows the same lines.
   executiveSummary?: { tldr: string[]; at: number; source?: 'es'; issuedAt?: number };
   // #829 — the card's follow-up survives a restart too; #917 — with whether its question was asked.
-  followUp?: { reason: string; at: number; askedAt?: number; questionTurnId?: string };
+  followUp?: ConversationSession['followUp'];
+  /** The automatic runs on unfinished work (`src/slack/follow-up-continue.ts`). */
+  autoContinue?: ConversationSession['autoContinue'];
   // Bot-initiated thread metadata
   threadModel?: 'user-initiated' | 'bot-initiated';
   threadRootTs?: string;
@@ -3551,7 +3565,8 @@ export class SessionRegistry {
     session.goalQueue = undefined;
     session.goalPaused = undefined;
     // #829 — the follow-up and the card TL;DR were the old conversation's verdict; the new one is decided by
-    // its own summary.
+    // its own summary. `autoContinue` stays: the model resets its context too (CONTINUE_SESSION), and that is not a
+    // person's word — the automatic runs count on. The person's next message starts them again.
     session.followUp = undefined;
     session.executiveSummary = undefined;
     // #881 C2 — and the receipt stops carrying them.
@@ -4184,6 +4199,7 @@ export class SessionRegistry {
             ? { ...session.executiveSummary, tldr: [...session.executiveSummary.tldr] }
             : undefined,
           followUp: session.followUp ? { ...session.followUp } : undefined,
+          autoContinue: session.autoContinue ? { ...session.autoContinue } : undefined,
           userActions: session.userActions?.length ? session.userActions.map((a) => ({ ...a })) : undefined,
           threadModel: session.threadModel,
           threadRootTs: session.threadRootTs,
@@ -4833,6 +4849,7 @@ export class SessionRegistry {
             : undefined,
           executiveSummary: restoreExecutiveSummary(serialized.executiveSummary),
           followUp: restoreFollowUp(serialized.followUp),
+          autoContinue: restoreAutoContinue(serialized.autoContinue),
           userActions: this.restoreUserActionsOf(serialized),
           threadModel: serialized.threadModel,
           threadRootTs: serialized.threadRootTs,

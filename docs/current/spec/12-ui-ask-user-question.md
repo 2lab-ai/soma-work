@@ -308,10 +308,11 @@ Slack의 partial-fill 동작과 의도적으로 다릅니다. 1000+ sub-question
   추천을 앞에, 직접 입력을 끝에 둔다.
 - **대시보드 직접 입력**: 단일 질문의 자유 입력은 `answer-choice`에 `choiceId: '직접입력'`과 그 글로 간다. 그 글이 유저 턴이 된다.
 - **입력 대기 = 열린 질문**: Executive Summary의 ⚠️ 후속 작업(`session.followUp`)만으로는 카드를 NEEDS YOU에 두지 않는다
-  (`sessionToKanban`). 아무것도 묻거나 움직이지 않을 때(열린 질문·도는 턴·goal 평가·재시도 없음) 호스트가 후속 작업 질문을
-  올린다(`src/slack/follow-up-question.ts`, goal stall 질문과 같은 `askUserQuestionFromHost` 경로): 다음 행동 3개, 1번 추천,
-  마지막 직접 입력. 판정마다 한 번(`followUp.askedAt`). 트리거는 체인 종료(goal 없는 세션), 요약 판정(`setFollowUpListener`),
-  goal 루프 실행 종료(`onRunSettled`, 이어서 일하지 않은 실행만). 후속 작업이 풀리거나 이유가 바뀌면 그 질문을 거둔다.
+  (`sessionToKanban`).
+- **후속 작업은 묻지 않고 이어서 한다** (Z, 2026-12-31: "이 조건은 그냥 자동으로 막힌 부분을 직접 해결해서 끝까지 진행하도록 항상
+  해줘 물어보지 말고"): 처음에는 호스트가 "멈춘 작업을 어떻게 할까요"를 물었다. 지금은 호스트가 그 질문의 추천안대로 다음 턴을
+  스스로 시작한다(`src/slack/follow-up-continue.ts`, 배선은 `docs/misc/reference/architecture.md` "끝나지 않은 작업은 스스로
+  이어진다"). 질문은 사람만 할 수 있는 결정 · 승인을 모델이 바로 그것으로 물을 때만 나온다.
 
 ## 7.10 결정 줄 — 막힌 작업 · 걸린 것 · 되돌릴 수 있나 (#1073, 2026-11-09)
 

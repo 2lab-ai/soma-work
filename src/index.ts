@@ -301,6 +301,8 @@ import {
   envSkillWakeState,
   inertSkillRefs,
 } from './slack/env-skill-handoff-host';
+import { noteUserWord } from './slack/follow-up-continue';
+import { createUnfinishedWorkDelivery } from './slack/follow-up-delivery';
 import {
   answerGoalCapDecision,
   flushGoalCapDmSync,
@@ -2580,6 +2582,17 @@ async function start() {
       timing('Session PR watch started');
     }
 
+    // Work a summary left unfinished goes on by itself (src/slack/follow-up-continue.ts).
+    const unfinishedWorkRegistry = claudeHandler.getSessionRegistry();
+    const unfinishedWorkDelivery = createUnfinishedWorkDelivery({
+      getSession: (sessionKey) => unfinishedWorkRegistry.getSessionByKey(sessionKey) ?? undefined,
+      isHostTurnFree: (channel, threadTs) => slackHandler.isHostTurnFree(channel, threadTs),
+      mustWait: (sessionKey) => slackHandler.unfinishedWorkMustWait(sessionKey),
+      inject: messageInjector,
+      logger: new Logger('UnfinishedWork'),
+    });
+    slackHandler.setUnfinishedWorkDelivery(unfinishedWorkDelivery.deliver);
+
     // #1304 — a model's RUN_ENV_SKILL: the typed `$<env>:<skill>` path (SkillForceHandler, the command router's
     // dependencies) as the turn's user. Its outcome reaches the requesting session as a host turn, injected as that
     // requester once the session has settled (the PR watch's settled delivery); skipped when it is gone or asleep.
@@ -3012,10 +3025,10 @@ async function start() {
         postOwnerDm: postGoalOwnerDm,
         // Same failure twice → ask the owner (thread form + dashboard card).
         askStallQuestion: (question) => slackHandler.askGoalStallQuestion(question),
-        // #917 — a run that did not continue the work, with no run behind it: the follow-up may be asked now.
+        // A run that did not continue the work, with no run behind it: what its summary left unfinished goes on now.
         // Deferred: this runs inside the loop's queue entry, which `isActing` still sees until it drains.
         onRunSettled: (sessionKey, { continued, queued }) => {
-          if (!continued && !queued) setImmediate(() => void slackHandler.askFollowUpQuestion(sessionKey));
+          if (!continued && !queued) setImmediate(() => slackHandler.continueUnfinishedWork(sessionKey));
         },
         // .prd/36 D8 — the session waits on the host (its work-queue entry waits, or a hand-off it asked for runs):
         // a wait, not a stall; the host's wake or the hand-off's result turn drives the loop again.
@@ -3044,8 +3057,8 @@ async function start() {
       // kick the loop without holding a direct controller reference.
       // A kick: no turn ran, so an unchanged summary is not re-judged.
       setGoalLoopResumeHandler((sessionKey: string) => {
-        // #917 — the owner let the goal act again: a follow-up question it left must not hold the session waiting.
-        slackHandler.retractFollowUpQuestion(sessionKey);
+        // The owner let the goal act again: like a person's message, it takes the verdict the last summary left.
+        noteUserWord(registry.getSessionByKey(sessionKey), Date.now());
         // #950 — and, like a person's message, re-arms the one automatic resume after a failed turn.
         slackHandler.rearmGoalErrorResume(sessionKey);
         goalLoopController.onTurnSettled(sessionKey, { cause: 'kick' });
@@ -3206,6 +3219,7 @@ async function start() {
         }
         sessionPrWatch?.stop();
         prWatchDelivery?.stop();
+        unfinishedWorkDelivery.stop();
         envSkillDelivery.stop();
 
         // Notify all active sessions about shutdown

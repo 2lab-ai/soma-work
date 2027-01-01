@@ -75,11 +75,11 @@ describe('setExecutiveSummary — the TL;DR and the follow-up on the card', () =
 });
 
 describe('the follow-up survives a restart', () => {
-  function restoreWith(followUp: unknown) {
+  function restoreWith(followUp: unknown, autoContinue?: unknown) {
     const writer = new SessionRegistry();
     const session = writer.createSession('U1', 'Tester', 'C1', '171.001');
     session.sessionId = 'sess-1';
-    (session as any).followUp = followUp;
+    Object.assign(session, { followUp, autoContinue });
     writer.saveSessions();
     const reader = new SessionRegistry();
     reader.loadSessions();
@@ -109,6 +109,38 @@ describe('the follow-up survives a restart', () => {
     });
   });
 
+  it('a verdict stays handled across a restart — also one from when the host asked about it', () => {
+    expect(restoreWith({ reason: 'r', at: 5, handledAt: 9 })?.followUp).toEqual({ reason: 'r', at: 5, handledAt: 9 });
+    expect(restoreWith({ reason: 'r', at: 5, askedAt: 7, questionTurnId: 'host:k:1' })?.followUp).toEqual({
+      reason: 'r',
+      at: 5,
+      handledAt: 7,
+    });
+  });
+
+  it('a run that waited to start still waits after a restart, for whoever’s turn left the work', () => {
+    expect(restoreWith({ reason: 'r', at: 5, by: 'U2', waits: true })?.followUp).toEqual({
+      reason: 'r',
+      at: 5,
+      by: 'U2',
+      waits: true,
+    });
+    expect(restoreWith({ reason: 'r', at: 5, by: 7, waits: 'x' })?.followUp).toEqual({ reason: 'r', at: 5 });
+  });
+
+  it('the automatic runs keep their count, so a blocked task does not start over with every deploy', () => {
+    const runs = { since: 3, runs: 2, reason: 'r', same: 1 };
+    expect(restoreWith(undefined, runs)?.autoContinue).toEqual(runs);
+    expect(restoreWith(undefined, { ...runs, told: 'r' })?.autoContinue).toEqual({ ...runs, told: 'r' });
+    for (const junk of [undefined, 'x', {}, { since: 1 }, { since: 'a', runs: 1 }, { since: 1, runs: -1 }]) {
+      expect(restoreWith(undefined, junk)?.autoContinue).toBeUndefined();
+    }
+    expect(restoreWith(undefined, { since: 1, runs: 1, same: 'x', told: 7 })?.autoContinue).toEqual({
+      since: 1,
+      runs: 1,
+    });
+  });
+
   it('none stored, or junk: none restored', () => {
     expect(restoreWith(undefined)?.followUp).toBeUndefined();
     expect(restoreWith({ reason: '  ', at: 1 })?.followUp).toBeUndefined();
@@ -126,5 +158,13 @@ describe('/new clears it', () => {
     expect(reg.resetSessionContext('C1', '171.001')).toBe(true);
     expect(s.followUp).toBeUndefined();
     expect(s.executiveSummary).toBeUndefined();
+  });
+
+  it('but not the count of automatic runs: the model resets its context too, and that is no person’s word', () => {
+    const reg = new SessionRegistry();
+    const s = reg.createSession('U1', 'Tester', 'C1', '171.001');
+    s.autoContinue = { since: 1, runs: 4 };
+    reg.resetSessionContext('C1', '171.001');
+    expect(s.autoContinue).toEqual({ since: 1, runs: 4 });
   });
 });

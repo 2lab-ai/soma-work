@@ -290,8 +290,8 @@ const UPDATE_SESSION_SCHEMA = {
       description:
         "Put the Executive Summary's TL;DR on the session's task card (the es skill does this after writing " +
         'its summary). Send the same 3 lines the summary opens with. A line that starts with ⚠️ (an issue/PR ' +
-        'this session created is not complete, and why) keeps the card in NEEDS YOU — waiting for the user — ' +
-        'until a later summary has no such line.',
+        'this session created is not complete, and why) makes the host go on with that work by itself after the ' +
+        'turn, without asking the user, until a later summary has no such line.',
       properties: {
         tldr: {
           type: 'array',

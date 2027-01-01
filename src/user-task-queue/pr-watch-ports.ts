@@ -11,6 +11,9 @@
  * A card on its owner's personal node runs outside the limit (#1535, D5 — review round 1 of #1571): while its node is
  * online its message needs no main slot — none is waited for or reserved, and its gate lets it through as the node
  * card's (`offLimit`). A card that ran on its node waits for the node while it is offline (never run on main).
+ *
+ * Work a task left unfinished goes on through the same ports (`src/slack/follow-up-continue.ts`): it too starts a turn
+ * nobody asked for just now, so it takes its owner's free slot or waits for one.
  */
 import type { SyntheticMessageEvent } from '../cron-scheduler';
 import { hostTurnPlace } from '../remote-node-placement';
@@ -33,6 +36,10 @@ export interface PrWatchPortsDeps {
   /** No request runs in the thread and no dispatch slot is held (`SlackHandler.isHostTurnFree`). */
   isHostTurnFree(channel: string, threadTs?: string): boolean;
   inject(event: SyntheticMessageEvent): Promise<void>;
+  /** Who the turn runs as, when that is not the card's owner (work left unfinished: whoever's turn left it). */
+  userOf?(sessionKey: string): string | undefined;
+  /** What else the turn is (work left unfinished that goes on: `FOLLOW_UP_TURN_ROUTE`). A pr-watch message: nothing. */
+  route?: SyntheticMessageEvent['routeContext'];
 }
 
 export function prWatchDeliveryPorts(deps: PrWatchPortsDeps): {
@@ -57,14 +64,14 @@ export function prWatchDeliveryPorts(deps: PrWatchPortsDeps): {
       if (reserved) reserveUserTaskHostTurn(s.ownerId, sessionKey);
       try {
         await deps.inject({
-          user: s.ownerId ?? '',
+          user: deps.userOf?.(sessionKey) ?? s.ownerId ?? '',
           channel: s.channelId,
           thread_ts: s.threadTs,
           ts: `${Date.now() / 1000}`,
           text,
           synthetic: true,
           skipDispatch: true,
-          routeContext: { skipAutoBotThread: true, userTaskReady: true },
+          routeContext: { skipAutoBotThread: true, userTaskReady: true, ...deps.route },
         });
       } catch (error) {
         // It never reached the gate: the slot it held goes back (a request would otherwise wait out the expiry).
