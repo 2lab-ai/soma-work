@@ -347,7 +347,7 @@ export function partOf(
         return {
           text: original(index, index + text.length),
           whole: text === all.trim(),
-          below: hasHeading(before) || (text !== all.trim() && hasHeading(text)),
+          below: hasHeading(before) || hasHeading(text, !after.trim()),
         };
       }
       cut = true;
@@ -359,10 +359,11 @@ export function partOf(
 /**
  * Whether a line of it says what the ones below are or whom they are for: “Private:”, “## Private”, “**Private**”, one
  * that is underlined, “Private” alone, or one that forbids to pass it on. What that holds for, and where it ends, is not worked out:
- * the host would be wrong too often.
+ * the host would be wrong too often. `atItsEnd`: nothing comes after it, so its last line stands above nothing.
  */
-const hasHeading = (text: string): boolean =>
+const hasHeading = (text: string, atItsEnd = false): boolean =>
   text.split('\n').some((each, n, lines) => {
+    if (atItsEnd && n === lines.length - 1) return false;
     const line = each.trim();
     if (/^#{1,6}\s|[:：][*_]*$|^\*\*.+\*\*$|^(=+|-{2,})$/.test(line)) return true;
     // What is said before it in its own line is no heading.
