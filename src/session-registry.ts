@@ -28,7 +28,7 @@ import {
   type TaskUsage,
   toPersistedSessionUsage,
 } from '@soma/slack/session-usage-math';
-import { applyFollowUp, cleanTldrLine, followUpFromTldr } from '@soma/slack/summary-service';
+import { applyFollowUp, cleanTldrLine, followUpFromTldr, voidFollowUp } from '@soma/slack/summary-service';
 import * as fs from 'fs';
 import * as path from 'path';
 import { applyInstructionOperations } from 'somalib/model-commands/catalog';
@@ -219,7 +219,7 @@ const ACTIVE_KEY_BY_RESOURCE: Record<SessionResourceType, keyof SessionLinks> = 
 function restoreFollowUp(v: unknown): ConversationSession['followUp'] {
   if (!v || typeof v !== 'object') return undefined;
   // `askedAt`: a record from when the host asked what to do next — that question was this verdict's step.
-  const { reason, at, by, handledAt, askedAt, refused, questionTurnId } = v as Record<string, unknown>;
+  const { reason, at, by, handledAt, askedAt, cut } = v as Record<string, unknown>;
   if (typeof reason !== 'string' || reason.trim() === '' || typeof at !== 'number' || !Number.isFinite(at)) {
     return undefined;
   }
@@ -229,9 +229,7 @@ function restoreFollowUp(v: unknown): ConversationSession['followUp'] {
     at,
     ...(typeof by === 'string' && by ? { by } : {}),
     ...(handled !== undefined ? { handledAt: handled } : {}),
-    ...(typeof refused === 'number' && refused > 0 ? { refused } : {}),
-    // That question may still be open: it is withdrawn at boot (`SlackHandler.retireFollowUpQuestions`).
-    ...(typeof questionTurnId === 'string' && questionTurnId ? { questionTurnId } : {}),
+    ...(cut === true ? { cut: true as const } : {}),
   };
 }
 
@@ -5200,6 +5198,13 @@ export class SessionRegistry {
         );
       }
       for (const recover of recoveries) recover(holdResume);
+      // Work a summary left unfinished goes on by itself only after a clean stop: any other end may have cut the turn
+      // that wrote it, or the one that was to follow. Here, before anything saves the sessions again.
+      if (damaged || !gracefulStop) {
+        for (const { followUp } of this.sessions.values()) {
+          if (followUp && voidFollowUp({ followUp })) followUp.cut = true;
+        }
+      }
 
       this.logger.info(`Loaded ${loaded} sessions from file (${sessionsArray.length - loaded} expired)`);
       // Persist sessions put to sleep on load now, as the sweep does: otherwise a

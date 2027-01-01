@@ -301,7 +301,7 @@ import {
   envSkillWakeState,
   inertSkillRefs,
 } from './slack/env-skill-handoff-host';
-import { noteUserWord } from './slack/follow-up-continue';
+import { noteUserWord, takeVerdict } from './slack/follow-up-continue';
 import {
   answerGoalCapDecision,
   flushGoalCapDmSync,
@@ -1745,23 +1745,13 @@ async function start() {
       send: sendAsOwner,
       logger: new Logger('SlackEpicWaker'),
     });
-    // Unfinished work that goes on by itself in an epic or a child stays within the tree's limits, and behind its wake.
-    const epicOf = (session: ConversationSession) =>
-      session.kind === 'epic'
-        ? session
-        : session.parentTaskId
-          ? epicRegistry.getSessionByTaskId(session.parentTaskId)
-          : undefined;
+    // An epic that goes on with its unfinished work by itself stays within its tree's limits, and behind its wake.
     slackHandler.setEpicStarts({
-      refusal: (session) => {
-        const epic = epicOf(session);
-        const reason = epic && epicTreeGate.refusal(epic, epic === session ? {} : { child: session });
+      refusal: (epic) => {
+        const reason = epicTreeGate.refusal(epic, {});
         return reason ? { reason, final: epicTreeGate.overCost(epic) !== undefined } : undefined;
       },
-      record: (session) => {
-        const epic = epicOf(session);
-        if (epic) epicTreeGate.record(epic);
-      },
+      record: (epic) => epicTreeGate.record(epic),
       waking: (sessionKey) => slackEpicWaker.waking(sessionKey),
     });
     // #854 — a chain settled: a child reports its end to its epic; an epic may wake.
@@ -3067,6 +3057,7 @@ async function start() {
       setGoalLoopResumeHandler((sessionKey: string) => {
         // The owner let the goal act again: like a person's message, it takes the verdict the last summary left.
         noteUserWord(registry.getSessionByKey(sessionKey), Date.now());
+        takeVerdict(registry.getSessionByKey(sessionKey));
         // #950 — and, like a person's message, re-arms the one automatic resume after a failed turn.
         slackHandler.rearmGoalErrorResume(sessionKey);
         goalLoopController.onTurnSettled(sessionKey, { cause: 'kick' });
@@ -3133,8 +3124,8 @@ async function start() {
       });
 
     // Work a summary left unfinished goes on by itself (src/slack/follow-up-continue.ts) — not what the boot resumes.
-    const retired = slackHandler.retireFollowUpQuestions();
-    if (retired > 0) timing(`Withdrew ${retired} follow-up question(s) of an older version`);
+    const left = slackHandler.tellLeftWork();
+    if (left > 0) timing(`Told ${left} thread(s) that unfinished work is left there`);
     let recovering = true;
     void recovered.finally(() => {
       recovering = false;

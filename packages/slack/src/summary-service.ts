@@ -245,10 +245,15 @@ export function releaseEsCard(session: object): void {
   voidFollowUp(session);
 }
 
-/** Nothing goes on for the verdict this turn left: the turn did not end well, or read newer input than it knows of. */
-export function voidFollowUp(session: object): void {
+/**
+ * The verdict is handled, and nothing goes on for it by itself: a turn starts and judges the work anew, or the turn that
+ * left it did not end well, or read newer input than it knows of. True when it was open.
+ */
+export function voidFollowUp(session: object): boolean {
   const { followUp } = session as { followUp?: SessionFollowUp };
-  if (followUp && followUp.handledAt === undefined) followUp.handledAt = Date.now();
+  if (!followUp || followUp.handledAt !== undefined) return false;
+  followUp.handledAt = Date.now();
+  return true;
 }
 
 /** A TL;DR line that starts with ⚠️ (after any emphasis markers) — the unfinished-own-artifact signal (#829). */
@@ -277,15 +282,14 @@ export function followUpFromTldr(tldr: readonly string[]): { reason: string } | 
 
 /**
  * #829 — the follow-up the last Executive Summary left: its ⚠️ reason and when it started (`at`, the idle clock it
- * floors). `by` — the user of the turn that left it. `handledAt` · `refused` — what the host did with this verdict
- * (`src/slack/follow-up-continue.ts`); each new verdict drops them, so the next stop goes on again.
+ * floors). `by` — the user of the turn that left it. `handledAt` — nothing is to go on for it any more
+ * (`src/slack/follow-up-continue.ts`); each new verdict drops it, so the next stop goes on again.
  */
 export interface SessionFollowUp {
   reason: string;
   at: number;
   by?: string;
   handledAt?: number;
-  refused?: number;
 }
 
 /**

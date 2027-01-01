@@ -299,7 +299,7 @@ export interface AutoContinue {
   /** The reason the last one was given (whitespace folded), and how many runs before it had come back with the same. */
   reason?: string;
   same?: number;
-  /** Whose word that was: the runs go on as them. */
+  /** Who wrote last, signed or not: the runs are for the owner's own work only. */
   by?: string;
   /** The reasons the thread was told that they ended for. */
   told?: string[];
@@ -332,17 +332,15 @@ export interface ConversationSession {
    * #829 — the latest Executive Summary left an issue/PR this session created unfinished (its ⚠️ TL;DR
    * line). Set and cleared by an Executive Summary only (SummaryService, or UPDATE_SESSION `executiveSummary` from
    * the model-run es) and by `/new`. The host goes on with the work by itself (`src/slack/follow-up-continue.ts`):
-   * `by` is whose turn left it (the automatic run takes no more rights than that), `handledAt` marks that its run
-   * started or that nothing is to start for it any more, `refused` counts tries that never reached the model.
-   * `questionTurnId`: the question an older version asked for it, withdrawn at boot (`retireFollowUpQuestions`).
+   * `by` is whose turn left it (the automatic run takes no more rights than that), `handledAt` marks that nothing is to go on for it any
+   * more. `cut`: the bot did not stop cleanly while it was open; the thread is told at boot (`SlackHandler.tellLeftWork`).
    */
   followUp?: {
     reason: string;
     at: number;
     by?: string;
     handledAt?: number;
-    refused?: number;
-    questionTurnId?: string;
+    cut?: true;
   };
   /** The automatic runs on unfinished work since the person last wrote (`src/slack/follow-up-continue.ts`). Saved. */
   autoContinue?: AutoContinue;

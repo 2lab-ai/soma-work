@@ -75,11 +75,12 @@ describe('setExecutiveSummary — the TL;DR and the follow-up on the card', () =
 });
 
 describe('the follow-up survives a restart', () => {
-  function restoreWith(followUp: unknown, autoContinue?: unknown) {
+  /** `clean`: the bot stopped gracefully (`notifyShutdown` stamps every session). */
+  function restoreWith(followUp: unknown, autoContinue?: unknown, clean = true) {
     const writer = new SessionRegistry();
     const session = writer.createSession('U1', 'Tester', 'C1', '171.001');
     session.sessionId = 'sess-1';
-    Object.assign(session, { followUp, autoContinue });
+    Object.assign(session, { followUp, autoContinue, ...(clean ? { shutdownNotificationSent: true } : {}) });
     writer.saveSessions();
     const reader = new SessionRegistry();
     reader.loadSessions();
@@ -90,6 +91,7 @@ describe('the follow-up survives a restart', () => {
     const writer = new SessionRegistry();
     const session = writer.createSession('U1', 'Tester', 'C1', '171.002');
     session.sessionId = 'sess-2';
+    session.shutdownNotificationSent = true;
     writer.setExecutiveSummary('C1', '171.002', BLOCKED);
     const reader = new SessionRegistry();
     reader.loadSessions();
@@ -109,20 +111,31 @@ describe('the follow-up survives a restart', () => {
     });
   });
 
-  it('a verdict stays handled across a restart — also one an older version asked about, whose question is kept to withdraw', () => {
+  it('a verdict stays handled across a restart — also one an older version asked about', () => {
     expect(restoreWith({ reason: 'r', at: 5, handledAt: 9 })?.followUp).toEqual({ reason: 'r', at: 5, handledAt: 9 });
     expect(restoreWith({ reason: 'r', at: 5, askedAt: 7, questionTurnId: 'host:k:1' })?.followUp).toEqual({
       reason: 'r',
       at: 5,
       handledAt: 7,
-      questionTurnId: 'host:k:1',
     });
   });
 
   it('an open one stays open, for whoever’s turn left it', () => {
-    const open = { reason: 'r', at: 5, by: 'U2', refused: 1 };
+    const open = { reason: 'r', at: 5, by: 'U2' };
     expect(restoreWith(open)?.followUp).toEqual(open);
-    expect(restoreWith({ reason: 'r', at: 5, by: 7, refused: 'x' })?.followUp).toEqual({ reason: 'r', at: 5 });
+    expect(restoreWith({ reason: 'r', at: 5, by: 7, cut: 'x' })?.followUp).toEqual({ reason: 'r', at: 5 });
+  });
+
+  it('… after a clean stop only: any other end may have cut the turn that left it. It is marked to be told, and saved so', () => {
+    const open = { reason: 'r', at: 5, by: 'U2' };
+    const cut = { ...open, handledAt: expect.any(Number), cut: true };
+    expect(restoreWith(open, undefined, false)?.followUp).toEqual(cut);
+    // A boot that dies before the thread is told leaves it to the next, which finds a clean stop or none.
+    for (const clean of [true, false]) {
+      expect(restoreWith({ ...open, handledAt: 9, cut: true }, undefined, clean)?.followUp).toEqual(cut);
+    }
+    // One that was handled already is nobody's news.
+    expect(restoreWith({ ...open, handledAt: 9 }, undefined, false)?.followUp).toEqual({ ...open, handledAt: 9 });
   });
 
   it('names the turn’s user its writer gives, never the session’s current one', () => {

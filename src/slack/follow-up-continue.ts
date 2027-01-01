@@ -10,20 +10,23 @@
  *
  * - **It approves nothing.** The turn is the host's (`hostTurn`, no `saidBy`, no approval id): every gate stands as
  *   before it, and its text tells the model so. A merge, a deploy or a deletion still needs its own approval.
- * - **It takes no more rights than whoever the work is for**: it runs as the person whose word it goes back to
- *   (`autoContinue.by`; the host may have resumed their turn as the session's owner), else as the user of the turn that
- *   left it (`followUp.by`). A verdict that names nobody starts nothing.
+ * - **It is for the owner's own work.** The turn runs as the session's owner, so it goes on only with what the owner
+ *   asked: when someone else wrote last, or the turn that left the work was not the owner's, the thread is told that work
+ *   is left — no question, and no run with rights its author does not have. An epic's child is not for the host either:
+ *   its epic hears that it left work, and decides.
  * - **A person's part is asked for itself**, not "how should I go on": the text sends a decision to ASK_USER_QUESTION
  *   and a step only they can take to instruct_user. While one of these is open, the host waits for the person.
  * - **It ends.** {@link FOLLOW_UP_SAME_REASON_RUNS} runs in a row that come back with the same reason, or
- *   {@link FOLLOW_UP_MAX_RUNS} runs in all, since the person's last word: then the thread is told, not asked. Only a
- *   person's word (or their cron job's next fire) starts the count again ({@link wordOf}) — never a summary, which the
- *   model writes, nor what another agent tells this one.
+ *   {@link FOLLOW_UP_MAX_RUNS} runs in all, since the person's last word: then the thread is told, not asked. Every run
+ *   counts as it is sent, also one that fails or never reaches the model — it comes back with its reason. Only a person's
+ *   word (or their cron job's next fire) starts the count again ({@link isWord}) — never a summary, which the model
+ *   writes, nor what another agent tells this one.
  * - **A person's stop holds it** (a stopped turn, a goal set aside) until they write again.
  *
- * A verdict is open until something handles it (`handledAt`): its run started, another turn took it over, or the turn
- * that wrote it failed or was stopped. Nothing else is kept about a run that has to wait — after a restart an open
- * verdict is simply still open. This module decides; `SlackHandler.continueUnfinishedWork` starts the turn.
+ * A verdict is open until something handles it (`handledAt`): a turn of the model starts ({@link takeVerdict} — it judges
+ * the work anew), the turn that wrote it did not end well, or a person stopped it. Nothing else is kept about a run that
+ * has to wait: after a clean restart an open verdict is simply still open; after any other end of the bot none is.
+ * This module decides; `SlackHandler.goOnUnfinished` starts the turn.
  */
 
 import { type DisplayLang, trIn } from '@soma/common/i18n';
@@ -32,15 +35,13 @@ import { phaseOf } from '@soma/slack/goal/read';
 import { neutralizeSlackMentions } from '@soma/slack/slack-mentions';
 import type { AutoContinue } from '../types';
 import { inertSkillRefs } from './env-skill-handoff-host';
+import { voidFollowUp } from './summary-service';
 
 /** Automatic runs in a row that may come back with the same reason — the goal loop's "same failure twice". */
 export const FOLLOW_UP_SAME_REASON_RUNS = 2;
 
 /** Automatic runs since the person's last word, whatever their reasons — the goal loop's default number of turns. */
 export const FOLLOW_UP_MAX_RUNS = DEFAULT_GOAL_MAX_CONTINUATIONS;
-
-/** Times a run may be refused before the model has it (a full disk, a folder that is gone) until the thread is told. */
-export const FOLLOW_UP_MAX_REFUSALS = 3;
 
 /** The most reasons remembered as told ({@link AutoContinue.told}). */
 const TOLD_MAX = 20;
@@ -56,12 +57,14 @@ export const FOLLOW_UP_TURN_ROUTE = { skipAutoBotThread: true, hostTurn: true, c
 
 /** The session fields read here (a `ConversationSession`, or a test double). */
 export interface UnfinishedSession {
+  ownerId?: string;
+  parentTaskId?: string;
   sessionId?: string;
   activityState?: string;
   state?: string;
   terminated?: boolean;
   safeguardHalt?: unknown;
-  followUp?: { reason?: string; at?: number; by?: string; handledAt?: number; refused?: number };
+  followUp?: { reason?: string; at?: number; by?: string; handledAt?: number };
   autoContinue?: AutoContinue;
   actionPanel?: { pendingQuestion?: unknown; pendingChoice?: unknown; waitingForChoice?: boolean };
   taskPlan?: { state?: string };
@@ -74,6 +77,8 @@ export interface UnfinishedSession {
 }
 
 interface UnfinishedGoal {
+  goalId?: string;
+  signedBy?: string;
   status?: string;
   updatedAt?: number;
   pendingEval?: unknown;
@@ -136,18 +141,11 @@ export function stopNotice(lang: DisplayLang, step: StopStep): string {
       )`⏹️ 자동으로 ${step.runs}번 이어서 진행했지만 끝나지 않아 멈췄습니다. 이 스레드에 글을 쓰면 다시 진행합니다.\n이유: ${reason}`;
 }
 
-/** … when a run could not be started ({@link FOLLOW_UP_MAX_REFUSALS}). */
-export function refusedNotice(lang: DisplayLang, reason: string): string {
+/** … when work is left and the host does not go on with it: someone else's, or nothing can start there any more. */
+export function leftNotice(lang: DisplayLang, reason: string): string {
   return inLang(
     lang,
-  )`⏹️ 끝나지 않은 작업을 자동으로 이어서 시작하지 못했습니다. 이 스레드에 글을 쓰면 다시 진행합니다.\n이유: ${quoted(reason)}`;
-}
-
-/** … in place of the question an older version left open. */
-export function retiredQuestionNotice(lang: DisplayLang, reason: string): string {
-  return inLang(
-    lang,
-  )`ℹ️ 멈춘 작업을 어떻게 할지 더는 묻지 않아 질문을 거뒀습니다. 이 스레드에 글을 쓰면 이어서 진행합니다.\n이유: ${quoted(reason)}`;
+  )`ℹ️ 끝나지 않은 작업이 남아 있습니다. 이 스레드에 글을 쓰면 이어서 진행합니다.\n이유: ${quoted(reason)}`;
 }
 
 /** A required task the person has not done yet. */
@@ -191,12 +189,11 @@ function somethingActs(session: UnfinishedSession, input: { hostActs: boolean; n
   );
 }
 
-/** The next automatic run: its number, how many runs before it came back with this very reason, and as whom it runs. */
+/** The next automatic run: its number, and how many runs before it came back with this very reason. */
 export interface RunStep {
   run: number;
   same: number;
   reason: string;
-  by: string;
 }
 
 /** The runs are over: after how many, and the required task the person still has open. */
@@ -207,6 +204,12 @@ export interface StopStep {
   openTask?: string;
 }
 
+/** Work the host does not go on with: an epic's child's (its epic decides), or not the owner's own. */
+export interface LeaveStep {
+  leave: 'epic' | 'other';
+  reason: string;
+}
+
 /** An open verdict that names whose turn left it. */
 export function hasOpenVerdict(session: Pick<UnfinishedSession, 'followUp'> | undefined): boolean {
   const f = session?.followUp;
@@ -214,17 +217,20 @@ export function hasOpenVerdict(session: Pick<UnfinishedSession, 'followUp'> | un
 }
 
 /**
- * What comes after a stop that left work unfinished: the next run, the end of the runs, or nothing now — no open
- * verdict, the person holds it, or something acts already. `hostActs`: a turn runs, or the host is about to act.
+ * What comes after a stop that left work unfinished: the next run, the end of the runs, work that is not the host's to
+ * go on with, or nothing now — no open verdict, the person holds it, or something acts already. `hostActs`: a turn runs,
+ * or the host is about to act.
  */
 export function nextStep(
   session: UnfinishedSession | undefined,
   input: { hostActs: boolean; now: number },
-): RunStep | StopStep | undefined {
+): RunStep | StopStep | LeaveStep | undefined {
   if (!session || !hasOpenVerdict(session)) return undefined;
   if (outOfPlay(session) || personHolds(session) || somethingActs(session, input)) return undefined;
-  const { reason = '', by: turnUser = '' } = session.followUp ?? {};
-  const { runs = 0, reason: lastReason, same: lastSame = 0, by = turnUser } = session.autoContinue ?? {};
+  const { reason = '', by } = session.followUp ?? {};
+  const { runs = 0, reason: lastReason, same: lastSame = 0, by: wroteLast = by } = session.autoContinue ?? {};
+  if (session.parentTaskId) return { leave: 'epic', reason };
+  if (by !== session.ownerId || wroteLast !== session.ownerId) return { leave: 'other', reason };
   // How many automatic runs in a row were given this very reason and came back with it.
   const same = lastReason === oneLine(reason) ? lastSame + 1 : 0;
   // A required task the person had before their last word is still open: likely what this waits for. One try is enough.
@@ -232,20 +238,26 @@ export function nextStep(
   if (same >= (open ? 1 : FOLLOW_UP_SAME_REASON_RUNS) || runs >= FOLLOW_UP_MAX_RUNS) {
     return { stop: true, runs, reason, ...(open ? { openTask: open.title || '?' } : {}) };
   }
-  return { run: runs + 1, same, reason, by };
+  return { run: runs + 1, same, reason };
 }
 
-/** The run's prompt reached the model (or the thread's line): it counts, and its verdict is handled. */
-export function noteRunStarted(session: object, step: RunStep, now: number): void {
+/** The run is sent: it counts. Its verdict stays open until its turn starts. */
+export function noteRunStarted(session: object, step: RunStep): void {
   const s = session as UnfinishedSession;
   s.autoContinue = { since: 0, ...s.autoContinue, runs: step.run, reason: oneLine(step.reason), same: step.same };
-  takeVerdict(s, now);
+}
+
+/** The run ended without a word of the model on the work (it failed, or never began): its verdict is open again. */
+export function noteRunCameBack(session: object): boolean {
+  const { followUp } = session as UnfinishedSession;
+  if (followUp) followUp.handledAt = undefined;
+  return !!followUp;
 }
 
 /** The runs are over for this verdict. True: the thread has not been told for this reason since the person wrote. */
-export function noteRunsEnded(session: object, step: StopStep, now: number): boolean {
+export function noteRunsEnded(session: object, step: StopStep): boolean {
   const s = session as UnfinishedSession;
-  takeVerdict(s, now);
+  takeVerdict(s);
   const { since = 0, runs = 0, told = [], ...rest } = s.autoContinue ?? {};
   const reason = oneLine(step.reason);
   if (told.includes(reason)) return false;
@@ -254,56 +266,44 @@ export function noteRunsEnded(session: object, step: StopStep, now: number): boo
 }
 
 /**
- * A run was refused before the model had it: its verdict is open again, for the next try. True: that was the last
- * one, and the thread is to be told.
- */
-export function noteRunRefused(session: object, now: number): boolean {
-  const f = (session as UnfinishedSession).followUp;
-  if (!f) return false;
-  f.refused = (f.refused ?? 0) + 1;
-  f.handledAt = f.refused >= FOLLOW_UP_MAX_REFUSALS ? now : undefined;
-  return f.handledAt !== undefined;
-}
-
-/**
- * Whose word a message is, so that the automatic runs count from it: a person's own (`saidBy`), one the project's chat
- * passes on for them (`personsOrder`), or their cron job's fire. Undefined for everything else, also when it runs as a
+ * Whether a message is a person's word, so that the automatic runs count from it: their own (`saidBy`), one the project's
+ * chat passes on for them (`personsOrder`), or their cron job's fire. Everything else is not, also when it runs as a
  * person: a host turn, an epic's instruction to its child, one the project's chat gave by itself. These would start the
  * count again for ever. A sender that forgets its mark is not counted as a person: the runs end.
  */
-export function wordOf(event: {
+export function isWord(event: TurnEvent): boolean {
+  const { cronFire, hostTurn, personsOrder } = event.routeContext ?? {};
+  return cronFire === true || (!event.synthetic && !hostTurn && !!(event.saidBy || personsOrder));
+}
+
+interface TurnEvent {
   user?: string;
   saidBy?: string;
   synthetic?: boolean;
-  routeContext?: { hostTurn?: boolean; cronFire?: boolean; personsOrder?: boolean };
-}): string | undefined {
-  const { cronFire, hostTurn, personsOrder } = event.routeContext ?? {};
-  if (cronFire) return event.user;
-  return !event.synthetic && !hostTurn && (event.saidBy || personsOrder) ? event.user : undefined;
-}
-
-/** Whom the host's turns in this session work for when they carry someone's work on: whose word it goes back to. */
-export function workedFor(session: { ownerId: string; autoContinue?: AutoContinue }): string {
-  return session.autoContinue?.by ?? session.ownerId;
+  routeContext?: { hostTurn?: boolean; cronFire?: boolean; personsOrder?: boolean; goalOpeningId?: string };
 }
 
 /**
- * A person spoke (or let their goal act again, or their cron job fired): the automatic runs count from here. `by`: who;
- * without it the work stays whose it was.
+ * A turn is about to start for this message: whose work the session's is from here (the one who wrote it; a host turn
+ * carries on what was there), and, for a person's word, the automatic runs count anew.
  */
-export function noteUserWord(session: object | undefined, now: number, by?: string): void {
+export function noteTurnFor(session: object, event: TurnEvent, now: number): void {
+  const s = session as UnfinishedSession;
+  const { cronFire, hostTurn, goalOpeningId } = event.routeContext ?? {};
+  // The words of an emergency compaction's replay are their signer's, though it runs as the owner.
+  const by = cronFire || (!event.synthetic && !hostTurn) ? (event.saidBy ?? event.user) : undefined;
+  // A goal's first turn carries no signature of its own: the goal has it (`noteGoalSigner`).
+  const personsGoal = !!goalOpeningId && goalOpeningId === s.goal?.goalId && !!s.goal.signedBy;
+  if (isWord(event) || personsGoal) noteUserWord(s, now);
+  if (by) s.autoContinue = { since: 0, runs: 0, ...s.autoContinue, by };
+}
+
+/** A person spoke (or let their goal act again): the automatic runs count from here. */
+export function noteUserWord(session: object | undefined, now: number): void {
   const s = session as UnfinishedSession | undefined;
-  const who = by ?? s?.autoContinue?.by;
-  if (s) s.autoContinue = { since: now, runs: 0, ...(who ? { by: who } : {}) };
+  const by = s?.autoContinue?.by;
+  if (s) s.autoContinue = { since: now, runs: 0, ...(by ? { by } : {}) };
 }
 
-/**
- * The verdict is handled: a turn starts, whoever's — it may finish what the last summary left, and its own summary
- * judges the work anew — or the turn that wrote it failed or was stopped. True when it was open.
- */
-export function takeVerdict(session: object | undefined, now: number): boolean {
-  const followUp = (session as UnfinishedSession | undefined)?.followUp;
-  if (!followUp || followUp.handledAt !== undefined) return false;
-  followUp.handledAt = now;
-  return true;
-}
+/** The verdict is handled ({@link voidFollowUp}). True when it was open. */
+export const takeVerdict = (session: object | undefined): boolean => !!session && voidFollowUp(session);

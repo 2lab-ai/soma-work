@@ -1586,6 +1586,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       this.summaryAbortControllers.delete(params.sessionKey);
     }
 
+    // What the last summary left unfinished is this turn's to act on, and its own summary judges anew. Here, not where its
+    // message came in: every turn of the model passes here (a CONTINUE_SESSION leg too), and a message that is refused
+    // on its way does not. Compacting is no work on it.
+    if ((params.text ?? '').trim().split(/\s/)[0] !== '/compact') voidFollowUp(session);
+
     // Clear any displayed summary on new user input
     if (this.deps.summaryService) {
       this.deps.summaryService.clearDisplay(session as any);

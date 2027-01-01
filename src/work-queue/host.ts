@@ -197,6 +197,8 @@ export interface WorkQueueThreadStatus {
   keys: string[];
   /** When it entered the state it is in. */
   since: number;
+  /** Its turn came, and the thread has not been told yet: that message is the next to come. */
+  waking?: true;
 }
 
 export function wakeText(entry: WorkQueueEntry): string {
@@ -332,6 +334,7 @@ export class WorkQueueHost {
       position: queuePosition(this.ledger, shown),
       keys: [...shown.keys],
       since: shown.state === 'running' ? (shown.grantedAt ?? shown.enteredAt) : shown.enteredAt,
+      ...(mine.some((e) => e.state === 'running' && e.notifiedAt === undefined) ? { waking: true as const } : {}),
     };
   }
 

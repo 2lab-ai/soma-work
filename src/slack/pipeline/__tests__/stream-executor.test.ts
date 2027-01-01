@@ -5408,6 +5408,23 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
     expect(params.session.lastTurnError).toEqual({ text: message, at: expect.any(Number) });
   });
 
+  it('every turn of the model takes the verdict before it, a CONTINUE_SESSION leg too; compacting does not', async () => {
+    for (const [text, taken] of [
+      ['이어서 해줘', true],
+      ['/compact', false],
+    ] as const) {
+      const params = { ...createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' })), text };
+      params.session.followUp = { reason: 'PR #1 open', at: 1, by: 'U1' };
+      let atModel: unknown;
+      async function* stream(): AsyncGenerator<any> {
+        atModel = params.session.followUp.handledAt !== undefined;
+        yield { type: 'result', subtype: 'success', total_cost_usd: 0, usage: {} };
+      }
+      await new StreamExecutor(createDeps(stream)).execute(params);
+      expect(atModel, text).toBe(taken);
+    }
+  });
+
   it('the verdict of a turn that did not end well is void before its idle state is saved', async () => {
     const ends: Array<[string, object | undefined, boolean]> = [
       ['a healthy result', { type: 'result', subtype: 'success', total_cost_usd: 0, usage: {} }, true],
@@ -5420,14 +5437,15 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
       ['a throw', undefined, false],
     ];
     for (const [end, result, open] of ends) {
+      const params = createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' }));
+      const { session } = params;
       async function* stream(): AsyncGenerator<any> {
+        // The turn's own summary (UPDATE_SESSION).
+        session.followUp = { reason: 'PR #1 open', at: 1, by: 'U1' };
         if (!result) throw new Error('Some completely unexpected error');
         yield result;
       }
       const deps = createDeps(stream);
-      const params = createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' }));
-      const { session } = params;
-      session.followUp = { reason: 'PR #1 open', at: 1, by: 'U1' };
       let saved: boolean | undefined;
       const idle = deps.claudeHandler.setActivityState;
       deps.claudeHandler.setActivityState = vi.fn((...args: any[]) => {
@@ -8486,7 +8504,11 @@ describe('#846 — the turn-end summary in an es turn (execute e2e)', () => {
 
   it('… and the warning that es left is void, and saved so', async () => {
     const { deps, session, done } = run({ esThisTurn: true, consumed: ['u-steer'] });
-    session.followUp = { reason: 'PR #1 open', at: 1, by: 'U_TEST' };
+    const stream = deps.claudeHandler.streamAgentEvents;
+    deps.claudeHandler.streamAgentEvents = (...args: unknown[]) => {
+      session.followUp = { reason: 'PR #1 open', at: 1, by: 'U_TEST' };
+      return stream(...args);
+    };
     let saved: unknown;
     deps.claudeHandler.saveSessions = () => {
       saved = structuredClone(session.followUp);

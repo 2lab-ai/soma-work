@@ -27879,8 +27879,7 @@ function epicChildCol(c) {
   if (c.sessionState === 'SLEEPING') return 'closed';
   if (c.activityState === 'waiting') return 'waiting';
   // An idle child with an armed automatic resume is at work, as the server reads it (shownActivity).
-  // So is one whose unfinished work goes on by itself (goesOn).
-  if (c.activityState === 'working' || (c.activityState === 'idle' && (c.autoResume || c.goesOn))) return 'working';
+  if (c.activityState === 'working' || (c.activityState === 'idle' && c.autoResume)) return 'working';
   // .prd/39 S6 — what the rules above leave idle the goal places, as the server does (goalBoard): held or driven →
   // working, a question to the owner or the loop's stop → waiting.
   if (c.activityState === 'idle' && c.goalBoard && (c.goalBoard.col === 'working' || c.goalBoard.col === 'waiting')) return c.goalBoard.col;

@@ -8,11 +8,12 @@ import { setUserNodeDirectory } from '../remote-node-placement';
 import { parseRemoteNodesConfig, setRemoteNodesConfig } from '../remote-nodes-config';
 import { hasOpenVerdict } from '../slack/follow-up-continue';
 import { HandoffBudgetExhaustedError } from '../slack/handoff-budget';
-import { applyFollowUp, releaseEsCard } from '../slack/summary-service';
+import { applyFollowUp, releaseEsCard, voidFollowUp } from '../slack/summary-service';
 import { SlackHandler } from '../slack-handler';
 import { userSettingsStore } from '../user-settings-store';
 import { setActiveUserTaskQueue } from '../user-task-queue/active';
 import { type RunningTask, UserTaskQueue } from '../user-task-queue/user-task-queue';
+import { setActiveWorkQueueHost } from '../work-queue/host';
 
 /**
  * A task that stopped unfinished goes on by itself, through the real SlackHandler and its dispatcher. Faked: the Slack
@@ -120,15 +121,11 @@ describe('SlackHandler — work a summary left unfinished', () => {
       },
     };
     any.threadPanel = { create: ok, updatePanel: ok, clearChoice: ok };
-    any.createAgentSession = (_result: unknown, _say: unknown, context: any) => ({
+    any.createAgentSession = () => ({
       startWithContinuation: async (text: string) => {
+        // As the executor does where a turn starts.
+        if (!String(text).startsWith('/compact')) voidFollowUp(session);
         await beforeModel(String(text));
-        // The SDK's first event (`stream-executor.ts` notifyTurnReachedModel).
-        any.onFollowupTurnReachedModel({
-          sessionKey: KEY,
-          turnEpoch: context.turnEpoch,
-          replayEpoch: context.replayOfEpoch,
-        });
         turns.push(String(text));
         users.push(session.currentInitiatorId);
         await onTurn(turns.length, controller);
@@ -210,99 +207,136 @@ describe('SlackHandler — work a summary left unfinished', () => {
     }
   });
 
-  describe('a run counts once the model has its words', () => {
-    /** The first run is compacted first; `replay` is what the executor does with its words after that. */
-    const compactsFirst = (replay: (event: any) => Promise<void>) => {
+  describe('a run whose context is full is compacted first', () => {
+    /** `parked`: what the executor does with its words after the compaction. */
+    const compactsFirst = (parked: (event: any) => Promise<void>) => {
       let first = true;
       any.inputProcessor.routeCommand = async (event: any) => {
         if (!first || !String(event.text).startsWith('[unfinished-work')) return { handled: false };
         first = false;
         const words = structuredClone({ ...event, routeContext: { compactRedispatch: true, hostTurn: true } });
-        onTurn = async (n) => {
-          if (turns[n - 1] === '/compact') return replay(words);
-          summary();
-        };
+        delete words.synthetic;
+        onTurn = (n) => (turns[n - 1] === '/compact' ? parked(words) : void summary());
         return { handled: true, continueWithPrompt: '/compact' };
       };
       onTurn = () => void summary(REASON);
     };
+    const replay = (words: any) => handler.handleMessage(words, vi.fn().mockResolvedValue({ ts: 'm' }));
+    const ran = () => turns.map((t) => t.slice(0, 19));
 
-    it('after a compaction: in the replay, once', async () => {
-      const at: number[] = [];
-      compactsFirst(async ({ synthetic, ...words }) => {
-        at.push(notices.length);
-        await handler.handleMessage(words, vi.fn().mockResolvedValue({ ts: 'm' }));
-        at.push(notices.length);
-      });
+    it('then it runs, as the same run', async () => {
+      compactsFirst(replay);
       await send();
       await settle();
-      expect(turns.map((t) => t.slice(0, 17))).toEqual(['이거 해줘', '/compact', '[unfinished-work ']);
-      expect(at).toEqual([0, 1]);
-      expect(session.autoContinue.runs).toBe(1);
+      expect(ran()).toEqual(['이거 해줘', '/compact', '[unfinished-work 1]']);
       expect(notices).toEqual([expect.stringMatching(/^▶️/)]);
     });
 
-    it('not when the replay never came: it is tried again', async () => {
+    it('its words lost there: the next run', async () => {
       compactsFirst(async () => undefined);
-      sweep();
       await send();
-      await wait(60);
-      expect(turns.map((t) => t.slice(0, 17))).toEqual(['이거 해줘', '/compact', '[unfinished-work ']);
-      expect(session.autoContinue.runs).toBe(1);
-      expect(notices.filter((n) => n.startsWith('▶️'))).toHaveLength(1);
+      await settle();
+      expect(ran()).toEqual(['이거 해줘', '/compact', '[unfinished-work 2]']);
     });
 
-    it('not when its turn failed before: tried again, and who waits hears one end, after the last try', async () => {
-      const ended = vi.fn();
-      handler.setChainSettledListener(ended);
-      onTurn = () => void summary(REASON);
-      beforeModel = (text) => {
-        if (text.startsWith('[unfinished-work')) throw new Error('spawn failed');
-      };
-      sweep();
-      await send();
-      await wait(80);
-      expect(handed).toHaveLength(3);
-      expect(session.autoContinue.runs).toBe(0);
-      expect(notices).toEqual([expect.stringContaining('시작하지 못했습니다')]);
-      expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
-    });
-
-    it('a person who stops it on its way ends it there: that is the end who waits hears', async () => {
-      const ended = vi.fn();
-      handler.setChainSettledListener(ended);
-      onTurn = () => void summary(REASON);
-      beforeModel = (text) => {
-        if (!text.startsWith('[unfinished-work')) return;
+    it('a person who stops the compaction stops the run behind it', async () => {
+      compactsFirst(async (words) => {
         any.noteSessionStop(KEY, 'user-stop');
-        throw new Error('stopped');
-      };
+        await replay(words);
+      });
       sweep();
       await send();
       await wait();
-      expect(handed).toHaveLength(1);
-      expect(ended).toHaveBeenCalledTimes(1);
-      expect(notices).toHaveLength(0);
+      expect(ran()).toEqual(['이거 해줘', '/compact']);
     });
   });
 
-  describe('the host’s other turns carry the work on as the person it is for', () => {
-    beforeEach(() => {
-      session.autoContinue = { since: 1, runs: 1, by: 'U_GUEST' };
+  it('a run that fails is tried again within the limits; who waits hears one end, after the last', async () => {
+    for (const fails of ['in its turn', 'before it'] as const) {
+      turns.length = notices.length = handed.length = 0;
+      const ended = vi.fn();
+      handler.setChainSettledListener(ended);
+      onTurn = () => void summary(REASON);
+      beforeModel = (text) => {
+        if (fails === 'in its turn' && text.startsWith('[unfinished-work')) throw new Error('spawn failed');
+      };
+      await send({ ts: fails === 'in its turn' ? '222.1' : '222.2' });
+      const invalid = async () => ({ valid: false });
+      if (fails === 'before it') any.sessionInitializer.validateWorkingDirectory = invalid;
+      sweep();
+      await wait(60);
+      expect(handed, fails).toHaveLength(2);
+      expect(
+        notices.map((n) => n.slice(0, 2)),
+        fails,
+      ).toEqual(['▶️', '▶️', '⏹️']);
+      expect(ended.mock.calls, fails).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
+    }
+  });
+
+  it('a person who stops it on its way ends it there: that is the end who waits hears', async () => {
+    const ended = vi.fn();
+    handler.setChainSettledListener(ended);
+    onTurn = () => void summary(REASON);
+    beforeModel = (text) => {
+      if (!text.startsWith('[unfinished-work')) return;
+      // On the board it is running meanwhile.
+      goesOn.push(handler.unfinishedWorkGoesOn(KEY));
+      any.noteSessionStop(KEY, 'user-stop');
+      throw new Error('stopped');
+    };
+    const goesOn: boolean[] = [];
+    sweep();
+    await send();
+    await wait();
+    expect(goesOn).toEqual([true]);
+    expect(handed).toHaveLength(1);
+    expect(ended).toHaveBeenCalledTimes(1);
+  });
+
+  describe('work that is not the owner’s own is left, and the thread told: no run has their rights for it', () => {
+    const left = async () => {
+      sweep();
+      await wait();
+      expect(handed).toHaveLength(0);
+      expect(notices).toEqual([expect.stringMatching(/^ℹ️/)]);
+    };
+    const GUEST = { user: 'U_GUEST', saidBy: 'U_GUEST' };
+
+    it('a guest’s turn, also after a context reset (the writer names the turn’s user itself)', async () => {
+      const ended = vi.fn();
+      handler.setChainSettledListener(ended);
+      onTurn = () => {
+        const by = users[users.length - 1];
+        session.currentInitiatorId = undefined;
+        summary(REASON, by);
+      };
+      await send(GUEST);
+      await left();
+      expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
     });
 
-    it('after a stop to compact', async () => {
-      const said: string[] = [];
-      handler.handleMessage = (async (event: any) => void said.push(event.user)) as any;
-      any.resumeAfterAutoCompactStop(KEY);
-      session.autoContinue = undefined;
-      any.resumeAfterAutoCompactStop(KEY);
-      expect(said).toEqual(['U_GUEST', 'U_OWNER']);
+    it('a guest’s turn that the host resumed as the owner', async () => {
+      onTurn = (n) => void (n === 2 && summary(REASON));
+      await send(GUEST);
+      await host('[auto-compact] Continue', { skipAutoBotThread: true, hostTurn: true, cardWake: 'turn' });
+      await left();
     });
 
-    it('after a restart', async () => {
-      await any.autoResumeSession({ channelId: 'C123', threadTs: '111.222', ownerId: 'U_OWNER' });
-      expect(users).toEqual(['U_GUEST']);
+    it('an instruction the project’s chat gave by itself for a guest, after the owner’s own word', async () => {
+      onTurn = (n) => void (n === 2 && summary(REASON));
+      await send();
+      await send({ user: 'U_GUEST', saidBy: undefined, ts: '222.5' });
+      await left();
+    });
+
+    it('until the owner writes', async () => {
+      onTurn = (n) => void summary(n < 3 ? REASON : undefined);
+      await send(GUEST);
+      await left();
+      await send({ ts: '222.6' });
+      await wait();
+      expect(handed).toHaveLength(1);
     });
   });
 
@@ -416,6 +450,42 @@ describe('SlackHandler — work a summary left unfinished', () => {
     });
   });
 
+  it('a message the restart had cut whose work is left unfinished: who waits for it hears that', async () => {
+    const ended = vi.fn();
+    handler.setChainSettledListener(ended);
+    session.parentTaskId = 'task-9';
+    onTurn = () => void summary(REASON);
+    any.followupQueue.enqueue(KEY, { user: 'U_OWNER', channel: 'C123', ts: '222.9', thread_ts: '111.222', text: 'x' });
+    expect(any.drainIdleRestartRequeued([KEY])).toBe(1);
+    await wait();
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
+  });
+
+  it('nothing starts beside a turn in the work queue that is being announced to the thread', async () => {
+    let waking: true | undefined = true;
+    const status = () => ({
+      queue: 'qa-dev2',
+      entry: 'wq-1',
+      state: 'running',
+      position: 0,
+      keys: [],
+      since: 1,
+      waking,
+    });
+    setActiveWorkQueueHost({ statusFor: status } as any);
+    try {
+      summary(REASON);
+      sweep();
+      await wait();
+      expect(handed).toHaveLength(0);
+      waking = undefined;
+      await wait();
+      expect(handed).toHaveLength(1);
+    } finally {
+      setActiveWorkQueueHost(undefined);
+    }
+  });
+
   it('a stop on an idle session ends what waits there, saved at once', async () => {
     session.followUp = { reason: REASON, at: 1, by: 'U_OWNER' };
     any.noteSessionStop(KEY, 'user-stop');
@@ -496,33 +566,13 @@ describe('SlackHandler — work a summary left unfinished', () => {
       onTurn = () => undefined;
       await send({ saidBy: undefined, routeContext: { personsOrder: true } });
       await settle();
-      expect(session.autoContinue).toMatchObject({ runs: 0, by: 'U_OWNER' });
+      expect(session.autoContinue).toMatchObject({ runs: 0 });
       // `/compact` typed by hand is no word on the work.
       session.autoContinue = before;
       await send({ text: '/compact', ts: '222.7' });
       await settle();
       expect(session.autoContinue).toBe(before);
     });
-  });
-
-  it('goes on as the guest whose word the work goes back to, also when the host resumed it as the owner', async () => {
-    onTurn = (n) => void (n === 2 && summary(REASON));
-    await send({ user: 'U_GUEST', saidBy: 'U_GUEST' });
-    await host('[auto-compact] Continue', { skipAutoBotThread: true, hostTurn: true, cardWake: 'turn' });
-    await settle();
-    expect(users).toEqual(['U_GUEST', 'U_OWNER', 'U_GUEST']);
-  });
-
-  it('goes on as the guest whose turn left it: no owner’s rights, also after a context reset', async () => {
-    onTurn = (n) => {
-      const by = users[users.length - 1];
-      // CONTINUE_SESSION with a reset clears it mid-turn; the writer names the turn's user itself.
-      session.currentInitiatorId = undefined;
-      summary(n === 1 ? REASON : undefined, by);
-    };
-    await send({ user: 'U_GUEST', saidBy: 'U_GUEST' });
-    await settle();
-    expect(users).toEqual(['U_GUEST', 'U_GUEST']);
   });
 
   it('an active goal goes on by its own loop; only once that does not act the work goes on here', async () => {
@@ -623,6 +673,22 @@ describe('SlackHandler — work a summary left unfinished', () => {
       onTurn = (n) => void summary(n === 1 ? REASON : undefined);
     });
 
+    it('its child’s work is left to it: the child’s end says so, also when that is known only minutes later', async () => {
+      Object.assign(session, { kind: undefined, parentTaskId: 'task-9' });
+      const ended = vi.fn();
+      handler.setChainSettledListener(ended);
+      sweep();
+      await send();
+      await wait();
+      const left = [KEY, { result: 'error', reason: expect.stringContaining(REASON) }];
+      expect(ended.mock.calls).toEqual([left]);
+      summary(REASON);
+      await wait();
+      expect(ended.mock.calls).toEqual([left, left]);
+      expect(turns).toHaveLength(1);
+      expect(notices).toHaveLength(0);
+    });
+
     it('waits while a child works or asks', async () => {
       const child = { parentTaskId: 'task-1', taskId: 'task-2', actionPanel: { waitingForChoice: true } as any };
       others = [['C123:9.9', child]];
@@ -663,11 +729,12 @@ describe('SlackHandler — work a summary left unfinished', () => {
     });
   });
 
-  describe('the limits of an epic’s tree', () => {
+  describe('the limits of an epic’s tree, for the epic itself', () => {
     let refused: { reason: string; final: boolean } | undefined;
     const record = vi.fn();
     beforeEach(() => {
       record.mockClear();
+      Object.assign(session, { kind: 'epic', taskId: 'task-1' });
       handler.setEpicStarts({ refusal: () => refused, record, waking: () => false });
       onTurn = (n) => void summary(n === 1 ? REASON : undefined);
     });
@@ -704,7 +771,6 @@ describe('SlackHandler — work a summary left unfinished', () => {
     it('nothing starts beside a wake on its way to the epic', async () => {
       let waking = true;
       handler.setEpicStarts({ refusal: () => undefined, record, waking: () => waking });
-      Object.assign(session, { kind: 'epic', taskId: 'task-1' });
       sweep();
       await send();
       await wait();
@@ -764,6 +830,25 @@ describe('SlackHandler — work a summary left unfinished', () => {
       expect(handed).toHaveLength(1);
       expect(handed[0].routeContext.userTaskReady).toBe(true);
       expect(handler.unfinishedWorkGoesOn(KEY)).toBe(false);
+    });
+
+    it('holds that slot from its send to its turn: what comes in between does not take it', async () => {
+      handler.setUserTaskQueue(queue);
+      running = [];
+      const reserve = queue.reserveHostTurn.bind(queue);
+      vi.spyOn(queue, 'reserveHostTurn').mockImplementation((...args) => {
+        const held = reserve(...args);
+        running = [other];
+        return held;
+      });
+      summary(REASON);
+      stopSweep = handler.startUnfinishedWorkSweep(1_000_000);
+      handler.continueUnfinishedWork(KEY);
+      await settle();
+      expect(turns).toHaveLength(1);
+      // Taken, not left behind.
+      running = [];
+      expect(queue.hasFreeSlot('U_OWNER', 'C9:9')).toBe(true);
     });
 
     it('a person who stops it while it waits for a slot: that is its end', async () => {
@@ -859,21 +944,6 @@ describe('SlackHandler — work a summary left unfinished', () => {
     });
   });
 
-  it('a run that never reaches the model does not count, is not announced, and after three tries the thread is told', async () => {
-    const ended = vi.fn();
-    handler.setChainSettledListener(ended);
-    any.sessionInitializer.validateWorkingDirectory = async () => ({ valid: false });
-    summary(REASON);
-    sweep();
-    await wait(60);
-    expect(handed).toHaveLength(3);
-    expect(turns).toHaveLength(0);
-    expect(session.autoContinue?.runs ?? 0).toBe(0);
-    expect(notices.filter((n) => n.startsWith('▶️'))).toHaveLength(0);
-    expect(notices.filter((n) => n.includes('시작하지 못했습니다'))).toHaveLength(1);
-    expect(ended).toHaveBeenCalledWith(KEY, expect.objectContaining({ result: 'error' }));
-  });
-
   describe('a restart', () => {
     it('an open verdict is still open, and goes on', async () => {
       session = { ...session, followUp: { reason: REASON, at: 1, by: 'U_OWNER' } };
@@ -883,26 +953,24 @@ describe('SlackHandler — work a summary left unfinished', () => {
       expect(handed).toHaveLength(1);
     });
 
-    it('after an unclean exit nothing starts without a person: not on this boot, nor after a clean restart', async () => {
-      session.followUp = { reason: REASON, at: 1, by: 'U_OWNER' };
-      any.claudeHandler.loadSessions = () => 1;
-      any.claudeHandler.isResumeHeldAfterUncleanExit = () => true;
-      handler.loadSavedSessions({ hostRebooted: true });
+    it('work that an unclean end of the bot left is told, not started; what the boot resumes is not told', async () => {
+      session.followUp = { reason: REASON, at: 1, by: 'U_OWNER', handledAt: 2, cut: true };
+      others = [
+        ['C9:9', { followUp: { reason: 'x', at: 1, handledAt: 2, cut: true }, channelId: 'C9', threadTs: '9' }],
+      ];
+      any.claudeHandler.getCrashRecoveredSessions = () => [{ sessionKey: 'C9:9', shouldAutoResume: true }];
+      expect(handler.tellLeftWork()).toBe(1);
       sweep();
       await wait();
+      expect(notices).toEqual([expect.stringContaining(REASON)]);
       expect(turns).toHaveLength(0);
-      // What the next boot reads.
-      session = { ...session, followUp: saved.followUp };
-      any.claudeHandler.isResumeHeldAfterUncleanExit = () => false;
-      handler.loadSavedSessions();
-      await wait();
-      expect(turns).toHaveLength(0);
+      expect(handler.tellLeftWork()).toBe(0);
     });
 
     it('what the boot is about to resume is left to it; the rest need not wait for its notices', async () => {
       session.followUp = { reason: REASON, at: 1, by: 'U_OWNER' };
       onTurn = () => void summary();
-      any.claudeHandler.getCrashRecoveredSessions = () => [{ sessionKey: KEY }];
+      any.claudeHandler.getCrashRecoveredSessions = () => [{ sessionKey: KEY, shouldAutoResume: true }];
       let recovering = true;
       stopSweep = handler.startUnfinishedWorkSweep(2, () => recovering);
       await wait();
@@ -910,44 +978,47 @@ describe('SlackHandler — work a summary left unfinished', () => {
       recovering = false;
       await wait();
       expect(handed).toHaveLength(1);
-      // An idle one starts meanwhile.
+      // An idle one starts meanwhile, though the stop stamped it too.
       stopSweep();
       session.followUp = { reason: REASON, at: 2, by: 'U_OWNER' };
-      any.claudeHandler.getCrashRecoveredSessions = () => [{ sessionKey: 'C9:9' }];
+      any.claudeHandler.getCrashRecoveredSessions = () => [{ sessionKey: KEY, shouldAutoResume: false }];
       stopSweep = handler.startUnfinishedWorkSweep(2, () => true);
       await wait();
       expect(handed).toHaveLength(2);
     });
 
-    it('withdraws such a question also when its number never reached the verdict', () => {
-      const retract = vi.fn(async () => undefined);
-      any.streamExecutor.retractHostQuestion = retract;
-      session.followUp = { reason: REASON, at: 1 };
-      session.actionPanel = {
-        pendingQuestion: { hostTurnId: 'host:k:3', questions: [{ id: 'follow-up-next' }] },
-        waitingForChoice: true,
-      };
-      const goal = { hostTurnId: 'host:k:4', questions: [{ id: 'goal-stall' }] };
-      others = [['C9:9', { channelId: 'C9', threadTs: '9', actionPanel: { pendingQuestion: goal } }]];
-      expect(handler.retireFollowUpQuestions()).toBe(1);
-      expect(retract.mock.calls).toEqual([[KEY, 'host:k:3']]);
-    });
-
     it('withdraws the question an older version left open, says so, and starts nothing for it', async () => {
       const retract = vi.fn(async () => undefined);
       any.streamExecutor.retractHostQuestion = retract;
-      session.followUp = { reason: REASON, at: 1, handledAt: 2, questionTurnId: 'host:k:1' };
-      session.actionPanel = { pendingChoice: { turnId: 'host:k:1' }, waitingForChoice: true };
-      // Its own question is closed already; what is open there is another one.
-      const asked = { followUp: { reason: 'x', at: 1, questionTurnId: 'host:k:2' }, channelId: 'C9', threadTs: '9' };
-      others = [['C9:9', { ...asked, actionPanel: { pendingChoice: { turnId: 'model:7' } } }]];
-      expect(handler.retireFollowUpQuestions()).toBe(1);
+      const question = { questions: [{ id: 'follow-up-next' }] };
+      const old = { reason: REASON, at: 1, handledAt: 2 };
+      session.followUp = old;
+      // Saved whole.
+      session.actionPanel = {
+        pendingChoice: { turnId: 'host:k:1', question },
+        pendingQuestion: { ...question, hostTurnId: 'host:k:1' },
+        waitingForChoice: true,
+      };
+      const at = (ts: string, actionPanel: object): [string, any] => [
+        `C9:${ts}`,
+        { channelId: 'C9', threadTs: ts, followUp: { ...old }, actionPanel },
+      ];
+      others = [
+        // The bot died after the form, or after the question, was saved.
+        at('1', { pendingChoice: { turnId: 'host:k:2', question }, waitingForChoice: true }),
+        at('2', { pendingQuestion: { ...question, hostTurnId: 'host:k:3' } }),
+        // Another question of the host's, and one of the model's.
+        at('3', { pendingQuestion: { questions: [{ id: 'goal-stall' }], hostTurnId: 'host:k:4' } }),
+        at('4', { pendingChoice: { turnId: 'model:7', question: { question: 'A or B?' } } }),
+      ];
+      expect(handler.tellLeftWork()).toBe(3);
       await settle();
-      expect(retract.mock.calls).toEqual([[KEY, 'host:k:1']]);
-      expect(notices).toHaveLength(1);
-      expect(notices[0]).toContain(REASON);
-      expect(session.followUp.questionTurnId).toBeUndefined();
-      expect(handler.retireFollowUpQuestions()).toBe(0);
+      expect(retract.mock.calls).toEqual([
+        [KEY, 'host:k:1'],
+        ['C9:1', 'host:k:2'],
+        ['C9:2', 'host:k:3'],
+      ]);
+      expect(notices).toHaveLength(3);
       sweep();
       await wait();
       expect(turns).toHaveLength(0);

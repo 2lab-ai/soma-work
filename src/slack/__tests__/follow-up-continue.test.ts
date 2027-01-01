@@ -5,23 +5,22 @@ import { describe, expect, it } from 'vitest';
 import { projectOrderRoute } from '../../projects/chat/order-route';
 import { cronJobOfTurn } from '../../session/cron-output';
 import {
-  FOLLOW_UP_MAX_REFUSALS,
   FOLLOW_UP_MAX_RUNS,
   FOLLOW_UP_SAME_REASON_RUNS,
   FOLLOW_UP_TURN_ROUTE,
   followUpTurnText,
   hasOpenVerdict,
+  isWord,
+  leftNotice,
   nextStep,
-  noteRunRefused,
+  noteRunCameBack,
   noteRunStarted,
   noteRunsEnded,
+  noteTurnFor,
   noteUserWord,
-  refusedNotice,
-  retiredQuestionNotice,
   runNotice,
   stopNotice,
   takeVerdict,
-  wordOf,
 } from '../follow-up-continue';
 import { applyFollowUp, releaseEsCard } from '../summary-service';
 
@@ -51,12 +50,14 @@ function idle(overrides: Record<string, any> = {}): any {
 }
 const next = (s: any, hostActs = false) => nextStep(s, { hostActs, now: NOW });
 
-/** One look of the host: the run it would start, or the end it would tell. */
-function look(s: any): 'run' | 'told' | 'quiet' | undefined {
+/** One look of the host: the run it would start (its turn takes the verdict), the end it would tell, or work it leaves. */
+function look(s: any): 'run' | 'told' | 'quiet' | 'left' | undefined {
   const step = next(s);
   if (!step) return undefined;
-  if ('stop' in step) return noteRunsEnded(s, step, NOW) ? 'told' : 'quiet';
-  noteRunStarted(s, step, NOW);
+  if ('leave' in step) return 'left';
+  if ('stop' in step) return noteRunsEnded(s, step) ? 'told' : 'quiet';
+  noteRunStarted(s, step);
+  takeVerdict(s);
   return 'run';
 }
 /** The turn's Executive Summary left `reason` (or nothing) unfinished. */
@@ -66,9 +67,9 @@ const summary = (s: any, reason?: string, by = 'U1') =>
 describe('a stopped, unfinished task', () => {
   it('goes on, once per verdict', () => {
     const s = idle();
-    expect(next(s)).toEqual({ run: 1, same: 0, reason: REASON, by: 'U1' });
+    expect(next(s)).toEqual({ run: 1, same: 0, reason: REASON });
     expect(look(s)).toBe('run');
-    expect(s.followUp.handledAt).toBe(NOW);
+    expect(s.followUp.handledAt).toEqual(expect.any(Number));
     expect(look(s)).toBeUndefined();
   });
 
@@ -83,16 +84,25 @@ describe('a stopped, unfinished task', () => {
     expect(look(s)).toBeUndefined();
   });
 
-  it('runs as whoever’s turn left the work, and a verdict that names nobody starts nothing', () => {
-    const s = idle({ followUp: undefined });
-    summary(s, REASON, 'U_GUEST');
-    expect(next(s)).toMatchObject({ by: 'U_GUEST' });
+  it('only the owner’s own work: nothing runs with their rights for someone else', () => {
+    // The turn that left it was a guest's, or the host resumed the guest's turn as the owner.
+    const guests = idle({ followUp: undefined });
+    summary(guests, REASON, 'U_GUEST');
+    expect(next(guests)).toEqual({ leave: 'other', reason: REASON });
+    expect(next(idle({ autoContinue: { since: WORD, runs: 0, by: 'U_GUEST' } }))).toMatchObject({ leave: 'other' });
+    expect(next(idle({ autoContinue: { since: WORD, runs: 0, by: 'U1' } }))).toMatchObject({ run: 1 });
     // A verdict of an older version, or a writer that does not know its turn: never the owner by default.
     for (const by of [undefined, '']) {
-      s.followUp = { reason: REASON, at: 1, by };
+      const s = idle({ followUp: { reason: REASON, at: 1, by } });
       expect(hasOpenVerdict(s)).toBe(false);
       expect(next(s)).toBeUndefined();
     }
+  });
+
+  it('nor an epic’s child: its epic goes on with it', () => {
+    expect(next(idle({ parentTaskId: 'task-1' }))).toEqual({ leave: 'epic', reason: REASON });
+    // What it asks a person is not the epic's to answer.
+    expect(next(idle({ parentTaskId: 'task-1', actionPanel: { waitingForChoice: true } }))).toBeUndefined();
   });
 });
 
@@ -150,9 +160,12 @@ describe('it does not repeat for ever', () => {
 
   it('a word is a person’s own, one the project’s chat passes on, or their cron job’s fire — nothing else', () => {
     const user = 'U1';
-    expect(wordOf({ user, saidBy: user })).toBe(user);
-    expect(wordOf({ user, routeContext: projectOrderRoute({ id: 'o-1', title: '' }) })).toBe(user);
-    expect(wordOf({ user, synthetic: true, routeContext: { cronFire: true } })).toBe(user);
+    for (const event of [
+      { user, saidBy: user },
+      { user, routeContext: projectOrderRoute({ id: 'o-1', title: '' }) },
+      { user, synthetic: true, routeContext: { cronFire: true } },
+    ])
+      expect(isWord(event)).toBe(true);
     for (const event of [
       { user },
       { user, routeContext: projectOrderRoute({ id: 'o-1', title: '', own: true }) },
@@ -160,7 +173,34 @@ describe('it does not repeat for ever', () => {
       { user, saidBy: user, routeContext: { hostTurn: true } },
       { user, synthetic: true, routeContext: FOLLOW_UP_TURN_ROUTE },
     ])
-      expect(wordOf(event)).toBeUndefined();
+      expect(isWord(event)).toBe(false);
+  });
+
+  it('a goal a person added is their word as its first turn starts; one nobody signed, or another goal’s, is not', () => {
+    const after = (goal: object, goalOpeningId = 'g1') => {
+      const s = idle({ goal, autoContinue: { since: WORD, runs: 3, reason: 'x', same: 1 } });
+      noteTurnFor(s, { user: 'U1', routeContext: { goalOpeningId } }, NOW);
+      return s.autoContinue.runs;
+    };
+    expect(after({ goalId: 'g1', signedBy: 'U1' })).toBe(0);
+    expect(after({ goalId: 'g1' })).toBe(3);
+    expect(after({ goalId: 'g2', signedBy: 'U1' })).toBe(3);
+  });
+
+  it('whose work it is: whoever wrote last, signed or not; a host turn carries on what was there', () => {
+    const s = idle({ autoContinue: undefined });
+    const count = { since: 0, runs: 3, reason: 'x', same: 1 };
+    const after = (event: object) => {
+      s.autoContinue = { ...count, by: 'U1' };
+      noteTurnFor(s, event, NOW);
+      return s.autoContinue;
+    };
+    expect(after({ user: 'U2', saidBy: 'U2' })).toEqual({ since: NOW, runs: 0, by: 'U2' });
+    // An instruction the project's chat gave by itself, for a guest: their work, no new count.
+    expect(after({ user: 'U2', routeContext: { userTaskSameWorkOk: true } })).toEqual({ ...count, by: 'U2' });
+    // An emergency compaction replays a guest's words as the owner.
+    expect(after({ user: 'U1', saidBy: 'U2' })).toMatchObject({ by: 'U2' });
+    expect(after({ user: 'U2', synthetic: true, routeContext: FOLLOW_UP_TURN_ROUTE })).toEqual({ ...count, by: 'U1' });
   });
 
   it('the second run for one reason is told that the first came back with it', () => {
@@ -168,16 +208,13 @@ describe('it does not repeat for ever', () => {
     expect(followUpTurnText({ reason: REASON, run: 2, same: 1 })).toMatch(/same reason/i);
   });
 
-  it('a run refused before the model had it is tried again, and the thread is told after the last try', () => {
+  it('a run that failed comes back with its reason, and counts', () => {
     const s = idle();
-    for (let i = 1; i < FOLLOW_UP_MAX_REFUSALS; i++) {
-      takeVerdict(s, NOW); // its own message took it, on the way
-      expect(noteRunRefused(s, NOW)).toBe(false);
-      expect(next(s)).toMatchObject({ run: 1 });
-    }
-    expect(noteRunRefused(s, NOW)).toBe(true);
-    expect(next(s)).toBeUndefined();
-    expect(s.autoContinue.runs).toBe(0);
+    expect(look(s)).toBe('run');
+    expect(noteRunCameBack(s)).toBe(true);
+    expect(look(s)).toBe('run');
+    expect(noteRunCameBack(s)).toBe(true);
+    expect(look(s)).toBe('told');
   });
 });
 
@@ -308,20 +345,19 @@ describe('what holds it', () => {
 describe('the verdict', () => {
   it('a turn that starts takes it; the person’s word also starts the count again', () => {
     const s = idle({ autoContinue: { since: WORD, runs: 2 } });
-    expect(takeVerdict(s, NOW)).toBe(true);
-    expect(takeVerdict(s, NOW + 1)).toBe(false);
-    expect(s.followUp.handledAt).toBe(NOW);
+    expect(takeVerdict(s)).toBe(true);
+    expect(takeVerdict(s)).toBe(false);
     expect(s.autoContinue).toEqual({ since: WORD, runs: 2 });
     noteUserWord(s, NOW + 2);
     expect(s.autoContinue).toEqual({ since: NOW + 2, runs: 0 });
     for (const none of [undefined, {}]) {
-      expect(takeVerdict(none, NOW)).toBe(false);
+      expect(takeVerdict(none)).toBe(false);
       noteUserWord(none, NOW);
     }
   });
 
   it('the same reason again is a new verdict: it keeps its time, and is open again', () => {
-    const s: any = { followUp: { reason: REASON, at: 1000, by: 'U1', handledAt: 2000, refused: 1 } };
+    const s: any = { followUp: { reason: REASON, at: 1000, by: 'U1', handledAt: 2000 } };
     summary(s, REASON, 'U2');
     expect(s.followUp).toEqual({ reason: REASON, at: 1000, by: 'U2' });
   });
@@ -335,15 +371,14 @@ describe('the verdict', () => {
 });
 
 describe('the notices', () => {
-  const step = { run: 2, same: 0, reason: 'PR #12 열림 — 머지에 메인테이너 승인이 필요', by: 'U1' };
+  const step = { run: 2, same: 0, reason: 'PR #12 열림 — 머지에 메인테이너 승인이 필요' };
 
   it('ping no one the reason names', () => {
     const naming = 'PR #12 waits on <!subteam^S0000000001|grp>, ask <@U0000000001> or <!here>';
     for (const text of [
       runNotice('ko', { ...step, reason: naming }),
       stopNotice('ko', { stop: true, runs: 2, reason: naming }),
-      refusedNotice('ko', naming),
-      retiredQuestionNotice('ko', naming),
+      leftNotice('ko', naming),
     ]) {
       expect(text).not.toMatch(/<[!@]/);
       expect(text.replace(/\u200B/g, '')).toContain(naming);
@@ -357,8 +392,7 @@ describe('the notices', () => {
       runNotice('en', step),
       stopNotice('en', { stop: true, runs: 2, reason: step.reason }),
       stopNotice('en', { stop: true, runs: 2, reason: step.reason, openTask: '키 켜기' }),
-      refusedNotice('en', step.reason),
-      retiredQuestionNotice('en', step.reason),
+      leftNotice('en', step.reason),
     ]) {
       expect(text).toContain(step.reason);
       expect(text.replace(step.reason, '').replace('키 켜기', '')).not.toMatch(/[가-힣]/);
