@@ -31,7 +31,8 @@ export const PROJECT_STRIP_CSS = String.raw`
 .ps-now[data-tone="done"] i { background: var(--st-done); }
 .ps-now[data-tone="fail"] i { background: var(--st-fail); }
 .ps-now span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ps-now em { flex: none; font-style: normal; font-size: 11.5px; color: var(--ib-muted); }
+.ps-now em { flex: none; font-style: normal; font-size: 12px; color: var(--ib-muted); }
+@media (pointer: coarse) { .ps-head a { padding: 11px 8px; } .ps-top strong { font-size: 15px; } .ps-counts, .ps-now { font-size: 13px; } }
 @media (hover: hover) and (pointer: fine) { .ps-card:hover { border-color: var(--ib-muted); } .ps-head a:hover { background: var(--ib-pill); color: var(--ib-text); } }
 @media (max-width: 640px) { .ps-cards { display: flex; overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 4px; } .ps-cards > li { flex: 0 0 82%; scroll-snap-align: start; } }
 `;
@@ -40,6 +41,9 @@ export const PROJECT_STRIP_JS = String.raw`
 // ── 프로젝트 strip (dashboard-projects-client.ts) ──
 var PS_SHOWN = 6;
 var PS_NOW = { answer: ['wait', '답 필요'], review: ['done', '검토'], running: ['run', '진행 중'], queued: ['idle', '차례 기다림'], failed: ['fail', '실패로 멈춤'], interrupted: ['fail', '중단됨'] };
+// Where the capacity tiles stand one under the other (dashboard.ts .cap-tiles) they would push the projects off the
+// screen: there the projects come first, for the eye and for the keys.
+var PS_STACKED = typeof matchMedia === 'function' ? matchMedia('(max-width: 839px)') : null;
 var _ps = { on: false, socket: null, tries: 0, timer: null, poll: null, html: '' };
 // What asks something of the viewer comes first, then the last used.
 function psOrder(projects) {
@@ -63,11 +67,25 @@ function psCardHtml(p) {
   return '<li><a class="ps-card" href="/dashboard/projects/' + escAttr(encodeURIComponent(p.id)) + '"><span class="ps-top"><strong title="' + escAttr(p.name) + '">' + esc(p.name) + '</strong>' + who + '</span>'
     + '<span class="ps-counts">' + (counts || '<span>지금 하는 작업 없음</span>') + '</span>' + now + '</a></li>';
 }
+function psPlace() {
+  var box = document.getElementById('project-strip');
+  var cap = document.getElementById('cap-row');
+  if (!box || !cap || !PS_STACKED) return;
+  var first = !!(box.compareDocumentPosition(cap) & 4);
+  if (PS_STACKED.matches === first) return;
+  // The browser forgets the focus of what is moved.
+  var at = box.contains(document.activeElement) ? document.activeElement : null;
+  if (PS_STACKED.matches) cap.before(box);
+  else cap.after(box);
+  if (at) at.focus({ preventScroll: true });
+}
+if (PS_STACKED && PS_STACKED.addEventListener) PS_STACKED.addEventListener('change', psPlace);
 function psPaint(view) {
   var box = document.getElementById('project-strip');
   var list = document.getElementById('project-strip-cards');
   if (!box || !list) return;
   var projects = psOrder((view && view.projects) || []);
+  psPlace();
   box.hidden = !projects.length;
   var html = projects.slice(0, PS_SHOWN).map(psCardHtml).join('');
   // A push that changes nothing leaves the focus where it is.

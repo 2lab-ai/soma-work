@@ -373,7 +373,7 @@ function chPaint() {
     rows.push(p.by === 'person' ? { k: p.id, h: chPerson(p), c: 'ch-post is-person' + (p.mine ? ' is-mine' : '') } : { k: p.id, h: chProject(p), c: 'ch-post' });
   }
   for (i = 0; i < _ch.sending.length; i++) rows.push({ k: 'send:' + _ch.sending[i].id, h: chSending(_ch.sending[i]), c: 'ch-post is-person is-mine' });
-  if (_ch.busy) rows.push({ k: 'reply', h: chWriting(), c: 'ch-post' });
+  if (_ch.busy) rows.push({ k: 'reply ' + _ch.busy.turn, h: chWriting(), c: 'ch-post' });
   var newest = rows.length ? rows[rows.length - 1].k : '';
   pjPaintRows(pjEl('ch-posts'), rows);
   pjShow('ch-loading', !_ch.loaded);
@@ -411,7 +411,7 @@ function chPaintField() {
     camera: true,
     voice: false,
     hint: true,
-    minRows: 2,
+    minRows: PP_ROOMY.matches ? 2 : 1,
     maxRows: 8,
     disabled: ppArchived() ? '보관한 프로젝트에는 말할 수 없습니다' : false,
   };
@@ -454,13 +454,7 @@ function chInit() {
     chSay(e.detail.text, e.detail.files);
   });
   box.addEventListener('ui-input', function () { chNote('', ''); chKeepText(); });
-  var list = pjEl('ch-scroll');
-  list.addEventListener('scroll', function () {
-    _ch.follow = list.scrollHeight - list.scrollTop - list.clientHeight < CH_NEAR;
-    if (_ch.follow) pjShow('ch-down', false);
-  }, { passive: true });
-  // Pictures and fonts come later than the words.
-  if (window.ResizeObserver) new ResizeObserver(function () { if (_ch.follow) chEnd(); }).observe(pjEl('ch-posts'));
+  pjFollow(_ch, pjEl('ch-scroll'), pjEl('ch-posts'), CH_NEAR, chEnd, 'ch-down');
   var lib = pjEl('ch-posts').getAttribute('data-md');
   if (lib) import(lib).then(function (md) { _ch.md = md; chPaint(); tsPaint(); }).catch(function () {});
   chRead();

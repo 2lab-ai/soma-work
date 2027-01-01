@@ -162,6 +162,130 @@ function pjPaint(el, html) {
   });
   return true;
 }
+// The first character of an element that is not above this height, and where its line begins: what is said further down,
+// or how wide the lines are, does not change which one it is. None: what is in sight there is no words.
+function pjCharAt(el, top) {
+  var n = 0;
+  var line = null;
+  var range = document.createRange();
+  function box(text, from, to) {
+    range.setStart(text, from);
+    range.setEnd(text, to);
+    return range.getBoundingClientRect();
+  }
+  (function into(node) {
+    for (var kid = node.firstChild; kid && line === null; kid = kid.nextSibling) {
+      if (kid.nodeType !== 1 && kid.nodeType !== 3) continue;
+      var all = kid.textContent.length;
+      var around = kid.nodeType === 1 ? kid.getBoundingClientRect() : box(kid, 0, all);
+      if (!around.height || around.bottom <= top) { n += all; continue; }
+      if (kid.nodeType === 1) { into(kid); continue; }
+      var from = 0;
+      for (var to = all - 1; from < to;) {
+        var mid = (from + to) >> 1;
+        if (box(kid, 0, mid + 1).bottom > top) to = mid;
+        else from = mid + 1;
+      }
+      n += from;
+      line = box(kid, from, from + 1).top;
+    }
+  })(el);
+  return line === null ? null : { n: n, off: line - top };
+}
+function pjCharTop(el, n) {
+  var texts = document.createTreeWalker(el, 4);
+  for (var text = texts.nextNode(); text; text = texts.nextNode()) {
+    if (n < text.length) {
+      var range = document.createRange();
+      range.setStart(text, n);
+      range.setEnd(text, n + 1);
+      var box = range.getBoundingClientRect();
+      return box.height ? box.top : null;
+    }
+    n -= text.length;
+  }
+  return null;
+}
+// What is read in a conversation: its posts, and what stands under them, as a question to answer.
+function pjParts(posts) {
+  var parts = Array.prototype.slice.call(posts.children);
+  for (var el = posts.nextElementSibling; el; el = el.nextElementSibling) if (!el.hidden) parts.push(el);
+  return parts;
+}
+function pjPartKey(el) {
+  return el.getAttribute('data-k') || el.id + ' ' + (el._pjHtml || '');
+}
+// Where someone reads: the first part that is in sight, and the words of it that are at the top. Of one without words
+// there, as a picture, the share of it that is above.
+function pjReadAt(list, posts) {
+  var top = list.getBoundingClientRect().top;
+  var parts = pjParts(posts);
+  for (var i = 0; i < parts.length; i++) {
+    var box = parts[i].getBoundingClientRect();
+    if (!box.height || box.bottom <= top) continue;
+    var off = box.top - top;
+    return { k: pjPartKey(parts[i]), off: off, above: off < 0 ? -off / box.height : 0, words: off < 0 ? pjCharAt(parts[i], top) : null };
+  }
+  return null;
+}
+// Whether it is there still.
+function pjReadOn(list, posts, place) {
+  var part = pjParts(posts).filter(function (el) { return pjPartKey(el) === place.k; })[0];
+  if (!part) return false;
+  var top = list.getBoundingClientRect().top;
+  var line = place.words ? pjCharTop(part, place.words.n) : null;
+  var box = part.getBoundingClientRect();
+  list.scrollTop += line !== null ? line - top - place.words.off : box.top - top - (place.above ? -place.above * box.height : place.off);
+  return true;
+}
+// A conversation in its place on the page. Whoever is at its end stays there while more is said, or while the place gets
+// smaller; whoever reads further up keeps the words they read, also when the page is folded and unfolded again.
+// state.follow: which of the two.
+var PJ_HAND_MS = 300;
+function pjFollow(state, list, posts, near, end, down) {
+  var size = null;
+  var place = null; // where they read, by their own last move
+  var put = null; // where the page itself has just put the list: its scroll is nobody's choice
+  var last = 0;
+  var hand = 0;
+  function now() { return list.clientWidth + ' ' + list.clientHeight; }
+  // The page was folded or unfolded, and the browser moved the list: nobody has chosen another place. Unless they have,
+  // just now; and what had to move, as there is not so much of it any more, was not moved by them either.
+  function moved() {
+    if (size === null || size === now()) return false;
+    var most = list.scrollHeight - list.clientHeight;
+    return Date.now() - hand > PJ_HAND_MS || (last > most && list.scrollTop >= most - 1);
+  }
+  ['wheel', 'touchmove', 'keydown'].forEach(function (move) {
+    list.addEventListener(move, function () { hand = Date.now(); }, { passive: true });
+  });
+  list.addEventListener('scroll', function () {
+    if (!list.clientHeight || list.scrollTop === put || moved()) return;
+    put = null;
+    last = list.scrollTop;
+    state.follow = list.scrollHeight - list.scrollTop - list.clientHeight < near;
+    place = state.follow ? null : pjReadAt(list, posts);
+    if (state.follow) pjShow(down, false);
+  }, { passive: true });
+  if (!window.ResizeObserver) return;
+  // Pictures and fonts come later than the words.
+  var changed = new ResizeObserver(function () {
+    var was = size;
+    size = now();
+    // Behind another tab.
+    if (!list.clientHeight) return;
+    if (state.follow) { end(); return; }
+    if (!place) return;
+    // More was said: what they read is where it was, and may be part of another post now, as an answer that is done.
+    if (was === size) { if (put === null) place = pjReadAt(list, posts); return; }
+    // What they read is gone, as an answer that was being written is when it is done: the newest is the nearest to it.
+    if (!pjReadOn(list, posts, place)) { state.follow = true; end(); return; }
+    put = last = list.scrollTop;
+  });
+  changed.observe(posts);
+  changed.observe(list);
+}
+
 // A list by key: rows = [{ k, h, c }] (key, html, class). A row whose html did not change keeps its element, with an
 // open editor and what is typed in it.
 function pjPaintRows(list, rows) {
