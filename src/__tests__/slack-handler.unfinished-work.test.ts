@@ -575,6 +575,25 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(handed).toHaveLength(0);
   });
 
+  it('… nor does one between a run that failed and the end of its chain, which voids the warning', async () => {
+    const between = any.sweepSteerBucketsIfIdle.bind(handler);
+    let looked = false;
+    any.sweepSteerBucketsIfIdle = async (key: string) => {
+      looked ||= hasOpenVerdict(session) && !handler.isFollowupTurnBusy(KEY);
+      await new Promise((r) => setTimeout(r, 20));
+      return between(key);
+    };
+    onTurn = () => {
+      summary(REASON);
+      throw new Error('boom');
+    };
+    sweep();
+    await send().catch(() => undefined);
+    await wait();
+    expect(looked).toBe(true);
+    expect(handed).toHaveLength(0);
+  });
+
   it('a host wake that finishes what the verdict waited for is not followed by a run for the old reason', async () => {
     let acts = true;
     handler.setGoalLoopActingProbe(() => acts);

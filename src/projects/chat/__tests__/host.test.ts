@@ -127,6 +127,9 @@ describe('a new task', () => {
     });
     expect(started[0].prompt).toContain('paint the rocket');
     expect(deps.launched).toHaveBeenCalledWith('k1');
+    // One the chat gives by itself says so: it is no person's word to the task.
+    await createChatHost(deps).startTask(project, { ...order(), own: true }, [], goes);
+    expect(started.map(({ projectOrder }: any) => projectOrder.own)).toEqual([undefined, true]);
   });
 
   it('in the person’s usual channel when the project’s open one is not theirs; never when that one is private', async () => {
@@ -185,9 +188,6 @@ describe('a task that is there', () => {
       text: again.text,
       order: { id: again.id, title: 'Paint it', letInBy: OWNER },
     });
-    // One the chat gives by itself says so: it is no person's word to the task.
-    await createChatHost(deps).sendToTask(project, { ...again, own: true }, []);
-    expect(sent.map(({ order: { own } }: any) => own)).toEqual([undefined, true]);
   });
 
   it('that did not take it, or is not there any more, is a refusal', async () => {
