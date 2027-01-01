@@ -602,6 +602,7 @@ describe('a turn stopped between the node’s dial and its first message', () =>
     expect(exits).toEqual([]);
     if (how === 'a kill') child.kill('SIGTERM');
     else stop.abort();
+    await Promise.resolve();
     expect(exits).toEqual([[null, 'SIGTERM']]);
     expect(child.exitConfirmed).toBe(true);
     expect(closes).toMatchObject([{ neverOpened: true }]); // the conversation copy keeps its proof

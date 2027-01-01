@@ -228,7 +228,7 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
     // would reach the node after it, and the CLI could have started in between (#1768).
     if (this.channel.neverOpened === true) {
       this.wasKilled = true;
-      this.finish(null, signal);
+      this.finish(null, signal, true);
       return true;
     }
     const sent = this.channel.send({ type: 'kill', signal });
@@ -290,7 +290,8 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
     this.finish(null, null);
   }
 
-  private finish(code: number | null, signal: NodeJS.Signals | null): void {
+  /** `later`: whoever made this process may not listen yet (a registry that drains kills it as it is tracked). */
+  private finish(code: number | null, signal: NodeJS.Signals | null, later = false): void {
     if (this.exited) return;
     // Decided before the exit is emitted — the registry reads `exitConfirmed` on it: a channel that never opened
     // delivered nothing, the spawn neither, so nothing ran on the node (review round 2 of #1549: an unanswered SIGKILL
@@ -304,7 +305,8 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
     const tail = this.stderrDecoder.end();
     if (tail) this.onStderr?.(tail);
     this.stdout.push(null);
-    this.emit('exit', code, signal);
+    if (later) queueMicrotask(() => this.emit('exit', code, signal));
+    else this.emit('exit', code, signal);
     this.channel.close('exited');
   }
 }

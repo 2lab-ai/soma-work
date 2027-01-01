@@ -279,6 +279,7 @@ describe('a SIGKILL deadline that runs out before the channel opened (P1 ①, re
       return { child, exits, errors, open };
     }
     async function nothingGoesOut(turn: ReturnType<typeof waiting>) {
+      await Promise.resolve();
       expect(turn.exits).toEqual([[null, 'SIGTERM']]);
       expect(turn.errors).toEqual([]);
       expect(turn.child.killed).toBe(true);
@@ -294,6 +295,18 @@ describe('a SIGKILL deadline that runs out before the channel opened (P1 ①, re
       const turn = waiting();
       expect(turn.child.kill('SIGTERM')).toBe(true);
       await nothingGoesOut(turn);
+    });
+
+    // Bot review of #1768 at d774c3ff: the SDK listens once the spawn hook has returned, and waits for an exit it missed.
+    it('by a registry that drains, as the process is made: who listens from the next step on hears its end', async () => {
+      await getClaudeChildProcessRegistry().drain();
+      const turn = waiting();
+      expect([turn.child.killed, turn.child.signalCode]).toEqual([true, 'SIGKILL']);
+      const heard: unknown[] = [];
+      turn.child.on('exit', (...args: unknown[]) => heard.push(args));
+      await Promise.resolve();
+      expect(heard).toEqual([[null, 'SIGKILL']]);
+      expect(getClaudeChildProcessRegistry().hasLiveChildFor(SESSION)).toBe(false);
     });
 
     it('by the turn’s own abort, which comes before the SDK’s signal', async () => {

@@ -554,6 +554,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     await opening; // the node has dialled, and nothing of it was read since
     expect(channel.neverOpened).toBe(true);
     stop.abort();
+    await Promise.resolve();
     expect(exits).toEqual([[null, 'SIGTERM']]);
     const next = await startEchoTurn('next', 'thread');
     next.input('line-1');
