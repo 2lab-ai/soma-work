@@ -373,7 +373,7 @@ function chPaint() {
     rows.push(p.by === 'person' ? { k: p.id, h: chPerson(p), c: 'ch-post is-person' + (p.mine ? ' is-mine' : '') } : { k: p.id, h: chProject(p), c: 'ch-post' });
   }
   for (i = 0; i < _ch.sending.length; i++) rows.push({ k: 'send:' + _ch.sending[i].id, h: chSending(_ch.sending[i]), c: 'ch-post is-person is-mine' });
-  if (_ch.busy) rows.push({ k: 'reply', h: chWriting(), c: 'ch-post' });
+  if (_ch.busy) rows.push({ k: 'reply ' + _ch.busy.turn, h: chWriting(), c: 'ch-post' });
   var newest = rows.length ? rows[rows.length - 1].k : '';
   pjPaintRows(pjEl('ch-posts'), rows);
   pjShow('ch-loading', !_ch.loaded);
