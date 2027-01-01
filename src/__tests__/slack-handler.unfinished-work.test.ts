@@ -356,20 +356,40 @@ describe('SlackHandler — work a summary left unfinished', () => {
   it('a person who stops it on its way ends it there: that is the end who waits hears', async () => {
     const ended = waits();
     onTurn = () => void summary(REASON);
-    beforeModel = (text) => {
-      if (!text.startsWith('[unfinished-work')) return;
-      // On the board it is running meanwhile.
-      goesOn.push(handler.unfinishedWorkGoesOn(KEY));
-      any.noteSessionStop(KEY, 'user-stop');
-      throw new Error('stopped');
+    let prepared = () => {};
+    const { initialize } = any.sessionInitializer;
+    any.sessionInitializer.initialize = async (event: any) => {
+      if (String(event.text).startsWith('[unfinished-work')) await new Promise<void>((resolve) => (prepared = resolve));
+      return initialize(event);
     };
-    const goesOn: boolean[] = [];
     sweep();
     await send();
     await wait();
-    expect(goesOn).toEqual([true]);
+    // Its turn is being prepared: on the board it is running.
     expect(handed).toHaveLength(1);
-    expect(ended).toHaveBeenCalledTimes(1);
+    expect(handler.unfinishedWorkGoesOn(KEY)).toBe(true);
+    any.noteSessionStop(KEY, 'user-stop');
+    prepared();
+    await wait();
+    expect(turns).toHaveLength(1);
+    expect(handed).toHaveLength(1);
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'interrupted', reason: 'user-stop' }]]);
+  });
+
+  it('a card closed while its run is prepared: no new task is made for it, and the thread is told nothing', async () => {
+    session.taskId = 'task-1';
+    const { initialize } = any.sessionInitializer;
+    any.sessionInitializer.initialize = async (event: any) => ({
+      ...(await initialize(event)),
+      // As the initializer does when the message's task is gone.
+      ...(event.meantFor?.task === 'task-1' ? { halted: true, outdated: true } : {}),
+    });
+    onTurn = () => void summary(REASON);
+    await send();
+    await settle();
+    expect(handed).toHaveLength(1);
+    expect(turns).toHaveLength(1);
+    expect(notices).toEqual([expect.stringMatching(/^▶️/)]);
   });
 
   it('the board is drawn anew as the last run’s chain ends: until then its card stood in RUNNING', async () => {
@@ -686,6 +706,47 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(turns.join('\n')).not.toContain('머지는 하지 말고');
   });
 
+  it('a look while a message is being prepared tells nothing: its turn takes the warning', async () => {
+    const ended = waits();
+    let prepared = () => {};
+    const { initialize } = any.sessionInitializer;
+    any.sessionInitializer.initialize = async (event: any) => {
+      await new Promise<void>((resolve) => (prepared = resolve));
+      return initialize(event);
+    };
+    const sent = send();
+    await settle();
+    // A guest's late summary lands meanwhile.
+    summary(REASON, 'U_GUEST');
+    sweep();
+    await wait();
+    expect(notices).toEqual([]);
+    expect(ended).not.toHaveBeenCalled();
+    prepared();
+    await sent;
+    await wait();
+    expect(turns).toHaveLength(1);
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
+  });
+
+  it('words typed into the running turn say whose work it is from here, too', async () => {
+    const by: string[] = [];
+    any.claudeHandler.steerTurn = () => true;
+    onTurn = async (n) => {
+      if (n > 1) return;
+      // An agent's mail runs as the owner; then the owner speaks, then a guest.
+      session.autoContinue.by = 'other';
+      session.executiveSummary = { tldr: ['x'], at: 1, source: 'es' };
+      await send({ text: '그거 말고 이거', ts: '333.1' });
+      by.push(session.autoContinue.by);
+      await send({ text: '저도요', ts: '333.2', user: 'U_GUEST', saidBy: 'U_GUEST' });
+      by.push(session.autoContinue.by);
+    };
+    await send();
+    await settle();
+    expect(by).toEqual(['U_OWNER', 'U_GUEST']);
+  });
+
   describe('whose word starts the count again', () => {
     const before = { since: 5, runs: 10, reason: REASON, same: 0 };
     beforeEach(() => {
@@ -860,6 +921,18 @@ describe('SlackHandler — work a summary left unfinished', () => {
     await wait();
     expect(turns).toHaveLength(2);
     expect(handler.unfinishedWorkGoesOn(KEY)).toBe(true);
+  });
+
+  it('a queued message that is refused came after nobody: the end of the turn before it is told', async () => {
+    const ended = waits();
+    const queued = { user: 'U_OWNER', channel: 'C123', thread_ts: '111.222' };
+    any.authorizeFollowupDispatch = (_key: string, message: any) =>
+      message.text === 'no' ? { allowed: false, reason: 'another folder' } : { allowed: true };
+    onTurn = (n) => void (n === 1 && any.followupQueue.enqueue(KEY, { ...queued, ts: '222.8', text: 'no' }));
+    await send();
+    await settle();
+    expect(turns).toHaveLength(1);
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
   });
 
   it('a host wake that finishes what the verdict waited for is not followed by a run for the old reason', async () => {
@@ -1206,7 +1279,7 @@ describe('SlackHandler — work a summary left unfinished', () => {
       await send();
       await settle();
       // What the next process reads.
-      expect(saved.followUp.owed).toBe(true);
+      expect(saved.endOwed).toBe(true);
       session = structuredClone(saved);
       any.endsOwed.clear();
       const ended = waits();
@@ -1216,7 +1289,24 @@ describe('SlackHandler — work a summary left unfinished', () => {
       any.noteSessionStop(KEY, 'user-stop');
       await wait();
       expect(ended.mock.calls).toEqual([[KEY, { result: 'interrupted', reason: 'user-stop' }]]);
-      expect(session.followUp.owed).toBeUndefined();
+      expect(session.endOwed).toBeUndefined();
+    });
+
+    it('… also when they did so just before it; of a turn it cut the boot tells the end itself', async () => {
+      for (const [cut, told] of [
+        [[], 1],
+        [[{ sessionKey: KEY, shouldAutoResume: false }], 0],
+      ] as const) {
+        session = { ...session, endOwed: true, followUp: { reason: REASON, at: 1, by: 'U_OWNER', handledAt: 2 } };
+        any.endsOwed.clear();
+        any.claudeHandler.getCrashRecoveredSessions = () => cut;
+        const ended = waits();
+        stopSweep?.();
+        stopSweep = undefined;
+        sweep();
+        await wait();
+        expect(ended).toHaveBeenCalledTimes(told);
+      }
     });
 
     it('an open verdict is still open, and goes on', async () => {

@@ -220,7 +220,7 @@ const ACTIVE_KEY_BY_RESOURCE: Record<SessionResourceType, keyof SessionLinks> = 
 function restoreFollowUp(v: unknown): ConversationSession['followUp'] {
   if (!v || typeof v !== 'object') return undefined;
   // `askedAt`: a record from when the host asked what to do next — that question was this verdict's step.
-  const { reason, at, by, handledAt, askedAt, cut, owed } = v as Record<string, unknown>;
+  const { reason, at, by, handledAt, askedAt, cut } = v as Record<string, unknown>;
   if (typeof reason !== 'string' || reason.trim() === '' || typeof at !== 'number' || !Number.isFinite(at)) {
     return undefined;
   }
@@ -231,7 +231,6 @@ function restoreFollowUp(v: unknown): ConversationSession['followUp'] {
     ...(typeof by === 'string' && by ? { by } : {}),
     ...(handled !== undefined ? { handledAt: handled } : {}),
     ...(cut === true ? { cut: true as const } : {}),
-    ...(owed === true ? { owed: true as const } : {}),
   };
 }
 
@@ -391,6 +390,7 @@ interface SerializedSession {
   followUp?: ConversationSession['followUp'];
   /** The automatic runs on unfinished work (`src/slack/follow-up-continue.ts`). */
   autoContinue?: ConversationSession['autoContinue'];
+  endOwed?: ConversationSession['endOwed'];
   // Bot-initiated thread metadata
   threadModel?: 'user-initiated' | 'bot-initiated';
   threadRootTs?: string;
@@ -4226,6 +4226,7 @@ export class SessionRegistry {
             : undefined,
           followUp: session.followUp ? { ...session.followUp } : undefined,
           autoContinue: session.autoContinue ? { ...session.autoContinue } : undefined,
+          endOwed: session.endOwed,
           userActions: session.userActions?.length ? session.userActions.map((a) => ({ ...a })) : undefined,
           threadModel: session.threadModel,
           threadRootTs: session.threadRootTs,
@@ -4879,6 +4880,7 @@ export class SessionRegistry {
           executiveSummary: restoreExecutiveSummary(serialized.executiveSummary),
           followUp: restoreFollowUp(serialized.followUp),
           autoContinue: restoreAutoContinue(serialized.autoContinue),
+          endOwed: serialized.endOwed === true ? true : undefined,
           userActions: this.restoreUserActionsOf(serialized),
           threadModel: serialized.threadModel,
           threadRootTs: serialized.threadRootTs,

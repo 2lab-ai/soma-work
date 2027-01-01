@@ -397,7 +397,11 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       const conversationId = conversationOf(taskId);
       if (!conversationId) return [];
       const turns = (await deps.readTurns(conversationId)).filter(
-        (turn) => turn.role === 'user' && !turn.compact && !unfinishedRunOf(turn.rawContent),
+        // A person may quote such a run: their own words stay.
+        (turn) =>
+          turn.role === 'user' &&
+          !turn.compact &&
+          (turn.origin?.by === 'user' || unfinishedRunOf(turn.rawContent) === undefined),
       );
       return turns.slice(-SAID_SHOWN).map((turn) => ({
         at: turn.timestamp,

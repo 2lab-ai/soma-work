@@ -121,6 +121,17 @@ describe('pr-watch delivery to a personal node card (D5)', () => {
     d.stop();
   });
 
+  it('a pinned card whose node its owner removed runs nothing any more: nothing waits for it', async () => {
+    online = false;
+    setUserNodeDirectory({ ...directory, get: () => undefined });
+    const d = delivery();
+    await d.deliver('C1:5.0', '[pr-watch] CI failed on PR #1');
+    vi.advanceTimersByTime(300);
+    expect(injected).toEqual([]);
+    expect(d.waiting('C1:5.0')).toBe(false);
+    d.stop();
+  });
+
   it('golden: either switch off — the placed card’s message waits for the main slot as before', async () => {
     setRemoteNodesConfig(parseRemoteNodesConfig({ registration: true, publicUrl: 'https://soma.example.com' }));
     const d = delivery();

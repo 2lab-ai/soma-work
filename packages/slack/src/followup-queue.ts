@@ -407,12 +407,12 @@ function withEditAdminMode(message: MessageEvent, adminMode: boolean): MessageEv
 /**
  * #1533 (review R2 of #1553) — the host's admission of a node card's replay covers its words only: edited words are new
  * words, which go through the owner-approval gate (the gate also binds the admission to the words it was made for).
- * #1584 — nor do they do the cron job's work the replayed turn did.
+ * #1584 — nor do they do the cron job's work the replayed turn did, nor are they the words the project's chat passed on.
  */
 function withoutAdmittedReplay(message: MessageEvent): MessageEvent {
   const route = message.routeContext as Record<string, unknown> | undefined;
-  if (!route || !('admittedReplay' in route || 'cronJobId' in route)) return message;
-  const { admittedReplay: _admitted, cronJobId: _job, ...rest } = route;
+  if (!route || !('admittedReplay' in route || 'cronJobId' in route || 'personsOrder' in route)) return message;
+  const { admittedReplay: _admitted, cronJobId: _job, personsOrder: _order, ...rest } = route;
   const { routeContext: _route, ...others } = message;
   return Object.keys(rest).length > 0 ? ({ ...others, routeContext: rest } as MessageEvent) : (others as MessageEvent);
 }

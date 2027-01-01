@@ -128,9 +128,25 @@ describe('the follow-up survives a restart', () => {
   });
 
   it('an open one stays open, for whoever’s turn left it', () => {
-    const open = { reason: 'r', at: 5, by: 'U2', owed: true };
+    const open = { reason: 'r', at: 5, by: 'U2' };
     expect(restoreWith(open)?.followUp).toEqual(open);
     expect(restoreWith({ reason: 'r', at: 5, by: 7, cut: 'x' })?.followUp).toEqual({ reason: 'r', at: 5 });
+  });
+
+  it('that whoever waits is still to hear its end is kept apart from it: a new conversation has no warning, but owes it', () => {
+    const writer = new SessionRegistry();
+    const session = writer.createSession('U1', 'Tester', 'C1', '171.003');
+    session.sessionId = 'sess-3';
+    session.shutdownNotificationSent = true;
+    writer.setExecutiveSummary('C1', '171.003', BLOCKED);
+    session.endOwed = true;
+    writer.resetSessionContext('C1', '171.003');
+    session.sessionId = 'sess-4';
+    writer.saveSessions();
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    const back = reader.getSession('C1', '171.003');
+    expect([back?.endOwed, back?.followUp]).toEqual([true, undefined]);
   });
 
   it('… after a clean stop only: any other end may have cut the turn that left it. It is marked to be told, and saved so', () => {

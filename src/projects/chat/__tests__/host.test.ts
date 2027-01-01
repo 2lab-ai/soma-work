@@ -497,12 +497,21 @@ describe('what is known of a task', () => {
         rawContent: followUpTurnText({ reason: 'CI red', run: timestamp, same: 0 }),
         origin: { by: 'system' as const },
       })),
+      // … but a person who quotes one says what they write.
+      {
+        role: 'user',
+        timestamp: 6,
+        userId: OWNER,
+        rawContent: followUpTurnText({ reason: 'CI red', run: 4, same: 0 }),
+        origin: { by: 'user' },
+      },
     ]);
     const host = createChatHost(deps);
     expect(await host.lastAnswer('a')).toEqual({ text: 'All done.', clipped: false });
     expect(await host.lastSaid('a')).toEqual([
       { at: 1, by: `name of ${OWNER}`, text: 'paint it' },
       { at: 3, by: 'the bot', text: 'go on' },
+      { at: 6, by: `name of ${OWNER}`, text: expect.stringContaining('CI red') },
     ]);
     expect(await host.lastAnswer('nobody')).toBeUndefined();
   });

@@ -339,8 +339,7 @@ export interface ConversationSession {
    * the model-run es) and by `/new`. The host goes on with the work by itself (`src/slack/follow-up-continue.ts`):
    * `by` is whose turn left it (the automatic run takes no more rights than that), `handledAt` marks that nothing is to
    * go on for it any more. `cut`: the bot did not stop cleanly while it was open; the thread is told at boot
-   * (`SlackHandler.tellLeftWork`). `owed`: whoever waits for the work was told that it goes on, and is still to hear its
-   * end.
+   * (`SlackHandler.tellLeftWork`).
    */
   followUp?: {
     reason: string;
@@ -348,8 +347,9 @@ export interface ConversationSession {
     by?: string;
     handledAt?: number;
     cut?: true;
-    owed?: true;
   };
+  /** Whoever waits for this session's work was told that it goes on, and is still to hear its end. Saved. */
+  endOwed?: true;
   /** Whether the last turn came to a healthy end (an answer that was cut off did not). In memory only. */
   turnEndedWell?: boolean;
   /** The automatic runs on unfinished work since the person last wrote (`src/slack/follow-up-continue.ts`). Saved. */

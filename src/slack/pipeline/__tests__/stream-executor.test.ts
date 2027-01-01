@@ -5420,13 +5420,15 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
     ] as const) {
       const params = { ...createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' })), text, ...over };
       params.session.followUp = { reason: 'PR #1 open', at: 1, by: 'U1' };
+      // The compaction before it ended well; of this turn nothing is known yet (a stall says nothing either).
+      params.session.turnEndedWell = true;
       let atModel: unknown;
       async function* stream(): AsyncGenerator<any> {
-        atModel = params.session.followUp.handledAt !== undefined;
+        atModel = [params.session.followUp.handledAt !== undefined, params.session.turnEndedWell];
         yield { type: 'result', subtype: 'success', total_cost_usd: 0, usage: {} };
       }
       await new StreamExecutor(createDeps(stream)).execute(params);
-      expect(atModel, text).toBe(taken);
+      expect(atModel, text).toEqual([taken, !taken]);
     }
   });
 
