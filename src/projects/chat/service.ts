@@ -308,7 +308,7 @@ export class ProjectChats {
     for (const { taskId, title, pin } of act.tasks) {
       const task = byNumber(this.host.board(project)).get(taskId);
       try {
-        const done = await doAct(this.host, project, userId, name, task ?? { taskId }, what, pin);
+        const done = await doAct(this.host, project, userId, name, task ?? { taskId }, what, { pin });
         if (!done.ok) failed.push(act.tasks.length > 1 ? `${title}: ${done.message}` : done.message);
       } catch (error) {
         logger.error('An offer of a project’s chat was not done', { projectId: project.id, act: name, taskId, error });
@@ -561,7 +561,7 @@ export class ProjectChats {
     if (!wait || event.id !== waitId(event.taskId, wait)) return undefined;
     const { decided } = event;
     // An answer that went out and changed nothing for so long is none.
-    return decided?.state === 'done' && this.now() - decided.at < REMIND_AFTER_MS ? undefined : wait;
+    return decided && decided.state !== 'lost' && this.now() - decided.at < REMIND_AFTER_MS ? undefined : wait;
   }
 
   /**
@@ -575,9 +575,11 @@ export class ProjectChats {
     const { events, turn } = chat.read();
     for (const event of events) {
       const wait = this.openWait(event);
-      if (!wait || turn?.eventIds.includes(event.id)) continue;
+      if (!wait) continue;
+      // Also while it is being looked at: a model that hangs holds nobody up.
       const late = this.now() - (wait.at ?? event.at) >= REMIND_AFTER_MS;
-      if (event.state !== 'pending' || late) open.set(event.taskId, wait);
+      const looked = event.state !== 'pending' && !turn?.eventIds.includes(event.id);
+      if (looked || late) open.set(event.taskId, wait);
     }
     return open;
   }
@@ -671,7 +673,7 @@ export class ProjectChats {
       if (isWait(event)) {
         const wait = this.host.waitsFor(event.taskId);
         const open = wait?.kind === event.kind;
-        const answered = event.decided?.state === 'done';
+        const answered = !!event.decided && event.decided.state !== 'lost';
         if (!open || answered) over.push(event.id);
         return open && !answered;
       }

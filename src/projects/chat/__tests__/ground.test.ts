@@ -15,13 +15,22 @@ const operation = (kind: Operation['kind'] = 'permission'): Operation => ({ id: 
 async function ground(
   posts: ChatPost[],
   copied: string,
-  over: { instructions?: string; mayUse?: (post: ChatPost) => boolean; if?: string; kind?: Operation['kind'] } = {},
+  over: {
+    instructions?: string;
+    mayUse?: (post: ChatPost) => boolean;
+    if?: string;
+    kind?: Operation['kind'];
+    says?: number[];
+  } = {},
 ) {
   let read: (Omit<Exchange, 'message'> & { message: Record<string, string> }) | undefined;
   const [found] = await earlierGround(
     {
       project: { ownerId: 'U1', instructions: over.instructions ?? '', updatedAt: 5 } as Project,
-      chat: { read: () => ({ posts }), now: () => NOW } as unknown as ChatStore,
+      chat: {
+        since: (at: number) => posts.filter((each) => each.at >= at),
+        now: () => NOW,
+      } as unknown as ChatStore,
       speaker: 'U1',
       copied,
       mayUse: over.mayUse ?? (() => true),
@@ -30,7 +39,7 @@ async function ground(
       readings: () =>
         new Readings(async ({ text }) => {
           read = JSON.parse(text);
-          const one = { why: 'so', yes: true, says: [1], if: over.if ?? null };
+          const one = { why: 'so', yes: true, says: over.says ?? [1], if: over.if ?? null };
           return { end: 'done', text: JSON.stringify({ 1: one }) } as never;
         }),
     },
@@ -65,6 +74,32 @@ describe('words said before', () => {
     const { found, read } = await ground(posts, 'merge it', over);
     expect(found).toHaveProperty('why');
     expect(read).toBeUndefined();
+  });
+
+  it('what they have just written is read as well, though no turn has answered it yet', async () => {
+    const posts = [post('a', 'publish it', 2 * HOUR), post('b', 'don’t publish yet', 1, { state: 'queued' })];
+    const { read } = await ground(posts, 'publish it');
+    expect(read?.message).toEqual({ 1: 'publish it', 2: 'don’t publish yet' });
+    // It is no leave by itself: the turn that answers it goes by it.
+    expect((await ground([posts[1]], 'don’t publish yet')).read).toBeUndefined();
+  });
+
+  it('none of what came after is left out: when it is too much to read, they are no leave', async () => {
+    const later = (n: number) => Array.from({ length: n }, (_, i) => post(`l${i}`, `Something else ${i}.`, HOUR - i));
+    const some = [post('a', 'merge it', 3 * HOUR), post('b', 'No, do not.', 2 * HOUR), ...later(60)];
+    expect((await ground(some, 'merge it')).read?.message[2]).toBe('No, do not.');
+    const many = await ground([...some, ...later(60)], 'merge it');
+    expect(many.found).toEqual({ why: expect.stringContaining('so much since') });
+    expect(many.read).toBeUndefined();
+  });
+
+  it('a sentence is repeated only where its own post may be', async () => {
+    const posts = [post('a', 'Merge it when I say so.', 2 * HOUR), post('b', 'Now, for the secret one.', HOUR)];
+    const mayUse = ({ id }: ChatPost) => id === 'a';
+    const both = await ground(posts, 'Merge it when I say so.', { mayUse, says: [1, 2] });
+    expect(both.found).toMatchObject({ postId: 'a', words: 'Merge it when I say so.' });
+    const other = await ground(posts, 'Merge it when I say so.', { mayUse, says: [2] });
+    expect(other.found).toEqual({ why: expect.stringContaining('private task') });
   });
 
   it('may stand in the instructions, of whatever age, with what was written here since', async () => {

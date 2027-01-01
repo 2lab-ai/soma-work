@@ -103,7 +103,8 @@ const goalAim =
   (state?: string) =>
   (now: TaskNow, { id }: ActArgs): Aim | undefined => {
     const goal = goalOf(now, id, state);
-    return aimAt(goal, goal?.objective);
+    // Where it stands as well: one that waited and runs by now is another thing to drop.
+    return aimAt(goal, goal?.objective, goal?.state);
   };
 const itemOf = ({ queue }: TaskNow, id: string | undefined) =>
   queue.find((each) => each.id === id) ?? (id ? undefined : queue[0]);
@@ -130,13 +131,15 @@ const decide =
       : 'It does not ask whether its goal goes on.';
 const decisionAim = ({ goalDecision }: TaskNow): Aim | undefined =>
   goalDecision && aimAt({ id: goalDecision.decisionId }, goalDecision.objective);
+/** One message that waits in the line: when it has gone, another of the same task is another thing. */
+const lineAim = ({ line }: TaskNow): Aim | undefined => (line ? { pin: line } : undefined);
 const planAim = ({ plan }: TaskNow): Aim | undefined => plan && { pin: String(plan.revision) };
 const planAct =
   (decision: 'start' | 'cancel') =>
   ({ plan }: TaskNow): Ask | string =>
     plan?.state === 'awaiting' ? post('/plan', { decision, revision: plan.revision }) : 'No plan of it waits.';
 const oneOf = <T extends { id: string }>(all: readonly T[], id: string | undefined): T | undefined =>
-  all.find((each) => each.id === id) ?? (all.length === 1 ? all[0] : undefined);
+  id ? all.find((each) => each.id === id) : all.length === 1 ? all[0] : undefined;
 const byHandAim = ({ byHand: all }: TaskNow, { id }: ActArgs): Aim | undefined => {
   const item = oneOf(all, id);
   return aimAt(item, item?.title);
@@ -459,6 +462,7 @@ export const ACTS = {
     reads: 'let it go before the person’s other tasks',
     name: '먼저 진행',
     offer: '먼저 진행할까요?',
+    aim: lineAim,
     ask: ({ line }) =>
       line ? post(`/api/dashboard/user-queue/${encodeURIComponent(line)}/bypass`) : 'It waits in no line.',
   },
@@ -468,6 +472,7 @@ export const ACTS = {
     reads: 'not start it: take it out of the line it waits in',
     name: '대기 취소',
     offer: '대기를 취소할까요?',
+    aim: lineAim,
     ask: ({ line }) =>
       line ? post(`/api/dashboard/user-queue/${encodeURIComponent(line)}/cancel`) : 'It waits in no line.',
   },

@@ -19,7 +19,7 @@ import { APPROVAL_LASTS_MS } from '../approvals';
 import { NEW_TASKS_PER_TURN, ORDER_LOST_MS } from '../orders';
 import { type Asked, type ChatHost, type OrderSent, REMIND_AFTER_MS, type TaskPermit, type TaskWait } from '../port';
 import type { Exchange, Operation } from '../reader';
-import { OWN_DECISIONS_MAX } from '../requests';
+import { OWN_DECISIONS_MAX, requestNumber } from '../requests';
 import { LOOK_AGAIN_MS, NEWS_QUIET_MS, ProjectChats, WAIT_QUIET_MS } from '../service';
 import type { ChatOrder, ChatPost, ChatResult } from '../store';
 import { taskNowOf } from '../task-now';
@@ -148,7 +148,9 @@ function bot(): ProjectChats {
       const asked = waits.get(taskId)?.by ?? slack.get(taskId)?.ownerId;
       return asked === userId ? calls.get(taskId) : undefined;
     },
-    answerCall: async (taskId, _approvalId, userId, decision, said) => {
+    answerCall: async (taskId, _approvalId, userId, decision, { said, stands }) => {
+      if (beforePermit) await beforePermit();
+      if (!stands()) return { ok: false, message: 'taken back' };
       pressed.push({ taskId, userId, decision, ...(said ? { said } : {}) });
       const done = pressing();
       if (done.ok) waits.delete(taskId);
@@ -241,7 +243,12 @@ function bot(): ProjectChats {
       ];
       const text = await script({
         read: read.join('\n'),
-        call: async (name, args = {}) => JSON.parse((await tools.get(name)?.run(args as never))?.text ?? 'null'),
+        call: async (name, args = {}) => {
+          // The model copies this from what it read of the request.
+          const wait = name === 'answer_request' ? waits.get((args as { task: string }).task) : undefined;
+          const given = wait ? { request: requestNumber(wait), ...args } : args;
+          return JSON.parse((await tools.get(name)?.run(given as never))?.text ?? 'null');
+        },
         signal: input.signal,
         write: (written) => input.onText?.(written),
       });
@@ -3007,6 +3014,116 @@ describe('a task’s request comes to the project first (O13)', () => {
     expect(last().decided).toMatchObject([{ answer: 'blue', state: 'done' }]);
   });
 
+  it('“approve” and “deny” to a question are its answers', async () => {
+    asks('a', 'Which word goes on the button?', { choices: ['approve', 'deny'] });
+    await hears({ answer: 'approve' });
+    expect(answered.ok).toBe(true);
+    expect(arrived[0].order).toMatchObject({ words: 'approve', answers: 'q:Which word goes on the button?' });
+    expect(pressed).toEqual([]);
+  });
+
+  it('it answers the one it has read, and no other that came since', async () => {
+    asks('a', 'Red or blue?');
+    script = async ({ call }) => {
+      const { waitsFor } = await call('read_task', { task: 'a' });
+      asks('a', 'Which size?');
+      const late = { task: 'a', answer: 'blue', because: 'x', request: waitsFor.request };
+      answered = [await call('answer_request', late), await call('answer_request', { ...late, request: undefined })];
+      return NOTHING_NEW;
+    };
+    chats.look();
+    await settle(WAIT_QUIET_MS);
+    expect(answered).toMatchObject([
+      { ok: false, why: expect.stringContaining('something else') },
+      { ok: false, why: expect.stringContaining('`request`') },
+    ]);
+    expect(arrived).toEqual([]);
+  });
+
+  it('what hangs on the answer is read with the question', async () => {
+    asks('a', 'Proceed with cleanup?', { weighs: 'The old backups are deleted for good.' });
+    await hears({ answer: 'Continue' });
+    expect(answered.ok).toBe(false);
+    expect(turns[0].content.map((block) => (block.type === 'text' ? block.text : '')).join()).toContain('old backups');
+    expect(shown()).toEqual(['a']);
+  });
+
+  it('a stop ends it, also while it is looked up what is asked', async () => {
+    wantsTo('a');
+    const open = calls.get('a');
+    script = async ({ call }) => {
+      const answering = call('answer_request', { task: 'a', answer: 'approve', because: 'x' });
+      chats.stop(project.id, chats.chat(project.id).read().turn?.id ?? '');
+      answered = await answering;
+      return 'ok';
+    };
+    chats.look();
+    await settle(WAIT_QUIET_MS);
+    expect(open).toBeDefined();
+    expect(answered.ok).toBe(false);
+    expect(pressed).toEqual([]);
+  });
+
+  it('… and while the answer is on its way, as new words of the person do', async () => {
+    await gave('빌드 폴더는 지워도 돼');
+    wantsTo('a', { input: 'rm -rf build', irreversible: 'rm-recursive' });
+    const no = '아니다 지우지 마';
+    beforePermit = async () => {
+      beforePermit = undefined;
+      chats.say(project, { userId: OWNER, text: no });
+    };
+    reader = (_operation, { message }) => (Object.values(message).includes(no) ? 'they said no' : undefined);
+    await hears({ answer: 'approve', their_words: '빌드 폴더는 지워도 돼' });
+    expect(answered.ok).toBe(false);
+    expect(pressed).toEqual([]);
+  });
+
+  it('an answer nobody knows the end of is said to be that, and the post has what became of it', async () => {
+    for (const end of ['sent', 'lost'] as const) {
+      asks('a', `Red or blue, ${end}?`);
+      onSend = () => ({ state: 'unknown' });
+      await hears({ answer: `blue ${end}` });
+      expect(answered).toMatchObject({ ok: true, unconfirmed: true });
+      const at = written().length - 1;
+      expect(written()[at].decided).toMatchObject([{ answer: `blue ${end}`, state: 'begun' }]);
+      const before = arrived.length;
+      await hears({ answer: 'red' });
+      expect(arrived).toHaveLength(before);
+      if (end === 'sent') findOrder = (async () => ({ taskId: 'a' })) as never;
+      else findOrder = async () => undefined;
+      await settle(ORDER_LOST_MS + LOOK_AGAIN_MS);
+      expect(written()[at].decided).toMatchObject([{ state: end === 'sent' ? 'done' : 'lost' }]);
+    }
+  });
+
+  it('what the project’s owner says now to another’s plan is done as them', async () => {
+    vault.allow(project.id, { userId: GUEST, by: OWNER });
+    put('a', { ownerId: GUEST });
+    cards.set('a', { card: { model: 'opus', taskPlan: { revision: 3, state: 'awaiting' } as never } });
+    asks('a', 'whether its plan may start', { kind: 'permission', card: 'plan', id: 'plan:3' });
+    script = async ({ call }) => {
+      answered = await call('answer_request', {
+        task: 'a',
+        answer: 'approve',
+        because: 'x',
+        their_words: '그 계획대로 시작해',
+      });
+      return 'ok';
+    };
+    await say('그 계획대로 시작해');
+    expect(requested.map(({ userId, path }) => [userId, path])).toEqual([[OWNER, '/plan']]);
+  });
+
+  it('one that is being looked at for a minute is shown as well: a model may hang', async () => {
+    asks('a', 'PR #12를 머지할까요?');
+    script = () => new Promise<string>(() => {});
+    chats.look();
+    await settle(WAIT_QUIET_MS);
+    expect(shown()).toEqual([]);
+    await settle(REMIND_AFTER_MS);
+    expect(shown()).toEqual(['a']);
+  });
+
   it('one it does not come to is shown after a minute all the same', async () => {
     script = () => new Promise<string>(() => {});
     await say('a long question');
@@ -3318,6 +3435,51 @@ describe('what a person can do with a task, the project does for them (O29, O30)
     expect(requested).toEqual([]);
   });
 
+  it('a yes in words takes the offer with it: nobody can press for the same meanwhile', async () => {
+    live('a');
+    onlyAsks();
+    await orders('요즘 어때?', { act: 'close' });
+    const [offer] = acts();
+    let pressedToo: unknown;
+    script = async ({ call }) => {
+      const going = call('act_on_tasks', { act: 'close', tasks: ['a'], because: 'x' });
+      const state = () => chats.chat(project.id).act(offer.id)?.act.state;
+      for (let n = 0; n < 50 && state() === 'open'; n += 1) await Promise.resolve();
+      pressedToo = await chats.answerAct(project, offer.id, OWNER, true);
+      await going;
+      return 'Done.';
+    };
+    await say('응 종료해');
+    expect(pressedToo).toMatchObject({ ok: false });
+    expect(paths()).toEqual(['/close']);
+    expect(chats.chat(project.id).act(offer.id)?.act.state).toBe('done');
+  });
+
+  it('… and one that is being pressed is not done in words as well', async () => {
+    live('a');
+    onlyAsks();
+    await orders('요즘 어때?', { act: 'close' });
+    chats.chat(project.id).moveAct(acts()[0].id, 'open', 'doing');
+    await orders('응 종료해', { act: 'close' });
+    expect(paths()).toEqual([]);
+    expect(did[0]).toMatchObject({ ok: false, failed: [{ why: expect.stringContaining('pressed yes') }] });
+  });
+
+  it('a yes in words to a plan that was changed since is asked again, for the one there is', async () => {
+    const plan = (revision: number) => live('a', { taskPlan: { revision, state: 'awaiting' } as never });
+    plan(1);
+    onlyAsks();
+    await orders('요즘 어때?', { act: 'plan_start' });
+    const [offer] = acts();
+    plan(2);
+    await orders('응 시작해', { act: 'plan_start' });
+    expect(paths()).toEqual([]);
+    expect(did[0]).toMatchObject({ offered: ['Task a'] });
+    expect(chats.chat(project.id).act(offer.id)?.act.state).toBe('declined');
+    await chats.answerAct(project, acts()[0].id, OWNER, true);
+    expect(requested).toMatchObject([{ path: '/plan', body: { revision: 2 } }]);
+  });
+
   it('what cannot be done is not offered', async () => {
     live('a');
     onlyAsks();
@@ -3372,6 +3534,17 @@ describe('what a person can do with a task, the project does for them (O29, O30)
     closed: false,
     isPrivate: false,
     ...over,
+  });
+
+  it('a stop that comes while it is looked up what a task has now leaves it as it is', async () => {
+    live('a');
+    route = ({ path }) => {
+      if (path !== '/rollback-points') return { ok: true, body: {} };
+      if (requested.length > 1) chats.stop(project.id, chats.chat(project.id).read().turn?.id ?? '');
+      return { ok: true, body: { inputs: [{ anchor: 'an1', label: 'first', at: 1 }] } };
+    };
+    await orders('첫 말 앞으로 되돌려', { act: 'rollback', id: '1' });
+    expect(paths()).toEqual(['/rollback-points', '/rollback-points']);
   });
 
   it('“gather everything and manage it” takes the tasks in without asking; a private one is not told of', async () => {
@@ -4004,6 +4177,25 @@ describe('a permission a task waits for (O26)', () => {
     await tell(`${A} 작업이 권한을 기다립니다.`);
     expect((await approve('권한 허용해', yes)).ok).toBe(true);
     expect(permitted).toMatchObject([{ taskId: 'a', id: 'p1' }]);
+  });
+
+  it('… and when they saw only its name, whoever reads their words has the whole call, and that the bot says no', async () => {
+    const readAs = () => readings[readings.length - 1].operations[1].what;
+    asksFor('a', { advisedAgainst: true });
+    calls.set('a', { tool: 'Bash', input: 'rm -rf data', advice: 'deny' });
+    await tell(`${A} 작업이 권한을 기다립니다.`);
+    await approve('진행해', yes);
+    expect(readAs()).toMatch(/rm -rf data[\s\S]*advises against/);
+    // On their page it stands with all of that.
+    asksFor('b', { id: 'p2' });
+    waits.set('a', { kind: 'permission', id: 'p1', text: 'Bash' });
+    permits.set('a', [{ id: 'p1', text: 'Bash', advisedAgainst: true }]);
+    Object.assign(slack.get('a') as ProjectTaskView, { group: 'answer', note: 'permission' });
+    script = () => NOTHING_NEW;
+    chats.look();
+    await settle(WAIT_QUIET_MS + 1);
+    await approve('그래 진행해', yes);
+    expect(readAs()).not.toContain('advises against');
   });
 
   it('one that is gone is given to nobody, and the words for it are no work for the task', async () => {

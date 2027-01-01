@@ -84,7 +84,7 @@ export interface ChatHostDeps {
     approvalId: string,
     userId: string,
     decision: 'approve' | 'deny',
-    said?: string,
+    on: { said?: string; stands(): boolean },
   ): ReturnType<ChatHost['answerCall']>;
   /** What was sent from this conversation, the newest first. */
   sentFrom(conversationId: string): readonly SessionArtifact[];
@@ -210,8 +210,22 @@ export function waitsOf({ session, card }: { session: LiveSession; card: Card })
     : asked.every((each) => each.reversible === true)
       ? { reversible: true }
       : {};
+  const weighs = asked
+    .flatMap(({ blockedWork, stakes, reversibleWhy }) => [blockedWork, stakes, reversibleWhy])
+    .filter(Boolean)
+    .join('\n');
   const choices = asked.flatMap((each) => each.choices.map(({ label }) => label));
-  waits.push({ kind: 'question', id, text, choices, ...(all === text ? {} : { all }), ...at, ...reversible, ...by });
+  waits.push({
+    kind: 'question',
+    id,
+    text,
+    choices,
+    ...(all === text ? {} : { all }),
+    ...(weighs ? { weighs } : {}),
+    ...at,
+    ...reversible,
+    ...by,
+  });
   return waits;
 }
 
@@ -269,10 +283,10 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       const live = deps.live(taskId);
       return live && deps.callOf(live.key, approvalId, userId);
     },
-    answerCall: async (taskId, approvalId, userId, decision, said) => {
+    answerCall: async (taskId, approvalId, userId, decision, on) => {
       const live = deps.live(taskId);
       if (!live) return { ok: false, gone: true, message: 'The task is closed.' };
-      return deps.answerCall(live.key, approvalId, userId, decision, said);
+      return deps.answerCall(live.key, approvalId, userId, decision, on);
     },
     now: (task) => taskNowOf(task, deps.live(task.taskId)),
     request: async (userId, project, task, { method, path, body }) => {

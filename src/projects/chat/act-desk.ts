@@ -64,9 +64,11 @@ export async function planAct(
   return { ok: true, ask, ...(aim ? { aim } : {}) };
 }
 
+const NO_MORE = '그사이 멈췄거나 새로 하신 말이 있어 하지 않았습니다';
+
 /**
  * `task`: as the person sees it, or for `take_in` only its number. `pin`: what they were asked about, or what was read
- * with their words (`Aim`); it is done with nothing else.
+ * with their words (`Aim`); it is done with nothing else. `stands`: whether it is still wanted, asked last.
  */
 export async function doAct(
   host: ChatHost,
@@ -75,14 +77,17 @@ export async function doAct(
   name: ActName,
   task: ProjectTaskView | { taskId: string },
   args: ActArgs = {},
-  pin?: string,
+  { pin, stands = () => true }: { pin?: string; stands?: () => boolean } = {},
 ): Promise<Asked> {
+  if (!stands()) return no(NO_MORE);
   if (name === 'take_in') return host.takeIn(project, task.taskId, userId);
   if (name === 'take_out') return host.takeOut(project, task.taskId, userId);
   if (isListAct(name) || !('group' in task)) return no(MISSING);
   const plan = await planAct(host, project, userId, name, task, args);
   if (!plan.ok) return plan;
   if (pin !== undefined && plan.aim?.pin !== pin) return no(CHANGED);
+  // What it is about was looked up first.
+  if (!stands()) return no(NO_MORE);
   return host.request(userId, project, task, plan.ask);
 }
 

@@ -44,7 +44,7 @@ import { earlierGround, type Ground, isGround } from './ground';
 import { mayNow, NEW_TASKS_PER_TURN, type OrderDesk, type OrderInput, pullRequestStates } from './orders';
 import { type ChatHost, REMIND_AFTER_MS, type TaskWait } from './port';
 import { type Decision, type Exchange, type Operation, Readings } from './reader';
-import { answerRequest, requestText } from './requests';
+import { AGAINST, answerRequest, type Grounded, requestText } from './requests';
 import {
   approvedThings,
   type ChatAct,
@@ -359,6 +359,7 @@ export class TurnTools {
 
   private async answerRequest(args: {
     task: string;
+    request?: string;
     answer: string;
     because: string;
     their_words?: string;
@@ -366,11 +367,13 @@ export class TurnTools {
     const task = this.task(args.task);
     if (!task) return refuse(NO_TASK);
     this.meet(task);
-    const { ok, why, limited, eventId } = await answerRequest(
+    if (!args.request) return refuse(WHICH);
+    const { ok, unsure, why, limited, eventId } = await answerRequest(
       this.scope,
       task,
       this.known(),
       {
+        request: args.request,
         answer: args.answer,
         because: args.because,
         ...(args.their_words ? { theirWords: args.their_words } : {}),
@@ -378,14 +381,14 @@ export class TurnTools {
       async (asked, copied, operation) => {
         const speaker = this.scope.said ? this.scope.userId : asked;
         const id = `${task.taskId} answer ${JSON.stringify(operation)}`;
-        const [found] = await this.personSaid(speaker, copied, [{ ...operation, id, task: called(task) }], task);
-        return found;
+        const read = await this.personSaid(speaker, copied, [{ ...operation, id, task: called(task) }], task);
+        return { found: read.found[0], stands: read.stands };
       },
     );
     this.limited ||= limited === true;
     if (ok && eventId) this.decided.add(eventId);
     return ok
-      ? reply({ ok: true, note: 'The page shows under your post what you answered and why.' })
+      ? reply({ ok: true, ...(unsure ? { unconfirmed: true } : {}), note: unsure ? ANSWER_UNSURE : ANSWERED })
       : refuse(why ?? '');
   }
 
@@ -438,18 +441,21 @@ export class TurnTools {
 
   /** What was offered and is done now on their word: its yes and no go. */
   private takeUp(done: Pick<ChatAct, 'act' | 'value' | 'ref'>, taskIds: ReadonlySet<string>): void {
-    const { chat, userId, turnId } = this.scope;
+    const { chat, turnId } = this.scope;
     for (const each of this.acts.filter((known) => known.state === 'open' && sameAct(known, done))) {
       const left = each.tasks.filter(({ taskId }) => !taskIds.has(taskId));
       const rest = left.length ? { ...each, tasks: left } : undefined;
       this.acts.splice(this.acts.indexOf(each), 1, ...(rest ? [rest] : []));
       chat.noteAct(turnId, each.id, rest);
     }
-    for (const each of chat.read().posts.flatMap((post) => post.acts ?? [])) {
-      if (sameAct(each, done) && each.state === 'open' && each.tasks.every(({ taskId }) => taskIds.has(taskId))) {
-        chat.moveAct(each.id, 'open', 'done', { by: userId });
-      }
-    }
+  }
+
+  /** What stands offered of this under earlier posts, for these tasks. */
+  private offered(act: Pick<ChatAct, 'act' | 'value' | 'ref'>, taskIds: readonly string[]): ChatAct[] {
+    return this.scope.chat
+      .read()
+      .posts.flatMap((post) => post.acts ?? [])
+      .filter((each) => sameAct(each, act) && each.tasks.some(({ taskId }) => taskIds.includes(taskId)));
   }
 
   /**
@@ -461,6 +467,21 @@ export class TurnTools {
     copied: string | undefined,
     operations: readonly Operation[],
     task?: ProjectTaskView,
+  ): Promise<{ found: Ground[]; stands: Grounded['stands'] }> {
+    const newest = () => this.scope.chat.read().posts.reduce((id, post) => (wrote(post, speaker) ? post.id : id), '');
+    for (;;) {
+      const last = newest();
+      const found = await this.groundsIn(speaker, copied, operations, task);
+      // They wrote while their words were read: it is all read once more, with that.
+      if (newest() === last) return { found, stands: () => newest() === last };
+    }
+  }
+
+  private async groundsIn(
+    speaker: string,
+    copied: string | undefined,
+    operations: readonly Operation[],
+    task: ProjectTaskView | undefined,
   ): Promise<Ground[]> {
     const { said, userId, chat, project } = this.scope;
     const none = (why: string) => operations.map(() => ({ why }));
@@ -554,6 +575,7 @@ export class TurnTools {
       else left.push(plan?.aim ? { ...each, aim: plan.aim } : each);
     }
     const grounds = new Map<string, Ground>();
+    let stands = () => true;
     if ((act.needsWord || !said) && left.length) {
       const operation = (items: typeof found): Operation => ({
         id: JSON.stringify([args.act, given, items.map(({ taskId, aim }) => [taskId, aim?.pin])]),
@@ -567,19 +589,36 @@ export class TurnTools {
       const read = await this.oneByOne(() =>
         this.personSaid(userId, args.their_words?.trim() || undefined, sets.map(operation), only?.task),
       );
+      stands = read.stands;
       sets.forEach((items, n) => {
-        for (const { taskId } of items) grounds.set(taskId, read[n]);
+        for (const { taskId } of items) grounds.set(taskId, read.found[n]);
       });
       if (signal.aborted) return refuse(STOPPED_ACT);
     }
     const groups = new Map<string, { said?: ChatAct['said']; items: typeof found }>();
     const unasked: typeof found = [];
+    // Offered as something else than it is now: that yes is none to this.
+    const anew: typeof found = [];
     let why = '';
     for (const each of left) {
       const ground = grounds.get(each.taskId);
       if (ground && !isGround(ground)) {
         why = ground.why;
         unasked.push(each);
+        continue;
+      }
+      const offers = this.offered(base, [each.taskId]);
+      if (offers.some(({ state }) => state === 'doing')) {
+        failed.push({ task: each.title, why: PRESSED });
+        continue;
+      }
+      const old = offers.filter(({ state, tasks }) => {
+        const pin = tasks.find(({ taskId }) => taskId === each.taskId)?.pin;
+        return state === 'open' && pin !== undefined && pin !== each.aim?.pin;
+      });
+      if (old.length) {
+        for (const { id } of old) chat.moveAct(id, 'open', 'declined', { by: userId, error: ASKED_ANEW });
+        anew.push(each);
         continue;
       }
       const key = ground ? `${ground.postId} ${ground.words}` : '';
@@ -612,10 +651,15 @@ export class TurnTools {
       };
       this.underWay = note;
       chat.noteAct(turnId, note.id, note);
+      // Nobody can press for the same meanwhile.
+      const taken = this.offered(
+        base,
+        items.map(({ taskId }) => taskId),
+      ).filter(({ id }) => chat.moveAct(id, 'open', 'doing', { by: userId }));
       const did: typeof found = [];
       for (const item of items) {
         if (signal.aborted) break;
-        const result = await this.doOne(args.act, item, given);
+        const result = await this.doOne(args.act, item, given, () => !signal.aborted && stands());
         if (result.ok) {
           did.push(item);
           went.add(item.taskId);
@@ -624,25 +668,30 @@ export class TurnTools {
         } else failed.push({ task: item.title, why: result.message });
       }
       done.push(...did.map(({ title }) => title));
+      for (const { id, tasks } of taken) {
+        const all = tasks.every(({ taskId }) => went.has(taskId));
+        chat.moveAct(id, 'doing', all ? 'done' : 'open', all ? { by: userId } : {});
+      }
       const kept = did.length ? { ...note, tasks: named(did), state: 'done' as const } : undefined;
       this.underWay = undefined;
       chat.noteAct(turnId, note.id, kept);
       if (kept) this.acts.push(kept);
     }
     if (went.size) this.takeUp(base, went);
-    const fresh = unasked.filter(
-      ({ taskId }) => !this.acts.some((known) => known.state === 'open' && of(known, taskId)),
-    );
+    const open = [...unasked, ...anew];
+    const fresh = open.filter(({ taskId }) => !this.acts.some((known) => known.state === 'open' && of(known, taskId)));
     if (fresh.length) this.offer({ ...base, ...(own ? { own: true } : {}), tasks: named(fresh) });
     return {
       ...reply({
         ok: !failed.length,
         ...(done.length ? { done, ...(threadOf(last) ? { newTask: threadOf(last) } : {}) } : {}),
-        ...(unasked.length ? { offered: named(unasked).map(({ title }) => title), note: OFFERED } : {}),
+        ...(open.length
+          ? { offered: open.map(({ title }) => title), note: unasked.length ? OFFERED : OFFERED_ANEW }
+          : {}),
         ...(failed.length ? { failed } : {}),
-        ...(!done.length && !unasked.length && !failed.length ? { note: 'That was done in this turn already.' } : {}),
+        ...(!done.length && !open.length && !failed.length ? { note: 'That was done in this turn already.' } : {}),
       }),
-      ...(failed.length && !done.length && !unasked.length ? { isError: true as const } : {}),
+      ...(failed.length && !done.length && !open.length ? { isError: true as const } : {}),
     };
   }
 
@@ -668,10 +717,14 @@ export class TurnTools {
     act: ActName,
     { taskId, task, aim }: { taskId: string; task?: ProjectTaskView; aim?: Aim },
     args: ActArgs,
+    stands: () => boolean,
   ) {
     const { host, project, userId } = this.scope;
     try {
-      return await doAct(host, project, userId, act, task ?? { taskId }, args, aim?.pin);
+      return await doAct(host, project, userId, act, task ?? { taskId }, args, {
+        ...(aim ? { pin: aim.pin } : {}),
+        stands,
+      });
     } catch (error) {
       logger.error('An act of a project’s chat failed', { projectId: project.id, act, taskId, error });
       return { ok: false as const, message: 'It is not known whether it worked. Say so.' };
@@ -1153,6 +1206,15 @@ export class TurnTools {
     const { host, userId } = this.scope;
     const permits = ids.length ? await host.permitsOf(task.taskId) : [];
     const approved = new Set(merging.map(prKey));
+    // Of one that was not on their page, and the bot advises against, they have seen its tool at most.
+    const unseen = new Map<string, string>();
+    const onPage = new Set(this.cardsShown(said.at).map(({ task: { taskId }, wait: { id } }) => `${taskId} ${id}`));
+    for (const { id, advisedAgainst } of permits) {
+      if (!advisedAgainst || !ids.includes(id) || onPage.has(`${task.taskId} ${id}`)) continue;
+      const call = await host.callOf(task.taskId, id, userId);
+      if (call && !call.truncated) unseen.set(id, `: ${call.input}\n${AGAINST}`);
+      else unseen.set(id, `\n${AGAINST}`);
+    }
     // As the last post that told of it had it.
     const cards = this.cardsShown(said.at).map(({ task: { taskId }, wait }) => ({ ...wait, taskId, name: wait.text }));
     const told = [...cards, ...this.seenBefore(said).flatMap(permissionsAsked)]
@@ -1176,7 +1238,10 @@ export class TurnTools {
       // One and the same thing: it is given with the merge, or not.
       if (merged?.every((key) => approved.has(key))) return { id, name, ofMerge: true };
       if (at !== undefined && at > said.at) return no('it came after the person wrote');
-      return shown ? { id, name } : no('the person has not been told of it here before they wrote');
+      const reads = unseen.get(id);
+      return shown
+        ? { id, name, ...(reads ? { reads: `${name}${reads}` } : {}) }
+        : no('the person has not been told of it here before they wrote');
     });
   }
 
@@ -1272,7 +1337,7 @@ export class TurnTools {
     let read: Decision[];
     let sentences: ReturnType<TurnTools['sentences']>;
     try {
-      const all = [...wanted, ...asks.map(({ id, name }) => operation('permission', name, id))];
+      const all = [...wanted, ...asks.map(({ id, name, reads }) => operation('permission', reads ?? name, id))];
       ({ read, sentences } = await this.meaning(said, earlier, all));
     } catch (error) {
       logger.warn('What a person approves could not be read', { projectId: project.id, taskId, error });
@@ -1470,7 +1535,7 @@ export class TurnTools {
     if (!said) return refuse('No one wrote in this turn, so there is no answer to pass on.');
     const wait = this.waits(task);
     if (!wait) return refuse('It asks nothing now. Use `instruct_task`.');
-    if (wait.kind === 'permission' || cannotBeUndone(wait.all ?? wait.text, wait.reversible)) {
+    if (wait.kind === 'permission' || cannotBeUndone(wait.all ?? wait.text, wait)) {
       return refuse(TAKES_APPROVAL);
     }
     if (wait.at !== undefined && wait.at > said.at) return refuse(ASKED_LATER);
@@ -1631,6 +1696,10 @@ export class TurnTools {
         'Answer for its person what a task waits for: a question, or the permission for a call. `read_task` says whose it is. Of the project’s own to answer you say yes or no yourself; any other only when the person’s own words say it already.',
         {
           task: z.string(),
+          request: z
+            .string()
+            .optional()
+            .describe('The `request` of what you answer, as the news, the open requests or `read_task` gave it.'),
           answer: z
             .string()
             .max(2_000)
@@ -1807,6 +1876,10 @@ export class TurnTools {
 const threadOf = ({ threadKey, taskId }: Record<string, unknown>): string | undefined =>
   [taskId, threadKey].find((each): each is string => typeof each === 'string');
 
+const WHICH = 'Say in `request` which one you answer: `read_task` gives it in `waitsFor`.';
+const ANSWERED = 'The page shows under your post what you answered and why.';
+const ANSWER_UNSURE =
+  'Sent, and it is not known yet whether it arrived. Do not answer again, and do not say that it is done: the page tells them.';
 const NO_WORDS = 'Copy in `their_words` where they said it.';
 const NOT_READ = 'Whether their words tell to do this could not be checked just now. Try once more.';
 const ONLY_IF = 'They want it only when something is so that the host cannot see';
@@ -1820,6 +1893,10 @@ const offerText = ({ act, tasks, value }: ChatAct): string => {
 const LEAVE_OUT = 'Leave `their_words` out to offer it to the person instead.';
 const OFFERED =
   'The person did not order this, so it is not done: under your post they can say yes or no. Do not ask them in words too.';
+const OFFERED_ANEW =
+  'It is not what they were asked about any more, so it is not done: under your post they are asked about what it is now. Say so.';
+const PRESSED = 'They have pressed yes to it, and it is being done now.';
+const ASKED_ANEW = '그사이 달라져서 다시 물었습니다';
 const NO_OUTSIDE =
   'The person who speaks has no such task outside of projects. `find_tasks_outside` names those there are.';
 const ONLY_QUOTED =
@@ -1859,9 +1936,20 @@ const NOT_SAID =
 const UNREAD =
   'Nothing was passed on: whether the person’s words approve this could not be checked just now. Try once more; if it fails again, tell the person so, and that they can answer in the task:';
 
+/** Whether this post has words of that person: what they write may change what they said before. */
+const wrote = ({ by, userId }: ChatPost, speaker: string): boolean => by === 'person' && userId === speaker;
+
 type Spoken = NonNullable<TurnScope['said']>;
 /** A permission the words are said to give. `no`: why they do not. `ofMerge`: it is for a merge that is approved with it. */
-type NamedPermission = { id: string; name: string; no?: string; ofMerge?: true; quote?: string };
+type NamedPermission = {
+  id: string;
+  name: string;
+  /** What the second reading gets of one they have not seen whole. */
+  reads?: string;
+  no?: string;
+  ofMerge?: true;
+  quote?: string;
+};
 
 interface ApprovalArgs {
   task: string;

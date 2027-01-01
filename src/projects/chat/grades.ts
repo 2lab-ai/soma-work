@@ -7,9 +7,15 @@
 const CANNOT_BE_UNDONE =
   /머지|병합|푸시|커밋|올[려리릴]|배포|릴리[즈스]|출시|게시|발행|운영|삭제|제거|없애|없앨|비울|비우|비워|지울|지우|지워|폐기|초기화|덮어|강제|재시작|되돌릴 수 없|롤백|결제|송금|환불|발송|보낼|보내|초대|권한|비밀 ?(번호|값)|자격 ?증명|merg|commit|\bmain\b|push|deploy|releas|publish|\bship|\bprod\b|production|restart|delet|remov|\bdrop|truncat|destroy|wipe|reset|overwrit|force|roll ?back|irrevers|cannot be undone|can['’]t be undone|\bpay|refund|purchas|\bsend\b|e-?mail|permission|credential|secret|password/i;
 
-/** `reversible`: what the task says itself; where it says that there is no way back, there is none. */
-export const cannotBeUndone = (question: string, reversible?: boolean): boolean =>
-  reversible === false || CANNOT_BE_UNDONE.test(question);
+/**
+ * `reversible`: what the task says itself; where it says that there is no way back, there is none. `weighs`: what hangs on
+ * the answer, in the task's words. It counts unless the task says that all of it can be undone.
+ */
+export const cannotBeUndone = (
+  question: string,
+  { reversible, weighs = '' }: { reversible?: boolean; weighs?: string } = {},
+): boolean =>
+  reversible === false || CANNOT_BE_UNDONE.test(question) || (reversible !== true && CANNOT_BE_UNDONE.test(weighs));
 
 export interface PermissionCall {
   /** What would run, whole. */

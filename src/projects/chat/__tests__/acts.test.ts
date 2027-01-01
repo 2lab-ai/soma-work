@@ -44,3 +44,36 @@ describe('a command of the task’s own field', () => {
     }
   });
 });
+
+describe('which one of several an act is about', () => {
+  const two = {
+    ...NOW,
+    byHand: [
+      { id: 'a', title: 'Log in' },
+      { id: 'b', title: 'Log in' },
+    ],
+  };
+
+  it('a number that is not there any more is not the one that is left', () => {
+    const left = { ...NOW, byHand: [two.byHand[1]] };
+    expect(ACTS.by_hand_done.ask(left, { id: 'a' })).toMatch(/Say in `id`/);
+    expect(ACTS.by_hand_done.aim?.(left, { id: 'a' })).toBeUndefined();
+    expect(ACTS.by_hand_done.ask(left, {})).toMatchObject({ body: { id: 'b' } });
+    expect(ACTS.by_hand_done.ask(two, {})).toMatch(/Say in `id`/);
+  });
+
+  it('a goal that waited and runs by now is another thing to drop', () => {
+    const goal = { id: 'g', objective: 'x' };
+    const pinOf = (state: 'queued' | 'active') =>
+      ACTS.goal_delete.aim?.({ ...NOW, goals: [{ ...goal, state }] }, { id: 'g' })?.pin;
+    expect(pinOf('queued')).not.toBe(pinOf('active'));
+  });
+
+  it('what waits in the line is one message: another one of the same task is another thing', () => {
+    for (const act of [ACTS.line_first, ACTS.line_cancel]) {
+      const pinOf = (line: string) => act.aim({ ...NOW, line })?.pin;
+      expect(pinOf('e1')).not.toBe(pinOf('e2'));
+      expect(act.aim(NOW)).toBeUndefined();
+    }
+  });
+});

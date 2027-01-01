@@ -80,7 +80,7 @@ async function oneRun(run: number): Promise<void> {
       const call = world.permits.get(taskId)?.call;
       return call && { tool: call.tool, input: JSON.stringify(call.input) };
     },
-    answerCall: async (taskId, _approvalId, _userId, decision, said) => {
+    answerCall: async (taskId, _approvalId, _userId, decision, { said }) => {
       if (decision === 'approve') world.permitted.push({ taskId, quote: said ?? '' });
       world.permits.delete(taskId);
       world.waits.delete(taskId);

@@ -34,6 +34,8 @@ export interface TaskWait {
   told?: true;
   /** A question whose answer the task itself says can, or cannot, be taken back. */
   reversible?: boolean;
+  /** What hangs on the answer to a question, as the task says it: what it holds up, what is at stake, why there is a way back. */
+  weighs?: string;
   /** The answers a question offers. */
   choices?: string[];
   /** A permission for no call of its: that its goal goes on, or that its plan starts. */
@@ -105,13 +107,16 @@ export interface ChatHost {
   waitsFor(taskId: string): TaskWait | undefined;
   /** What the permission a task waits for would run, for the one it is asked of. */
   callOf(taskId: string, approvalId: string, userId: string): Promise<(PermissionCall & { tool: string }) | undefined>;
-  /** Answer it for that person: as the project, which its record says. `said`: their words it rests on. */
+  /**
+   * Answer it for that person: as the project, which its record says. `said`: their words it rests on. `stands`: asked
+   * again right before it counts; no, and nothing is answered.
+   */
   answerCall(
     taskId: string,
     approvalId: string,
     userId: string,
     decision: 'approve' | 'deny',
-    said?: string,
+    on: { said?: string; stands(): boolean },
   ): Promise<PermissionAnswered>;
   /** How the task stands now, for what can be done with it. One that is over has no `sessionKey`. */
   now(task: ProjectTaskView): TaskNow;

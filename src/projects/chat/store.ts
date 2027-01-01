@@ -83,7 +83,10 @@ export interface ChatDecision {
   /** The person's own words it rests on, and their post. None: it was the project's to decide. */
   said?: { postId: string; words: string; at: number };
   at: number;
-  /** `begun`: written before it goes. `lost`: it went nowhere, somebody else had answered by then. */
+  /**
+   * `begun`: written before it goes, and until it is known that it arrived. `lost`: it went nowhere, somebody else had
+   * answered by then.
+   */
   state: 'begun' | 'done' | 'lost';
 }
 
@@ -534,6 +537,19 @@ export class ChatStore {
     return Array.from({ length: rolled }, (_, n) => this.olderFile(rolled - n).reverse()).flat();
   }
 
+  /** All posts from `at` on, the oldest first, whichever file they are in by now. */
+  since(at: number): ChatPost[] {
+    const { posts, rolled } = this.read();
+    const young = ({ at: when }: ChatPost) => when >= at;
+    const files = [posts.filter(young)];
+    for (let n = rolled; n > 0; n -= 1) {
+      const older = this.olderFile(n).filter(young);
+      if (!older.length) break;
+      files.unshift(older);
+    }
+    return files.flat();
+  }
+
   /** A person's words. The same request again is the post that is there. */
   say(input: Pick<ChatPost, 'text' | 'userId' | 'requestId' | 'files' | 'letInBy' | 'lang'> & { held?: boolean }): {
     post: ChatPost;
@@ -785,6 +801,7 @@ export class ChatStore {
       if (task.taskId) order.taskId = task.taskId;
       if (task.threadKey) order.threadKey = task.threadKey;
       if (task.text) order.text = task.text;
+      settleDecision(next, order);
       return order;
     });
   }
@@ -795,6 +812,7 @@ export class ChatStore {
       const order = next.orders.find((each) => each.id === id);
       if (!order || !(isBegun(order) || isHeld(order))) return;
       order.state = 'refused';
+      settleDecision(next, order);
       // A press that came to nothing can be made again.
       for (const suggestion of next.posts.flatMap((each) => each.suggestions ?? [])) {
         if (suggestion.id === order.rootPostId) suggestion.state = 'open';
@@ -991,6 +1009,18 @@ export class ChatStore {
       }
       return undefined;
     });
+  }
+}
+
+/** What the project answered a question with has arrived when its order has. */
+function settleDecision(next: ChatState, { decided, answers, taskId, state }: ChatOrder): void {
+  if (!decided || !answers || !taskId || state === 'begun' || state === 'held') return;
+  const event = next.events.find(({ id }) => id === waitId(taskId, { id: answers }));
+  const known = event?.decided;
+  if (known?.state !== 'begun') return;
+  const shown = next.posts.flatMap((post) => post.decided ?? []).filter((each) => each.taskId === known.taskId);
+  for (const each of [known, ...shown.filter(({ at }) => at === known.at)]) {
+    each.state = state === 'sent' ? 'done' : 'lost';
   }
 }
 

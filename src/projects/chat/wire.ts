@@ -190,7 +190,7 @@ const PERMIT_REFUSED = {
 
 const permitBy =
   (answer: ChatWiring['answerPermission']): ChatHostDeps['answerCall'] =>
-  async (sessionKey, approvalId, userId, decision, said) => {
+  async (sessionKey, approvalId, userId, decision, { said, stands }) => {
     const thread = threadOfCard(sessionKey);
     if (!thread) return { ok: false, gone: true, message: PERMIT_REFUSED.not_found };
     const done = await answer({
@@ -198,6 +198,7 @@ const permitBy =
       actor: userId,
       decision,
       thread,
+      stands,
       ...(said ? { said } : { byProject: true as const }),
     });
     if (done.ok) return { ok: true };

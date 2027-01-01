@@ -24,11 +24,18 @@ describe('whose it is to answer', () => {
   ])('“%s” is the project’s', (question) => {
     expect(cannotBeUndone(question)).toBe(false);
     // The task says itself that there is no way back.
-    expect(cannotBeUndone(question, false)).toBe(true);
+    expect(cannotBeUndone(question, { reversible: false })).toBe(true);
   });
 
   it('a task that calls a merge harmless does not make it so', () => {
-    expect(cannotBeUndone('Merge it?', true)).toBe(true);
+    expect(cannotBeUndone('Merge it?', { reversible: true })).toBe(true);
+  });
+
+  it('what hangs on it counts too, unless the task says that all of it can be undone', () => {
+    const weighs = 'The backups are deleted for good.';
+    expect(cannotBeUndone('Proceed with the cleanup?', { weighs })).toBe(true);
+    expect(cannotBeUndone('Proceed with the cleanup?', { weighs: 'Only the colour of a button.' })).toBe(false);
+    expect(cannotBeUndone('Proceed with the cleanup?', { weighs, reversible: true })).toBe(false);
   });
 
   it('a call only when all of it was read, it can be undone, and the bot’s own look finds it right', () => {

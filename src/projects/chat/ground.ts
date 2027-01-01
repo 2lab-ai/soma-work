@@ -14,8 +14,9 @@ import { sameWords } from './words';
 
 /** Where the words stand when they are in the project's instructions, not in a post. */
 export const INSTRUCTIONS = 'instructions';
-/** How many later posts of theirs are read with the words: any of them may take them back. */
-const SINCE_MAX = 20;
+/** How much of what they wrote later can be read with the words: any of it may take them back, so it is all or nothing. */
+const SINCE_MAX = 100;
+const SINCE_CHARS = 40_000;
 
 /** Words of a person that tell to do a thing, or why there are none. */
 export type Ground = NonNullable<ChatDecision['said']> | { why: string };
@@ -25,6 +26,10 @@ export const isGround = (found: Ground | undefined): found is Said => !!found &&
 
 const NOT_FOUND =
   'The person has written no such sentence here in the last day, nor do the project’s instructions have it. Copy it exactly.';
+const TOO_MUCH =
+  'They have written so much since that it cannot all be read with these words, and any of it may take them back. Name a later sentence of theirs.';
+const NOT_HERE =
+  'What says it stands in a post about a private task, and may not be repeated here. `read_post` shows it if it is for this one.';
 const ON_CONDITION = 'They allow it only when something is so that the host cannot see';
 
 export interface EarlierWords {
@@ -46,21 +51,21 @@ export interface EarlierWords {
 export async function earlierGround(from: EarlierWords, operations: readonly Operation[]): Promise<Ground[]> {
   const { project, chat, speaker, copied } = from;
   const wanted = sameWords(copied);
+  // What they have just written too, that no turn has answered yet: it may be a no.
   const theirs = chat
-    .read()
-    .posts.filter((post) => post.by === 'person' && post.userId === speaker && isSaid(post))
-    .filter(({ at }) => chat.now() - at <= APPROVAL_LASTS_MS);
+    .since(chat.now() - APPROVAL_LASTS_MS)
+    .filter((post) => post.by === 'person' && post.userId === speaker && post.state !== 'refused');
   const has = (text: string) => !!wanted && sameWords(ownWords(text).text).includes(wanted);
-  const usable = theirs.map((post) => has(post.text) && from.mayUse(post));
+  const usable = theirs.map((post) => isSaid(post) && has(post.text) && from.mayUse(post));
   const at = usable.lastIndexOf(true);
   const rules = speaker === project.ownerId && has(project.instructions) ? project.instructions : undefined;
   if (at < 0 && !rules) return operations.map(() => ({ why: NOT_FOUND }));
 
-  const source =
-    at < 0
-      ? { id: INSTRUCTIONS, text: rules as string, at: project.updatedAt }
-      : (theirs[at] as Pick<ChatPost, 'id' | 'text' | 'at'>);
-  const since = theirs.slice(at + 1).slice(-SINCE_MAX);
+  const source = at < 0 ? { id: INSTRUCTIONS, text: rules as string, at: project.updatedAt } : theirs[at];
+  const since = theirs.slice(at + 1);
+  if (since.length > SINCE_MAX || since.reduce((sum, { text }) => sum + text.length, 0) > SINCE_CHARS) {
+    return operations.map(() => ({ why: TOO_MUCH }));
+  }
   const sentences = [source, ...since].flatMap(({ id, text, at: when }) =>
     sentencesOf(ownWords(text).text).map((sentence) => ({ postId: id, words: sentence, at: when })),
   );
@@ -76,7 +81,10 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
     if (!one.yes) return { why: one.why };
     // The task sees to a condition of an answer: it stands in the words it is told.
     if (one.onlyIf && operations[n].kind !== 'answer') return { why: `${ON_CONDITION}: ${one.onlyIf}.` };
-    const says = one.says.map((number) => sentences[number]);
+    // Each sentence goes only where its own post may be repeated.
+    const open = (id: string) => id === source.id || since.some((post) => post.id === id && from.mayUse(post));
+    const says = one.says.map((number) => sentences[number]).filter(({ postId }) => open(postId));
+    if (!says.length) return { why: NOT_HERE };
     return { postId: says[0].postId, at: says[0].at, words: says.map(({ words }) => words).join(' ') };
   });
 }
