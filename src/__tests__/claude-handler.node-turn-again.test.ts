@@ -42,6 +42,23 @@ vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({
     return { options: { model: 'claude-test', resume: session.sessionId }, getStderrBuffer: () => '' };
   }),
 }));
+/** The dispatch gate: how often a try came to it, and whether it asks for the node right now (it does that first). */
+const gate = vi.hoisted(() => ({ count: 0, asks: false }));
+vi.mock('../remote-node-dispatch', async (original) => {
+  const real = await original<typeof import('../remote-node-dispatch')>();
+  return {
+    ...real,
+    resolveNodeDispatch: (...args: Parameters<typeof real.resolveNodeDispatch>) => {
+      gate.count += 1;
+      gate.asks = true;
+      try {
+        return real.resolveNodeDispatch(...args);
+      } finally {
+        gate.asks = false;
+      }
+    },
+  };
+});
 vi.mock('../remote-node/services', () => ({ getRemoteNodeServices: () => ({ nodeTurns: PORT }) }));
 
 import { NodeTurnUnavailableError } from '../agent-runtime/node-placement';
@@ -68,11 +85,8 @@ const UPLOADS = [{ source: '/tmp/report.pdf', target: 'uploads/report.pdf', size
 let online: boolean;
 /** In place of `online`, at each look. */
 let look: (() => boolean) | undefined;
-/** How often the dispatch gate asked for the node. */
-let gates: number;
-const atTheGate = () => new Error().stack?.includes('resolveNodeDispatch') === true;
 /** There when the turn that waits looks, gone when it comes to the gate. */
-const goneAtTheGate = () => !atTheGate();
+const goneAtTheGate = () => !gate.asks;
 let removed: boolean;
 let handler: ClaudeHandler;
 /** Per try: the words it was given, and its rollback. */
@@ -183,17 +197,14 @@ beforeEach(() => {
   asked = [];
   online = true;
   look = undefined;
-  gates = 0;
+  gate.count = 0;
   removed = false;
   whilePrepared = undefined;
   setRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' });
   setUserNodeDirectory({
     get: (id) => (removed ? undefined : { id, owner: OWNER, name: 'mac', workRoot: '/w' }),
     ownedBy: () => [],
-    isOnline: () => {
-      if (atTheGate()) gates += 1;
-      return look?.() ?? online;
-    },
+    isOnline: () => look?.() ?? online,
     setSandbox: () => {
       throw new Error('unused');
     },
@@ -247,10 +258,10 @@ describe('a turn that did not start on its node', () => {
     const turn = runTurn(card());
     await pass(100);
     online = false;
-    const before = gates;
+    const before = gate.count;
     await pass(40 * 60_000);
     expect(asked).toHaveLength(1);
-    expect(gates).toBe(before); // nothing of a try is prepared for a node that is not there
+    expect(gate.count).toBe(before); // nothing of a try is prepared for a node that is not there
     online = true;
     await pass(1_000);
     expect(asked).toHaveLength(2);
@@ -304,7 +315,7 @@ describe('a turn that did not start on its node', () => {
     await pass(100);
     look = goneAtTheGate;
     for (let i = 0; i < 20; i++) await pass(1_000);
-    expect(gates).toBeGreaterThan(15);
+    expect(gate.count).toBeGreaterThan(15);
     expect(turn.over).toBe(false);
     expect(asked).toHaveLength(1);
     look = undefined;
@@ -323,8 +334,8 @@ describe('a turn that did not start on its node', () => {
     look = goneAtTheGate; // it is back for the last minute, at every look; each round costs the hour its pause
     let seconds = 0;
     for (; seconds < 200 && !turn.over; seconds++) await pass(1_000);
-    expect(gates).toBeGreaterThan(100); // two questions at each gate, one gate a second
-    expect(gates).toBeLessThan(140);
+    expect(gate.count).toBeGreaterThan(50);
+    expect(gate.count).toBeLessThan(70);
     expect(turn.error).toBeInstanceOf(NodeTurnUnavailableError);
     expect(turn.error?.message).toContain('오프라인');
     expect(asked).toHaveLength(1);

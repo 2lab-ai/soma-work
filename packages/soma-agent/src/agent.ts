@@ -713,6 +713,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
       written?: ReadonlyMap<number, string>;
       /** The next write of it, while the CLI runs. */
       soon?: ReturnType<typeof setTimeout>;
+      /** The last write failed: the record says that it lacks names, until one goes well. */
+      unwritten?: boolean;
       /** The log has said that it cannot be written. */
       told?: true;
     }
@@ -725,11 +727,13 @@ export function startAgent(options: AgentOptions): RunningAgent {
     run.soon = undefined;
     // Those that are there: a long turn has started thousands. Written again only for one the record does not name.
     const living = [...run.noted].filter(([pid]) => isProcessAlive(pid));
-    if (living.every(([pid, started]) => run.written?.get(pid) === started)) return;
+    if (!run.unwritten && living.every(([pid, started]) => run.written?.get(pid) === started)) return;
     try {
       ledger.record({ ...run.record, noted: living });
       run.written = new Map(living);
+      run.unwritten = false;
     } catch (error) {
+      run.unwritten = true;
       const tell = run.told ? () => undefined : log;
       run.told = true; // Once: on a disk that is full this comes back every second.
       tell(`turn ${run.record.turnId}: cannot add what its CLI had started to its record: ${(error as Error).message}`);

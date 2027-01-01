@@ -1562,7 +1562,7 @@ export class RemoteNodeHub {
       generation: claim.generation,
       sessionKey: claim.sessionKey,
       turnId: claim.turnId,
-      close: (reason, info) => connection.close(reason, info),
+      close: (reason) => connection.close(reason), // A link that never opened has its reason already (`endControl`).
       socket,
     });
     connection.onClose(() => {

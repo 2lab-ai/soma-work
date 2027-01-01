@@ -110,3 +110,41 @@ it.each([
   },
   60_000,
 );
+
+// The watch of #1768: a helper that could not be written down, and ends before the disk has room again.
+it('once the disk has room again the record lacks nothing, though that helper is gone', async () => {
+  let confirm: () => void = () => undefined;
+  const confirmed = new Promise<void>((resolve) => (confirm = resolve));
+  let held = false;
+  const findMarked = async () => {
+    if (held) await confirmed;
+    return [];
+  };
+  h.start({ timing: { ...FAST, killGraceMs: 2_500 }, processes: { findMarked } });
+  await h.main.waitFor('hello');
+  const { channel, turn } = await h.turn({ sessionKey: 'sess-full', turnId: 'full-2' });
+  channel.send({
+    type: 'spawn',
+    cwd: path.join(h.credentials.workRoot, 'full'),
+    args: ['helper', 'stubborn'],
+    env: {},
+    cliVersion: CLI,
+    turnId: channel.turnId,
+  });
+  await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
+  const { pid, child } = JSON.parse(turn.stdout()) as { pid: number; child: number };
+  helper = child;
+  disk.full = true;
+  const records = () => fs.readdirSync(h.paths.run).filter((name) => name.startsWith('turn-'));
+  await waitFor(() => records().some((name) => name.endsWith('.unnamed.json')), 5_000, 'the record marked');
+  process.kill(child, 'SIGKILL');
+  await waitFor(() => !isProcessAlive(child), 5_000, 'the helper to end');
+  disk.full = false;
+  held = true; // the end of the CLI stays under way, for a look at its record
+  process.kill(pid, 'SIGKILL');
+  await waitFor(() => records().every((name) => !name.endsWith('.unnamed.json')), 5_000, 'the record written');
+  expect(records()).toHaveLength(1);
+  confirm();
+  await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+  expect(turn.exit()).toMatchObject({ cleared: true });
+}, 60_000);

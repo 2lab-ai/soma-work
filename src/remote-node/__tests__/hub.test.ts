@@ -9,7 +9,7 @@
  *
  * Driven by a raw WebSocket client acting as the node, so each refusal can be provoked on its own.
  */
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
@@ -552,7 +552,7 @@ describe('channel tokens (C2 · C3)', () => {
     const data = new WebSocket(wsUrl(`/agent/channel/${frame.channelId}`), {
       headers: { authorization: `Bearer ${frame.token}` },
     });
-    const channel = await promise;
+    const [channel] = await Promise.all([promise, once(data, 'open')]);
     return { data, channel, closed: new Promise<ChannelClose>((resolve) => channel.onClose(resolve)) };
   }
 

@@ -39,7 +39,7 @@ import {
   signalGroup,
   signalPids,
 } from '@soma/remote-node/process-tree';
-import { endTurnProcesses, type TurnEnd, type TurnIdentity, type TurnLookups } from '@soma/remote-node/turn-end';
+import { endTurnProcesses, type TurnIdentity, type TurnLookups } from '@soma/remote-node/turn-end';
 import { makeDir, readJsonFile, writeFileAtomic } from './fs-util';
 
 /** A turn on this node, from before its data connection opens: no CLI of it has run. */
@@ -317,25 +317,47 @@ const sameEntries = (a: ReadonlyMap<number, string>, b: ReadonlyMap<number, stri
 
 export type SessionSweep = 'ended' | 'cleared' | 'reused' | 'blind';
 
+interface SweepOptions {
+  readonly graceMs: number;
+  /** The longest ending one turn's processes may take (ms) — default `turn-end`'s DEFAULT_CLEANUP_DEADLINE_MS. */
+  readonly cleanupDeadlineMs?: number;
+  readonly hooks?: ProcessHooks;
+  /** What this process knows of its own runs. */
+  readonly seen?: (runId: string) => SeenRun | undefined;
+  /** Why a turn could not be confirmed gone (a process list that failed, a process still there at the deadline). */
+  readonly onError?: (message: string) => void;
+}
+
 /**
  * End everything of the turn a record names, by the executor's own judgment (`turn-end`). `ended`: something of it
  * still ran, and nothing does now; `cleared`: nothing of it ran any more; `reused`: the recorded pid is another process
  * now, and nothing of the turn ran; `blind`: a lookup failed, or something was still there at the cleanup deadline —
  * not confirmed.
  */
-export async function sweepCliSession(
+export async function sweepCliSession(record: CliProcessRecord, options: SweepOptions): Promise<SessionSweep> {
+  const seen = options.seen?.(record.runId);
+  let ended = false;
+  for (;;) {
+    const known = new Map(seen?.noted);
+    const outcome = await sweepOnce(record, seen?.noted ?? new Map(record.noted), options);
+    if (outcome === 'blind') return outcome;
+    ended ||= outcome === 'ended';
+    // A look the executor began while the CLI ran may come in only now, and name a helper nothing else finds: then all
+    // of it once more, from a new list (the pid may be another program's by now). Waited for only here, once the CLI is
+    // dead: nothing holds the first signal back.
+    const looking = seen?.looking();
+    if (!looking && (!seen || sameEntries(known, seen.noted))) return ended ? 'ended' : outcome;
+    await looking;
+  }
+}
+
+/** One pass of {@link sweepCliSession}; `noted`: the descendants to look for besides the session and the marker. */
+async function sweepOnce(
   record: CliProcessRecord,
-  options: {
-    readonly graceMs: number;
-    /** The longest ending the turn's processes may take (ms) — default `turn-end`'s DEFAULT_CLEANUP_DEADLINE_MS. */
-    readonly cleanupDeadlineMs?: number;
-    readonly hooks?: ProcessHooks;
-    readonly seen?: (runId: string) => SeenRun | undefined;
-    readonly onError?: (message: string) => void;
-  },
+  noted: ReadonlyMap<number, string>,
+  options: SweepOptions,
 ): Promise<SessionSweep> {
   const hooks = options.hooks ?? {};
-  const seen = options.seen?.(record.runId);
   const signal = hooks.signal ?? ((pid: number, sig: NodeJS.Signals) => signalPids([pid], sig));
   const listProcesses = hooks.table ?? processTableAsync;
   try {
@@ -356,7 +378,7 @@ export async function sweepCliSession(
       sid: sessionIsOurs ? record.pid : undefined,
       marker: record.marker,
       since: record.turnStartedAt,
-      noted: seen?.noted ?? new Map(record.noted),
+      noted,
     };
     const lookups: TurnLookups = {
       listSession: hooks.listSession ?? ((sid: number) => sessionMembers(sid)),
@@ -370,25 +392,11 @@ export async function sweepCliSession(
         : undefined,
       sleep: hooks.sleep,
     };
-    let end: TurnEnd;
-    let known: ReadonlyMap<number, string>;
-    let something = false;
-    do {
-      // A look its executor began while the CLI ran may come in only now, and name a helper nothing else finds. So until
-      // none is under way and none has come since the turn was read as over.
-      await seen?.looking();
-      known = new Map(turn.noted);
-      end = await endTurnProcesses(turn, lookups, {
-        killGraceMs: options.graceMs,
-        deadlineMs: options.cleanupDeadlineMs,
-        onBlind: (reason) => options.onError?.(reason),
-      });
-      something ||= end === 'ended';
-    } while (
-      seen &&
-      (end === 'none' || end === 'ended') &&
-      (seen.looking() !== undefined || !sameEntries(known, seen.noted))
-    );
+    const end = await endTurnProcesses(turn, lookups, {
+      killGraceMs: options.graceMs,
+      deadlineMs: options.cleanupDeadlineMs,
+      onBlind: (reason) => options.onError?.(reason),
+    });
     if (rows === undefined) {
       // Its session was never read (its identity unverified): what is left in it — a child without the marker — was
       // not seen. Kept for a sweep that can read the list.
@@ -397,8 +405,8 @@ export async function sweepCliSession(
       );
       return 'blind';
     }
-    if (end === 'none' && !something) return sessionIsOurs ? 'cleared' : 'reused';
-    if (end === 'none' || end === 'ended') return 'ended';
+    if (end === 'none') return sessionIsOurs ? 'cleared' : 'reused';
+    if (end === 'ended') return 'ended';
     if (end === 'left')
       options.onError?.(`a process of CLI pid ${record.pid}'s turn was still there at the cleanup deadline`);
     return 'blind';
@@ -428,15 +436,8 @@ export interface SweepResult {
  */
 export async function sweepOrphanClis(
   runDir: string,
-  options: {
-    readonly graceMs: number;
-    /** The longest ending one turn's processes may take (ms) — default `turn-end`'s DEFAULT_CLEANUP_DEADLINE_MS. */
-    readonly cleanupDeadlineMs?: number;
+  options: SweepOptions & {
     readonly exclude?: ReadonlySet<string>;
-    readonly hooks?: ProcessHooks;
-    readonly seen?: (runId: string) => SeenRun | undefined;
-    /** Why a turn could not be confirmed gone (a process list that failed, a process still there at the deadline). */
-    readonly onError?: (message: string) => void;
     /**
      * Called with a record whose turn is confirmed gone, before the record is removed — to keep the turn's result
      * (`turn-reports.ts`). A throw keeps the record for the next try.
@@ -460,7 +461,14 @@ export async function sweepOrphanClis(
     const match = name.match(RECORD);
     return match?.[2] !== undefined && names.includes(`turn-${match[1]}.json`);
   };
-  for (const name of names) if (twice(name)) fs.rmSync(path.join(runDir, name), { force: true });
+  for (const name of names) {
+    if (!twice(name)) continue;
+    try {
+      fs.rmSync(path.join(runDir, name), { force: true });
+    } catch (error) {
+      options.onError?.((error as Error).message); // The next sweep's: no process waits for it.
+    }
+  }
   for (const name of names) {
     const match = name.match(RECORD);
     if (!match || twice(name)) continue;

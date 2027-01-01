@@ -214,7 +214,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
 
   // Bot review of #1768 at eaa5bb5e: the agent may be killed in the middle of a run.
   it('…and writes down what the CLI starts while it runs: the next agent ends the helper of a killed one', async () => {
-    h.start();
+    h.start({ processes: { findMarked: noMarked } });
     await h.main.waitFor('hello');
     const { pid, child } = await stubbornHelper('helper-1', false);
     const record = () => createCliProcessLedger(h.paths.run).list()[0] as { pid: number; noted?: unknown };
@@ -236,7 +236,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
   });
 
   it('… not for each command: a write only for one that is still there and not on record yet', async () => {
-    h.start();
+    h.start({ processes: { findMarked: noMarked } });
     await h.main.waitFor('hello');
     await stubbornHelper('helper-5', false, 'busy');
     const file = () =>
