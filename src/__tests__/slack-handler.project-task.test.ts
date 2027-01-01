@@ -818,6 +818,24 @@ describe('SlackHandler — a project’s task', () => {
       expect(turn).toHaveBeenCalledTimes(2);
       expect(told()).toEqual([expect.stringContaining('하루가 지났습니다')]);
     });
+
+    it('that waited in the line and was not run is not found there as one that arrived: it may go anew', async () => {
+      const passed = vi.fn(() => '그 뒤에 새로 쓴 말을 먼저 읽습니다');
+      const { end } = await startTurn();
+      setProjectChats({ passed, gave: () => true } as never);
+      try {
+        await handler.handleMessage(message({ ts: '9.1', text: 'Merge it', dashboardClientRef: 'o-1' }), say);
+        await tick();
+        expect(handler.queuedSend(KEY, 'o-1')).toBe(true);
+        await end();
+        await tick();
+      } finally {
+        setProjectChats(undefined);
+      }
+      expect(turn).toHaveBeenCalledTimes(1);
+      expect(handler.queuedSend(KEY, 'o-1')).toBe(false);
+      expect((handler as any).followupQueue.list(KEY)).toMatchObject([{ state: 'resolved' }]);
+    });
   });
 
   describe('a new card that may not start', () => {

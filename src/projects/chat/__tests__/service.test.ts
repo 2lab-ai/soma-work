@@ -3923,10 +3923,13 @@ describe('what a person can do with a task, the project does for them (O29, O30)
   });
 
   it('a conversation is not emptied in the middle of a turn, and nobody is told that it was', async () => {
-    live('a', { turnBusy: true }, 7);
-    await orders('대화 비우고 새로 시작해', { act: 'start_over', value: 'new' });
-    expect(requested).toEqual([]);
-    expect(did[0]).toMatchObject({ ok: false, failed: [{ why: expect.stringContaining('stop it first') }] });
+    // The board says one of the two, never both.
+    for (const busy of [{ turnBusy: true }, { activityState: 'working' }] as const) {
+      live('a', busy, 7);
+      await orders('대화 비우고 새로 시작해', { act: 'start_over', value: 'new' });
+      expect(requested).toEqual([]);
+      expect(did[0]).toMatchObject({ ok: false, failed: [{ why: expect.stringContaining('stop it first') }] });
+    }
     // The number of its last turn stays when that is over.
     live('a', {}, 7);
     await orders('대화 비우고 새로 시작해', { act: 'start_over', value: 'new' });
@@ -4691,6 +4694,29 @@ describe('an approval said in the chat (O24, O25)', () => {
     // What the first run did not come to is not lost, and what it did is not given twice.
     expect(arrived.map(({ order }) => order.approval?.merge)).toEqual([[PR], [THIRD]]);
     expect(last().tasks).toEqual([{ how: 'approved', taskId: 'a' }]);
+  });
+
+  it('beside a start that goes where not everyone reads, it takes along only its own sentence', async () => {
+    placeOf = () => CLOSED;
+    reader = () => ({ says: [2] });
+    const { host } = chats as unknown as { host: ChatHost };
+    const { startTask: start } = host;
+    host.startTask = async (...args) => {
+      for (let n = 0; n < 200; n += 1) await Promise.resolve();
+      return start(...args);
+    };
+    script = async ({ call }) => {
+      await Promise.all([
+        call('start_task', { title: 'Payroll', context: '' }),
+        call('pass_approval', { task: 'a', merge: [PR] }),
+      ]);
+      return 'Both.';
+    };
+    await say('급여표에서 김 대리 줄은 지워. 12 병합해.');
+    const given = arrived.find(({ order }) => order.taskId === 'a')?.order;
+    expect(given?.approval?.merge).toEqual([PR]);
+    expect(given?.text).toContain('12 병합해.');
+    expect(given?.text).not.toContain('급여');
   });
 
   it('two calls at once give each thing once, and the words are read once for each', async () => {

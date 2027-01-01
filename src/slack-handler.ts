@@ -8529,6 +8529,11 @@ export class SlackHandler {
     const passed = orderPassed(this.taskIdOf(this.canonicalFollowupKey(request.sessionKey)), event.dashboardClientRef);
     if (passed) {
       noteInstructionStage(request.sessionKey, event.dashboardClientRef, 'refused');
+      // Its row stays as one that is done. By its number it would be taken for one that arrived, also when it goes anew.
+      const { item } = request;
+      if (item && this.followupQueue?.dropRef(request.sessionKey, item.id, item.epoch).ok === false) {
+        this.logger.warn('An order that was not run keeps its number in the line', { sessionKey: request.sessionKey });
+      }
       // No turn ran: should nothing else either, no work has ended here.
       if (!this.ranChains.has(request.sessionKey)) this.idleChains.add(request.sessionKey);
       await this.slackApi

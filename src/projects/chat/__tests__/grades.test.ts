@@ -49,12 +49,17 @@ describe('whose it is to answer', () => {
     'git clean -fdx',
     'git -C app reset --hard',
     'git push origin dev',
+    'git checkout .',
+    'git checkout main -- a.ts',
     'find . -name "*.log" -delete',
     'psql -c "DROP TABLE users"',
     'sqlite3 a.db "delete from orders"',
     'python3 -c "import shutil; shutil.rmtree(\'x\')"',
-  ])('“%s” takes something away, whoever finds it right', (input) =>
-    expect(isOrdinaryCall({ input, advice: 'approve' })).toBe(false));
+  ])('“%s” takes something away, whoever finds it right', (input) => {
+    // Alone, and as it comes: JSON, with the command on a line after another.
+    for (const each of [input, JSON.stringify({ command: `cd x\n${input}` }, null, 2)])
+      expect(isOrdinaryCall({ input: each, advice: 'approve' })).toBe(false);
+  });
 
   it.each([
     'npm ci',

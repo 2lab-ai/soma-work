@@ -761,6 +761,18 @@ export class FollowupQueue {
   }
 
   /**
+   * The running item started nothing after all: whoever sent it under a ref does not find it here by that any more. No
+   * state change, so the epoch does not move ({@link markDelivered}).
+   */
+  dropRef(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult {
+    return this.mutate(sessionKey, itemId, expectedEpoch, (item) => {
+      if (item.state !== 'dispatched') return 'invalid-state';
+      delete item.message.dashboardClientRef;
+      return undefined;
+    });
+  }
+
+  /**
    * `uncertain → dispatched`: the run that resumes the conversation after a
    * restart takes over an item whose own turn the restart cut.
    *

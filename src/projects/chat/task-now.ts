@@ -19,7 +19,8 @@ export type ActCard = Pick<
   | 'pendingInstructionApprovals'
   | 'userQueue'
   | 'turnBusy'
->;
+> &
+  Partial<Pick<KanbanSession, 'activityState'>>;
 
 const LINE = 'line:';
 
@@ -50,7 +51,8 @@ export function taskNowOf(
     ...(card.effortLevels ? { efforts: card.effortLevels } : {}),
     ...(card.starred ? { starred: true } : {}),
     ...(turn === undefined ? {} : { turn }),
-    ...(card.turnBusy ? { busy: true } : {}),
+    // The one says that it works, the other that a turn has it while it does not say so yet.
+    ...(card.activityState === 'working' || card.turnBusy ? { busy: true } : {}),
     goals: [
       ...(goal?.current
         ? [

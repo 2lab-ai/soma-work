@@ -12,7 +12,7 @@ const FOR_GOOD =
   /되돌릴 수 없|복구할 수 없|영구|완전히 (삭제|사라)|for good|permanent|irrevers|irrecover|cannot be (undone|recovered)|can['’]t be (undone|recovered)/i;
 /** A command that takes something away, also where nobody has marked it: a file that was never committed is gone. */
 const TAKES_AWAY =
-  /(^|[\s;&|(`'"])(rm|rmdir|unlink|shred|truncate|dd|mkfs\S*)\s|\s-delete\b|\bgit\s+(-\S+\s+\S+\s+)*(clean|reset\s+--hard|checkout\s+(\S+\s+)?--|restore|stash\s+(drop|clear)|branch\s+-D|push)\b|\b(drop|truncate)\s+(table|database|schema|index)\b|\bdelete\s+from\b|\b(unlink|rmtree|rmSync|removeSync|unlinkSync)\s*\(/i;
+  /(^|[\s;&|(`'"])(rm|rmdir|unlink|shred|truncate|dd|mkfs\S*)\s|\s-delete\b|\bgit\s+(-\S+\s+\S+\s+)*((clean|reset\s+--hard|restore|stash\s+(drop|clear)|branch\s+-D|push)\b|checkout\s+(\S+\s+)?(--|\.)(?=[\s"']|$))|\b(drop|truncate)\s+(table|database|schema|index)\b|\bdelete\s+from\b|\b(unlink|rmtree|rmSync|removeSync|unlinkSync)\s*\(/i;
 
 /**
  * `reversible`: what the task says itself; where it says that there is no way back, there is none. `weighs`: what hangs on
@@ -39,4 +39,8 @@ export interface PermissionCall {
 
 /** Only one that was read whole, can be undone, and that the bot's own look at it finds right. */
 export const isOrdinaryCall = ({ input, truncated, irreversible, advice }: PermissionCall): boolean =>
-  !truncated && !irreversible && advice === 'approve' && !TAKES_AWAY.test(input);
+  !truncated &&
+  !irreversible &&
+  advice === 'approve' &&
+  // It comes as JSON: a new line in it is two letters, and the command after that begins with none of them.
+  !TAKES_AWAY.test(input.replace(/\\[nrt]/g, '\n'));

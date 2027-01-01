@@ -575,7 +575,10 @@ export class TurnTools {
 
   /** One after the other: of two calls at once for the same thing neither would see what the other does. */
   private act(args: ActCall): Promise<Answer> {
-    const run = () => this.doAct(args);
+    // What was given before it may have gone where not everyone reads (`inLine`). It only waits for that, and holds up
+    // nothing there: it takes its own turn among the approvals, and those take theirs first.
+    const before = this.giving;
+    const run = () => before.then(() => this.doAct(args));
     const answer = this.acting.then(run, run);
     this.acting = answer.catch(() => {});
     return answer;
@@ -917,7 +920,7 @@ export class TurnTools {
 
   /**
    * One after the other: where one goes decides what the next one may say. All that is asked before one is given is asked
-   * when its turn comes, also whether the reply still goes on.
+   * when its turn comes, also whether the reply still goes on. An approval takes its turn among the approvals first.
    */
   private inLine(give: () => Promise<Answer>): Promise<Answer> {
     const given = this.giving.then(() =>
@@ -1991,7 +1994,8 @@ export class TurnTools {
               'The person’s sentence that says it, copied exactly. Leave it out when the answer is your own judgment.',
             ),
         },
-        (args) => this.answerRequest(args),
+        // What was given before it may have gone where not everyone reads (`inLine`).
+        (args) => this.giving.then(() => this.answerRequest(args)),
       ),
       define(
         'show_results',
@@ -2104,13 +2108,13 @@ export class TurnTools {
             .optional()
             .describe('Only what the task cannot know. The words and the approval go along by themselves.'),
         },
-        (args) => this.oneByOne(() => this.passApproval(args)),
+        (args) => this.oneByOne(() => this.inLine(() => this.passApproval(args))),
       ),
       define(
         'withdraw_approval',
         'The person takes back what they approved here for a task, all or some of it: what is held does not go, no later permission is given on it, and a task that has it is told.',
         { task: z.string() },
-        ({ task }) => this.oneByOne(() => this.withdrawApproval(task)),
+        ({ task }) => this.oneByOne(() => this.inLine(() => this.withdrawApproval(task))),
       ),
       define(
         'suggest_tasks',

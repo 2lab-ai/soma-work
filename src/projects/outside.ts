@@ -6,6 +6,7 @@
 import { cardGoesOn, liveCardOf } from '../conversation/dashboard';
 import { getNodeProcessSource } from '../conversation/node-process-routes';
 import { isPrivateTask } from '../conversation/task-visibility';
+import { strayKey } from '../process-monitor/stray-scan';
 import { getArchiveStore } from '../session-archive';
 import type { ConversationSession } from '../types';
 import { getActiveUserTaskQueue } from '../user-task-queue/active';
@@ -102,8 +103,14 @@ const inLine = (sessionKey: string): boolean =>
  * process that its turns left behind, in its tree or out of it. `movedAt`: when it last did something, asked before and
  * after. `closed`: it has no card any more. Not known is no.
  */
-export async function nothingLeftOf(sessionKey: string, movedAt: () => number, closed = false): Promise<boolean> {
+export async function nothingLeftOf(
+  { sessionKey, ownerId }: { sessionKey: string; ownerId: string },
+  movedAt: () => number,
+  closed = false,
+): Promise<boolean> {
   const since = movedAt();
+  // One in the folder that all tasks of a person share may be this one's. Once it is known it is no stray any more.
+  const its = (key: string) => key === sessionKey || key === strayKey(ownerId, '');
   const rests = () => !inLine(sessionKey) && (closed || restsNow(sessionKey)) && movedAt() === since;
   if (!rests()) return false;
   const source = getNodeProcessSource();
@@ -111,14 +118,12 @@ export async function nothingLeftOf(sessionKey: string, movedAt: () => number, c
   try {
     // A scan from before now may have run while its last turn did: that could have left something after it.
     const stray = await source.strayOf?.(Date.now() - 1);
-    // One in the folder that all tasks of a person share may be this one's.
-    if (!stray || stray.has(sessionKey) || [...stray].some((key) => key.startsWith('stray:') && key.endsWith('/-')))
-      return false;
+    if (!stray || [...stray].some(its)) return false;
     const sample = await source.fresh(0);
     if (sample.partial) return false;
     const view = source.book.view(sample);
     // That took a moment, and a turn may have started in it.
-    return rests() && !view.tasks.some((task) => task.sessionKey === sessionKey && task.processCount > 0);
+    return rests() && !view.tasks.some((task) => its(task.sessionKey) && task.processCount > 0);
   } catch {
     return false;
   }
@@ -137,7 +142,7 @@ export async function takeIn(
 ): Promise<ReturnType<typeof putIntoProject>> {
   const key = keyOf(taskId);
   if (key) {
-    const atRest = await nothingLeftOf(key, () => movedAt(new Map(sessions()).get(key)));
+    const atRest = await nothingLeftOf({ sessionKey: key, ownerId: by }, () => movedAt(new Map(sessions()).get(key)));
     // It is looked up again: that took a moment.
     const session = new Map(sessions()).get(key);
     if (session?.taskId === taskId) return putIntoProject(session, key, projectId, by, { atRest, stands });
@@ -147,7 +152,7 @@ export async function takeIn(
   const { sessionKey, archivedAt } = archived;
   // Opened, run and closed again while it is looked at: then that is looked at anew, at the next word.
   const shutAt = () => getArchiveStore().latestByTaskId(taskId)?.archivedAt ?? 0;
-  const atRest = (await nothingLeftOf(sessionKey, shutAt, true)) && shutAt() === archivedAt;
+  const atRest = (await nothingLeftOf({ sessionKey, ownerId: by }, shutAt, true)) && shutAt() === archivedAt;
   // The queue and the archive of a project go by the thread: it is taken in by its last card only.
   const goesOn = [...sessions()].some(([at, session]) => at === sessionKey && !session.terminated);
   if (goesOn || getArchiveStore().latest(sessionKey)?.taskId !== taskId) {

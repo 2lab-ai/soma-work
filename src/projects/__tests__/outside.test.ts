@@ -131,8 +131,8 @@ describe('which tasks are found', () => {
 
 describe('at rest', () => {
   it('only when nothing of it runs, waits, or was left behind; not known is no', async () => {
-    expect(await nothingLeftOf('a', () => 1)).toBe(true);
-    expect(await nothingLeftOf('goes', () => 1)).toBe(false);
+    expect(await nothingLeftOf({ sessionKey: 'a', ownerId: ME }, () => 1)).toBe(true);
+    expect(await nothingLeftOf({ sessionKey: 'goes', ownerId: ME }, () => 1)).toBe(false);
     for (const state of [
       undefined,
       { column: 'working', card: {} },
@@ -140,21 +140,21 @@ describe('at rest', () => {
       { column: 'idle', card: { followups: { items: [{}] } } },
     ]) {
       live.mockReturnValue(state);
-      expect(await nothingLeftOf('a', () => 1)).toBe(false);
+      expect(await nothingLeftOf({ sessionKey: 'a', ownerId: ME }, () => 1)).toBe(false);
     }
     live.mockReturnValue({ column: 'idle', card: {} });
     processes.tasks = [{ sessionKey: 'a', processCount: 1 }];
-    expect(await nothingLeftOf('a', () => 1)).toBe(false);
-    expect(await nothingLeftOf('b', () => 1)).toBe(true);
+    expect(await nothingLeftOf({ sessionKey: 'a', ownerId: ME }, () => 1)).toBe(false);
+    expect(await nothingLeftOf({ sessionKey: 'b', ownerId: ME }, () => 1)).toBe(true);
     // A turn starts while the processes are looked at.
     processes.meanwhile = () => live.mockReturnValue({ column: 'working', card: { turnBusy: true } });
-    expect(await nothingLeftOf('b', () => 1)).toBe(false);
+    expect(await nothingLeftOf({ sessionKey: 'b', ownerId: ME }, () => 1)).toBe(false);
     processes.meanwhile = () => {};
     live.mockReturnValue({ column: 'idle', card: {} });
     processes.fails = true;
-    expect(await nothingLeftOf('b', () => 1)).toBe(false);
+    expect(await nothingLeftOf({ sessionKey: 'b', ownerId: ME }, () => 1)).toBe(false);
     processes.there = false;
-    expect(await nothingLeftOf('b', () => 1)).toBe(false);
+    expect(await nothingLeftOf({ sessionKey: 'b', ownerId: ME }, () => 1)).toBe(false);
   });
 });
 
@@ -172,7 +172,13 @@ describe('in and out', () => {
     // In the folder all tasks of a person share: it may be this one's.
     processes.strays = new Set(['stray:U0ME/-']);
     for (const id of ['t1', 't2']) expect(await takeIn(project.id, id, ME)).toMatchObject({ ok: false, status: 409 });
-    processes.strays = new Set(['b', 'stray:U0ME/session_9_z']);
+    // … also once it is known, and so found no more by the scan.
+    processes.strays = new Set();
+    processes.tasks = [{ sessionKey: 'stray:U0ME/-', processCount: 1 }];
+    for (const id of ['t1', 't2']) expect(await takeIn(project.id, id, ME)).toMatchObject({ ok: false, status: 409 });
+    processes.tasks = [{ sessionKey: 'stray:U0OTHER/-', processCount: 1 }];
+    // What another person left in theirs is none of it.
+    processes.strays = new Set(['b', 'stray:U0ME/session_9_z', 'stray:U0OTHER/-']);
     expect(await takeIn(project.id, 't1', ME)).toEqual({ ok: true });
     expect(await takeIn(project.id, 't2', ME)).toEqual({ ok: true });
     // The look is made now: one from before may have been made while the last turn still ran.
