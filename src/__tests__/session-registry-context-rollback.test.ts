@@ -68,6 +68,45 @@ describe('SessionRegistry — context rollback fields', () => {
     ]);
   });
 
+  // #1768 — a turn on a node may wait ten minutes for its CLI, and the host be restarted meanwhile.
+  it('a rollback a turn has taken is saved as waiting until a CLI has opened that turn', () => {
+    const writer = new SessionRegistry();
+    const s = writer.createSession('U1', 'Tester', 'C1', '171.2');
+    s.sessionId = SID;
+    const before = {
+      contextAnchor: A(5),
+      pendingRewind: { anchor: A(2), label: 'x', requestedAt: 7, requestedBy: 'U1', source: 'input' as const },
+      rewindRedo: [null],
+      contextRewinds: [{ from: 1, to: 3, label: 'first', at: 3 }],
+    };
+    const now = {
+      contextAnchor: A(2),
+      contextRewinds: [...before.contextRewinds, { from: 4, to: 7, label: 'x', at: 8 }],
+    };
+    const saved = () => {
+      writer.saveSessions();
+      const reader = new SessionRegistry();
+      reader.loadSessions();
+      return reader.getSession('C1', '171.2');
+    };
+    Object.assign(s, now, { pendingRewind: undefined, rewindRedo: undefined, rewindUnopened: before });
+    expect(saved()).toMatchObject(before);
+    expect(saved()?.rewindUnopened).toBeUndefined();
+    // Its owner asked for another while the turn waits: that one is the newer word.
+    const another = { ...before.pendingRewind, anchor: A(1) };
+    s.pendingRewind = another;
+    expect(saved()).toMatchObject({ ...now, pendingRewind: another });
+    s.pendingRewind = undefined;
+    // Opened: it is in.
+    s.rewindUnopened = undefined;
+    expect(saved()).toMatchObject(now);
+    expect(saved()?.pendingRewind).toBeUndefined();
+    // `/new` while it waits: that conversation is left, and its rollback with it.
+    s.rewindUnopened = before;
+    writer.resetSessionContext('C1', '171.2');
+    expect(saved()?.pendingRewind).toBeUndefined();
+  });
+
   it('drops malformed values on load', () => {
     const writer = new SessionRegistry();
     const s = writer.createSession('U1', 'Tester', 'C1', '171.2');

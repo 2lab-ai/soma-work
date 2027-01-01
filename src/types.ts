@@ -853,6 +853,11 @@ export interface ConversationSession {
   answeredSends?: AnsweredSend[];
   /** Rollback mode (2026-11-03) — Redo: the waiting rollbacks each request replaced, until the next turn. */
   rewindRedo?: Array<PendingRewind | null>;
+  /**
+   * #1768 — a rollback a turn has taken, while no CLI has opened that turn (one on a node may wait ten minutes): what the
+   * four fields above were before. Runtime only: a save writes these, so that a restart finds the rollback still waiting.
+   */
+  rewindUnopened?: Pick<ConversationSession, 'pendingRewind' | 'rewindRedo' | 'contextAnchor' | 'contextRewinds'>;
   // Compaction Tracking (#617):
   // Monotonically-incrementing epoch; bumped by START signals (PreCompact hook or `status==='compacting'` fallback).
   compactEpoch?: number;

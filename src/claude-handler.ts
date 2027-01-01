@@ -2072,6 +2072,12 @@ export class ClaudeHandler implements TurnSteeringPort {
           // turn: every span the session knows, the one just applied and any the cap of 10 just let go.
           rewindStamps = [...new Set([...(spansBefore ?? []), ...(session.contextRewinds ?? [])])];
           rewindUndo = { spans: spansBefore, anchor: anchorBefore };
+          session.rewindUnopened = {
+            pendingRewind: rewind.rewind,
+            rewindRedo: redoBefore,
+            contextAnchor: anchorBefore,
+            contextRewinds: spansBefore,
+          };
           this.logger.info('Context rollback applied to this turn', {
             sessionId: session.sessionId,
             source: rewind.rewind.source,
@@ -2670,6 +2676,11 @@ export class ClaudeHandler implements TurnSteeringPort {
               if (rewindStamps) this.stampRewoundSpans(session, rewindStamps);
               rewindStamps = undefined;
               rewindUndo = undefined;
+              if (session.rewindUnopened) {
+                // On disk at once: a restart from here must not roll back what this turn says.
+                session.rewindUnopened = undefined;
+                this.sessionRegistry.saveSessions();
+              }
             }
             if (session) {
               adoptSdkSessionId(session, message.session_id);
@@ -3021,6 +3032,7 @@ export class ClaudeHandler implements TurnSteeringPort {
       if (session && rewindUndo) {
         session.contextRewinds = rewindUndo.spans;
         session.contextAnchor = rewindUndo.anchor;
+        session.rewindUnopened = undefined;
       }
     }
   }
