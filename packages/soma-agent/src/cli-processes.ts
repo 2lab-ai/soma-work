@@ -235,7 +235,7 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
     marker: record.marker,
     turnStartedAt: record.turnStartedAt,
     named: true,
-    ...(record.noted ? { noted: record.noted } : {}),
+    ...(record.noted?.length ? { noted: record.noted } : {}),
   });
   /** The sessions with a CLI on record, and the first record (or the folder) nobody can read. */
   const look = (): { readonly sessions: ReadonlySet<string>; readonly unreadable?: UnreadableRecord } => {

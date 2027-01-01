@@ -48,6 +48,8 @@ export interface ChatSuggestion {
   taskId?: string;
   /** The person's post it comes from, and its words: they go along. */
   rootPostId: string;
+  /** All the posts these are the words of: what goes with them has gone where it is started. */
+  posts?: string[];
   words: string;
   files?: string[];
   state: 'open' | 'starting' | 'started';
@@ -474,6 +476,17 @@ export class ChatStore {
     });
   }
 
+  /** What a running turn has read of private tasks. Its end may never be written: the next try must know it. */
+  noteReads(turnId: string, about: readonly string[]): void {
+    const { turn } = this.read();
+    if (turn?.id !== turnId || !turn.postIds.length) return;
+    this.change((next) => {
+      for (const post of next.posts) {
+        if (turn.postIds.includes(post.id)) post.about = [...new Set([...(post.about ?? []), ...about])];
+      }
+    });
+  }
+
   /**
    * The end of the running turn: its post, the posts it answered, the events it told and what it cost, in one write.
    * False when it is not the turn that runs: of a late end only the cost counts.
@@ -637,7 +650,17 @@ export class ChatStore {
    * itself because of them.
    */
   ordersFor(turnId: string, runId: string, postIds: readonly string[]): ChatOrder[] {
-    return this.triedFor(turnId, runId, postIds).filter((order) => order.state !== 'refused');
+    return this.triedFor(turnId, runId, postIds).filter(
+      // A press on a suggestion is its presser's own, and its title may say what the writer of the post may not know.
+      (order) => order.state !== 'refused' && !order.runId.startsWith('press:'),
+    );
+  }
+
+  /** Every order that took words of these posts anywhere, whoever gave it: where they have been. */
+  ordersWith(runId: string, postIds: readonly string[]): ChatOrder[] {
+    return this.read().orders.filter(
+      (order) => order.runId !== runId && (order.posts ?? [order.rootPostId]).some((id) => postIds.includes(id)),
+    );
   }
 
   /** … and what it gave in vain: that it had read something private then still holds. */
