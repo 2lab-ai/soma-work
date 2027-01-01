@@ -22,7 +22,7 @@ description: "Use when the user wants to see or change scheduled jobs, including
 
 - 이름, 스케줄(`0 9 * * 1-5` + 사람이 읽는 설명, KST 변환 포함 — cron은 UTC 평가)
 - **모델**: `model:default(creator current model)` → "만든 사람(오너)의 현재 기본 모델을 실행 시점에 사용" / `opus(latest)` · `fable(latest)` → 실행 시점의 최신 opus·fable(1M) / `fast` → sonnet / `custom(<id>)` → 고정 모델
-- **출력 대상**: `target:channel`(채널에 새 메시지) / `thread(ts:...)`(스레드 답글) / `dm`(오너에게 DM) — 기본값도 생략하지 말고 명시
+- **출력 대상**: `target:channel`(모델이 실행) / `thread(ts:...)`(스레드에 프롬프트 글만 답글) / `dm`(오너에게 프롬프트 글만 DM) — 기본값도 생략하지 말고 명시
 - admin 뷰면 owner(`<@U...>`)도 표기
 
 잡이 없으면 "등록된 크론잡 없음" + `cron_create` 사용법 한 줄로 끝낸다.
@@ -55,9 +55,9 @@ description: "Use when the user wants to see or change scheduled jobs, including
 
 **출력 대상 변경** 선택 시:
 
-- `channel` — 채널에 새 메시지 (thread anchor 자동 해제)
-- `thread` — 지정 스레드에 답글 (threadTs 필요 — 현재 스레드를 쓰려면 컨텍스트의 threadTs 전달)
-- `dm` — 잡 오너에게 DM
+- `channel` — 프롬프트를 모델이 실행한다. `fastlane`이면 늘 새 스레드, `default`면 깨어 있는 잡의 세션에서, 없으면 채널에 새 메시지. `thread`였던 잡은 그 스레드를 그대로 지닌다(떼려면 `clear_threadTs: true`)
+- `thread` — 프롬프트 글만 지정 스레드에 답글 (threadTs 필요 — 현재 스레드를 쓰려면 컨텍스트의 threadTs 전달)
+- `dm` — 프롬프트 **글만** 잡 오너에게 DM으로 보낸다. 모델은 실행하지 않는데 히스토리에는 `success`로 남는다(`thread`도 같다) — 알림용이다. 결과를 DM으로 받을 잡은 `channel`로 두고 아래 `cron output <name> <@사람>`을 쓴다
 
 ### 4. 적용 + 확인
 
@@ -73,10 +73,10 @@ description: "Use when the user wants to see or change scheduled jobs, including
 
 ## 다른 채널에 게시하는 잡 (output channels)
 
-- 잡은 자기 스레드에 답한다. 다른 채널을 읽거나 리포트를 올려야 하면 잡의 오너가 Slack에서 `cron output <name> <#채널> [<#채널> …]`를 직접 친다(비우기: `none`). `cron_create`/`cron_update`로는 설정하지 못한다 — 유저에게 칠 명령을 그대로 알려 준다. `cron_list`는 `posts-to:…`로 보여준다.
+- 잡은 자기 스레드에 답한다. 다른 채널을 읽거나 리포트를 올려야 하면 잡의 오너가 Slack에서 `cron output <name> <#채널 | @사람> …`를 직접 친다(비우기: `none`). 사람은 봇이 그 사람에게 보내는 DM이다 — `channel`에 그 사람의 ID(`U…`)를 준다. `cron_create`/`cron_update`로는 설정하지 못한다 — 유저에게 칠 명령을 그대로 알려 준다. `cron_list`는 `posts-to:…`로 보여준다(사람은 `U…(DM)`).
 - 그 잡의 일을 하는 턴에는 slack-mcp 도구가 더 있다 — 잡의 발동, 그것을 잇는 턴(goal · 재시작 뒤 재개 · 대기하던 레인의 차례), 그 카드에서 로그인한 오너가 직접 한 말. 메일 · PR 알림 · 다른 사람의 말로 시작한 턴에는 없다. 그때는 게시할 내용을 작업 스레드에 적고 턴을 끝낸다. 오너가 답하거나 잡이 이어지면 다시 생긴다.
-  - `get_channel_messages {channel, oldest?, thread_ts?, include_metadata?}` — 채널(또는 그 안의 스레드) 읽기. 사람 이름이 함께 온다. 한 쪽은 오래된 것부터이고, 채널의 `next_cursor`는 그보다 더 오래된 쪽이다 — 앞에 붙인다.
-  - `post_channel_message {channel, text, blocks?, metadata?, thread_ts?}` — 봇으로 게시. `text`는 Slack mrkdwn 그대로. `blocks`는 보여주기만 하는 것(section · header · divider · context · image · rich_text · markdown · table) — 버튼과 입력은 거절된다. `ts`와 `permalink`를 돌려준다. `may have been posted`라고 답하면 다시 보내기 전에 채널을 읽는다.
+  - `get_channel_messages {channel, oldest?, thread_ts?, include_metadata?}` — 채널(또는 그 안의 스레드) 읽기. 사람 이름이 함께 온다. 한 쪽은 오래된 것부터이고, 채널의 `next_cursor`는 그보다 더 오래된 쪽이다 — 앞에 붙인다. 사람의 DM에서는 이 잡이 올린 글만 보인다.
+  - `post_channel_message {channel, text | text_file, blocks?, metadata?, thread_ts?}` — 봇으로 게시. `text`는 Slack mrkdwn 그대로. 스크립트가 만든 긴 글은 옮겨 적지 말고 파일 경로를 `text_file`로 준다(40,000자까지). `blocks`는 보여주기만 하는 것(section · header · divider · context · image · rich_text · markdown · table) — 버튼과 입력은 거절된다. `ts`와 `permalink`를 돌려준다. `may have been posted`라고 답하면 다시 보내기 전에 채널을 읽는다.
   - `update_channel_message {channel, ts, text, blocks?}` — 이 잡이 올린 글을 준 내용으로 바꾸기(진행 상황). `blocks`를 빼면 글만 남는다. 다른 잡이나 호스트가 올린 글은 거절된다.
   - `send_file` · `send_media`에 `channel` + `thread_ts` — 방금 올린 글의 스레드에 파일.
 - 하루 한 번만 올리는 잡의 순서: `get_channel_messages`(`include_metadata`)로 오늘 표식이 있는지 확인 → 없으면 `post_channel_message`에 `metadata: {event_type, event_payload: {date}}` → 파일 → 다시 읽어 확인.

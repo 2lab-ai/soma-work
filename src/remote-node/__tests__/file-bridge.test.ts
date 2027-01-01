@@ -114,12 +114,48 @@ describe('the file bridge (V4b.4)', () => {
     expect(reads).toHaveLength(1);
   });
 
+  it('a file whose size changes while it comes over is refused: its pieces would be of two files', async () => {
+    const b = new FileBridge({
+      workDir: WORK,
+      alive: () => true,
+      stagingRoot: staging,
+      read: async ({ offset }) => {
+        const size = offset === 0 ? MAX_FRAME_DATA_BYTES + 10 : MAX_FRAME_DATA_BYTES + 5;
+        const piece = Buffer.alloc(offset === 0 ? MAX_FRAME_DATA_BYTES : 5, 0x41);
+        return { size: String(size), data: toWireData(piece) };
+      },
+    });
+    await expect(b.fetch(`${WORK}/a.txt`)).rejects.toThrow(/changed/);
+    expect(fs.readdirSync(b.stagingDir())).toEqual([]);
+  });
+
   it('rewrites only the file argument of the tools that take one', async () => {
     nodeFiles.set(`${WORK}/x.png`, Buffer.from('png'));
     const b = bridge();
     const sent = await b.prepare('slack-mcp', 'send_media', { file_path: `${WORK}/x.png`, title: 't' });
     expect(sent.title).toBe('t');
     expect(String(sent.file_path).startsWith(fs.realpathSync(staging))).toBe(true);
+    // A message whose text is a file: the node's file too, never this host's at the same path.
+    const post = await b.prepare('slack-mcp', 'post_channel_message', { channel: 'C1', text_file: `${WORK}/x.png` });
+    expect(String(post.text_file).startsWith(fs.realpathSync(staging))).toBe(true);
+    expect(await b.prepare('slack-mcp', 'post_channel_message', { text: 'x' })).toEqual({ text: 'x' });
+    await expect(b.prepare('slack-mcp', 'post_channel_message', { text_file: '/etc/hosts' })).rejects.toBeInstanceOf(
+      FileBridgeRefusedError,
+    );
+    // A text is one message at most: a larger file is refused at its first piece, a file to send is not.
+    nodeFiles.set(`${WORK}/big.log`, Buffer.alloc(120_001, 0x41));
+    reads = [];
+    await expect(b.prepare('slack-mcp', 'post_channel_message', { text_file: `${WORK}/big.log` })).rejects.toThrow(
+      /120000-byte cap/,
+    );
+    expect(reads).toHaveLength(1);
+    await b.prepare('slack-mcp', 'send_file', { file_path: `${WORK}/big.log` });
+    // What is no path is not passed on: it could name a file of this host.
+    for (const text_file of [[`${WORK}/x.png`], null, 7]) {
+      await expect(b.prepare('slack-mcp', 'post_channel_message', { text_file })).rejects.toBeInstanceOf(
+        FileBridgeRefusedError,
+      );
+    }
     const other = { file_path: `${WORK}/x.png` };
     expect(await b.prepare('slack-mcp', 'send_thread_message', other)).toBe(other);
     expect(await b.prepare('model-command', 'send_file', other)).toBe(other);

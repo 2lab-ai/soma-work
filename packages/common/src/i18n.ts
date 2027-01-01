@@ -58,6 +58,15 @@ export function setCurrentDisplayLang(lang: DisplayLang): void {
   if (store) store.lang = lang;
 }
 
+const written = new AsyncLocalStorage<true>();
+
+/** Run `fn`, whose posts are somebody's own words and not the bot's: they leave the process as written. */
+export function runAsWritten<T>(fn: () => T): T {
+  return written.run(true, fn);
+}
+
+export const isAsWritten = (): boolean => written.getStore() === true;
+
 // ── Catalogs ──────────────────────────────────────────────────────
 
 const english = new Map<string, string>();

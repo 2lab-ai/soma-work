@@ -9,7 +9,8 @@
  * touched — message `text`, Block Kit text objects, view titles and buttons,
  * the assistant status — and only text the English catalog knows: a title, a
  * user's words and the model's answer stay as written. Korean (`ko`, the
- * default) passes through untouched.
+ * default) passes through untouched, and so does what is posted in
+ * `runAsWritten` (a cron job's report: its text may have any words in it).
  *
  * The language is the work's (`currentDisplayLang()` — the Slack middleware
  * and the turn runner set it from the user), except where the call names its
@@ -17,7 +18,13 @@
  */
 
 import { WebClient } from '@slack/web-api';
-import { currentDisplayLang, type DisplayLang, runWithDisplayLang, translateText } from '@soma/common/i18n';
+import {
+  currentDisplayLang,
+  type DisplayLang,
+  isAsWritten,
+  runWithDisplayLang,
+  translateText,
+} from '@soma/common/i18n';
 
 const HANGUL = /[ㄱ-ㆎ가-힣]/;
 
@@ -186,7 +193,7 @@ export function installSlackDisplayTranslation(langOfUser: LangOfUser): void {
     try {
       const reader = readerOf(method, body);
       const lang = reader ? langOfUser(reader) : currentDisplayLang();
-      translated = translateApiOptions(method, body, lang);
+      if (!isAsWritten()) translated = translateApiOptions(method, body, lang);
     } catch {
       translated = body; // a translation fault never costs the post
     }
