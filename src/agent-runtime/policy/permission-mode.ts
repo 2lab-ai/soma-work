@@ -50,14 +50,6 @@ export function isPermissionMode(value: unknown): value is PermissionMode {
   return value === 'auto' || value === 'bypass' || value === 'legacy';
 }
 
-/** Each mode asks more than the one before it. */
-const BY_STRICTNESS: readonly PermissionMode[] = ['bypass', 'auto', 'legacy'];
-
-/** Whether `mode` asks a person (or the classifier) about calls that `than` lets run. */
-export function isStricterMode(mode: PermissionMode, than: PermissionMode): boolean {
-  return BY_STRICTNESS.indexOf(mode) > BY_STRICTNESS.indexOf(than);
-}
-
 /**
  * Stored permission fields, as they appear on a user-settings record. Both are
  * optional: `permissionMode` is the new authoritative field; `bypassPermission`

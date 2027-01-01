@@ -22,7 +22,6 @@ export {
   MAX_CONTROL_FRAME_BYTES,
   MAX_LIVE_TURNS,
   NODE_RESUME_AGENT_VERSION,
-  NODE_WAITS_AGENT_VERSION,
   type OpenChannelFrame,
   RESUME_REFUSALS,
   type ResumeChannelFrame,

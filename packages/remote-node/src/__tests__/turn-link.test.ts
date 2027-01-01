@@ -319,44 +319,6 @@ describe('the resumable turn link (RN-10b)', () => {
     expect(node.state).toBe('finished');
   });
 
-  // Bot review of #1768 at d5034312: a turn's settings may be closed between the connection and the peer's first word on it.
-  it('asks once more right before the first frame goes out, and what it says no to stays here', async () => {
-    const [main, node] = [createTurnLink(), createTurnLink()];
-    const seen = [watch(main), watch(node)];
-    const pair = linkPair();
-    let allowed = true;
-    const check = vi.fn(() => {
-      if (!allowed) throw new Error('made stricter meanwhile');
-    });
-    main.beforeOpen?.(check);
-    main.send(stdin(1));
-    main.attach(pair.a);
-    await settle();
-    expect(check).not.toHaveBeenCalled(); // The connection alone sends nothing.
-    allowed = false;
-    node.attach(pair.b);
-    await settle();
-    expect(check).toHaveBeenCalledTimes(1);
-    expect(seen[0].closes).toEqual([{ initiatedLocally: true, reason: 'made stricter meanwhile', neverOpened: true }]);
-    expect([main.neverOpened, main.state]).toEqual([true, 'finished']);
-    expect([seen[1].frames, seen[1].closes]).toEqual([[], [expect.objectContaining({ neverOpened: true })]]);
-
-    // Yes: it goes, and a later connection of the same turn asks nothing.
-    const [again, peer] = [createTurnLink(), createTurnLink()];
-    const taken = watch(peer);
-    const yes = vi.fn();
-    again.beforeOpen?.(yes);
-    again.send(stdin(1));
-    for (let i = 0; i < 2; i += 1) {
-      const next = linkPair();
-      again.attach(next.a);
-      peer.attach(next.b);
-      await settle();
-    }
-    expect(text(taken.frames)).toEqual(['in-1\n']);
-    expect(yes).toHaveBeenCalledTimes(1);
-  });
-
   it('a link lost before its first resume exchange fails the turn as never opened (nothing crossed)', async () => {
     const main = createTurnLink();
     const seen = watch(main);
@@ -364,50 +326,8 @@ describe('the resumable turn link (RN-10b)', () => {
     const pair = linkPair();
     main.attach(pair.a);
     pair.cut();
-    // The network went: the turn may be run again.
-    const lost = { initiatedLocally: true, reason: 'socket closed (1006)', neverOpened: true, lost: true };
-    expect(seen.closes).toEqual([lost]);
+    expect(seen.closes).toEqual([{ initiatedLocally: true, reason: 'socket closed (1006)', neverOpened: true }]);
     expect(main.neverOpened).toBe(true);
-
-    // … so did a peer that closes it: a node agent that stops does that before it says goodbye (bot review of #1768).
-    const left = createTurnLink();
-    const seenLeft = watch(left);
-    const second = linkPair();
-    left.attach(second.a);
-    second.b.close('agent stopping');
-    await settle();
-    expect(seenLeft.closes).toEqual([{ ...lost, reason: 'agent stopping' }]);
-
-    // … not one known to have broken the protocol, though this connection goes first (bot review at d5034312).
-    const broke = createTurnLink();
-    const seenBroke = watch(broke);
-    const third = linkPair();
-    broke.attach(third.a);
-    broke.protocolFailed();
-    third.cut();
-    expect(seenBroke.closes).toEqual([{ ...lost, lost: undefined }].map(({ lost: _, ...rest }) => rest));
-
-    // … an end of this side’s own choice is none.
-    for (const end of ['close', 'abandon', 'detach'] as const) {
-      const ended = createTurnLink();
-      const seenEnded = watch(ended);
-      ended.attach(linkPair().a);
-      ended[end]('node revoked');
-      expect(seenEnded.closes).toEqual([{ initiatedLocally: true, reason: 'node revoked', neverOpened: true }]);
-    }
-  });
-
-  it('… as one that breaks the protocol there does: nothing crossed, and it is not run again', async () => {
-    const main = createTurnLink();
-    const seen = watch(main);
-    main.send({ type: 'stdin-end' });
-    const pair = linkPair();
-    main.attach(pair.a);
-    pair.b.send('{"type":"resume","lastSeenSeq":7}');
-    await settle();
-    expect(seen.closes).toEqual([
-      { initiatedLocally: true, reason: expect.stringMatching(/^protocol: /), neverOpened: true },
-    ]);
   });
 
   it('a link closed on a message it could not read fails the turn (it would only come again)', async () => {
@@ -522,7 +442,7 @@ describe('the resumable turn link — review round 1 (G1 · G3 · G4 · G5/G6 ·
     main.attach(pair.a);
     vi.advanceTimersByTime(501);
     expect(seen.closes).toEqual([
-      { initiatedLocally: true, reason: expect.stringMatching(/no resume/), neverOpened: true, lost: true },
+      expect.objectContaining({ neverOpened: true, reason: expect.stringMatching(/no resume/) }),
     ]);
   });
 
@@ -594,28 +514,6 @@ describe('the resumable turn link — review round 1 (G1 · G3 · G4 · G5/G6 ·
     expect(second.a.written).toContain('{"type":"skip","seq":1}');
   });
 
-  // Bot review of #1768 at 4596113a.
-  it('closed here before the peer’s first resume: nothing crossed, and the close says so', async () => {
-    const main = createTurnLink();
-    const node = createTurnLink();
-    const seen = watch(main);
-    const pair = linkPair();
-    main.attach(pair.a);
-    main.send(stdin(1));
-    await settle();
-    main.close('stopped');
-    expect(seen.closes).toEqual([{ initiatedLocally: true, reason: 'stopped', neverOpened: true }]);
-    expect(pair.a.written).toEqual(['{"type":"resume","lastSeenSeq":0}']);
-    const later = createTurnLink();
-    const seenLater = watch(later);
-    const second = linkPair();
-    later.attach(second.a);
-    node.attach(second.b);
-    await settle();
-    later.close('stopped');
-    expect(seenLater.closes).toEqual([{ initiatedLocally: true, reason: 'stopped' }]);
-  });
-
   it('G9 — `waiting` while nothing can go out (detached or not yet resumed), not while live', async () => {
     const main = createTurnLink();
     const node = createTurnLink();
@@ -679,38 +577,6 @@ describe('the resumable turn link — review round 2 (H1 · H3)', () => {
     second.b.send('{"type":"resume","lastSeenSeq":1}');
     await settle();
     expect(seen.closes[0]?.reason).toMatch(/protocol: /);
-  });
-
-  // Bot review of #1768 at d774c3ff: the turn's own first frame is its spawn. Refused, nothing of the turn crossed.
-  it('… nor is a turn opened by a first word behind which nothing could be sent: it is lost, and may be run again', async () => {
-    const main = createTurnLink();
-    const seen = watch(main);
-    main.beforeOpen?.(() => undefined);
-    main.send(stdin(1));
-    const closing = stubbornLink({ refuse: true, closeOnSend: false });
-    main.attach(closing.a);
-    closing.b.send('{"type":"resume","lastSeenSeq":0}');
-    await settle();
-    expect(seen.closes).toEqual([expect.objectContaining({ neverOpened: true, lost: true })]);
-    expect([main.neverOpened, main.state]).toEqual([true, 'finished']);
-
-    // Its first frame went, the next did not: it may have begun there.
-    const begun = createTurnLink();
-    begun.beforeOpen?.(() => undefined);
-    begun.send(stdin(1));
-    begun.send(stdin(2));
-    const mode = { refuse: false, closeOnSend: false };
-    const half = stubbornLink(mode);
-    const send = half.a.send;
-    half.a.send = (text) => {
-      const sent = send(text);
-      if (!text.startsWith('{"type":"resume"')) mode.refuse = true;
-      return sent;
-    };
-    begun.attach(half.a);
-    half.b.send('{"type":"resume","lastSeenSeq":0}');
-    await settle();
-    expect([begun.neverOpened, begun.state]).toEqual([false, 'detached']);
   });
 
   it('H1 — a connection that fails during the replay leaves the link recovering, never `attached` without it', async () => {

@@ -131,8 +131,6 @@ export interface CommandResult {
    * a command, an inline directive, or the `!` abort marker again.
    */
   verbatimPrompt?: boolean;
-  /** #1768 — the goal that prompt opens: the turn it starts is that goal's. */
-  goalId?: string;
   /**
    * `goal <objective>` appended the goal to the queue behind the goal in
    * flight — no opening turn exists for it yet, so nothing else the message

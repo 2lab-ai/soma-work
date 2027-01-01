@@ -95,8 +95,6 @@ describe('control frames', () => {
       'resume-turn': 'node',
       'resume-channel': 'main',
       'resume-refused': 'main',
-      // #1768 — a turn that waits on its node was stopped.
-      'channel-unwanted': 'main',
       // RN-10b review R3 (J3) — the main side's clock probe of a node.
       'time-probe': 'main',
       time: 'node',

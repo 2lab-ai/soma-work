@@ -356,13 +356,7 @@ describe('GoalHandler — goal pause / goal resume', () => {
 
     expect(session.goal?.objective).toBe('goal B');
     expect(session.goalPaused?.map((g) => g.objective)).toEqual(['goal A']);
-    expect(result).toEqual({
-      handled: true,
-      continueWithPrompt: 'goal B',
-      verbatimPrompt: true,
-      goalId: session.goal?.goalId,
-    });
-    expect(result.goalId).toBeTruthy();
+    expect(result).toEqual({ handled: true, continueWithPrompt: 'goal B', verbatimPrompt: true });
     expect(lastNotice(deps)).toContain('goal A');
     expect(lastNotice(deps)).toContain('goal B');
     expect(deps.claudeHandler.saveSessions).toHaveBeenCalled();
@@ -482,18 +476,6 @@ describe('GoalHandler — goal pause / goal resume', () => {
     expect(lastNotice(deps)).toContain('goal resume');
   });
 
-  // Bot review of #1768 at d774c3ff: the turn that follows is that goal's, and is dropped when it goes.
-  it('#1768 — a command that starts a goal in its own turn names it: one that is set, and one that is next in line', async () => {
-    const fresh = makeSession({});
-    const set = await new GoalHandler(makeDeps(fresh)).execute(makeCtx({ text: 'goal set goal C' }));
-    expect(set).toMatchObject({ continueWithPrompt: 'goal C', goalId: fresh.goal?.goalId });
-    const queued = sessionWithQueue();
-    const first = queued.goal?.goalId;
-    const next = await new GoalHandler(makeDeps(queued)).execute(makeCtx({ text: 'goal done' }));
-    expect(next).toMatchObject({ continueWithPrompt: 'goal B', goalId: queued.goal?.goalId });
-    expect([set.goalId, next.goalId].every((id) => id && id !== first)).toBe(true);
-  });
-
   it('T4: `goal resume` with no goal running makes it the current goal and starts its turn', async () => {
     const session = makeSession({ goal: createActiveSessionGoal('only goal', 'U123') });
     pauseCurrentGoal(session);
@@ -503,13 +485,7 @@ describe('GoalHandler — goal pause / goal resume', () => {
 
     expect(session.goal?.objective).toBe('only goal');
     expect(session.goal?.status).toBe('active');
-    expect(result).toEqual({
-      handled: true,
-      continueWithPrompt: 'only goal',
-      verbatimPrompt: true,
-      goalId: session.goal?.goalId,
-    });
-    expect(result.goalId).toBeTruthy();
+    expect(result).toEqual({ handled: true, continueWithPrompt: 'only goal', verbatimPrompt: true });
   });
 
   it('T4: outside a dispatch slot the resumed goal’s turn is admitted; a refusal keeps it paused', async () => {

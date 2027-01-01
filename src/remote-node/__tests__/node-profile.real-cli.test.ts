@@ -152,7 +152,6 @@ async function runTurn(card: Card, prompt: string, speaker = OWNER): Promise<Tur
         DISABLE_AUTO_COMPACT: '1',
       },
       session: card.session,
-      nodeUploads: card.session.nodeUploads,
       slackContext,
       processOwner: { sessionKey: card.sessionKey },
     },

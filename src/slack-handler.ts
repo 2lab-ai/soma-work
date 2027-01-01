@@ -1542,17 +1542,7 @@ export class SlackHandler {
         // no way to wait for.
         this.requestCoordinator.abortSession(this.canonicalFollowupKey(sessionKey), 'user-interrupted');
       },
-      authorizeInterrupt: ({ sessionKey, requestedBy }) => {
-        const decision = this.authorizeFollowupInterrupt(sessionKey, requestedBy);
-        // #1768 — a request still on its way to its node never reached a CLI: cut for the next message, it would be lost.
-        if (decision.allowed && this.claudeHandler.nodeTurnWaits?.(this.canonicalFollowupKey(sessionKey)))
-          return {
-            allowed: false,
-            reason:
-              '앞 요청이 아직 노드를 기다리고 있어, 지금 끊으면 실행되지 않은 채 사라집니다. 앞 요청을 버리려면 중지를 누르세요',
-          };
-        return decision;
-      },
+      authorizeInterrupt: ({ sessionKey, requestedBy }) => this.authorizeFollowupInterrupt(sessionKey, requestedBy),
       // 04 A42 — Resume's question gate, asked again at the release of a parked row itself (after the dispatcher's
       // awaits): a question the running turn opened meanwhile keeps the row parked.
       parkedReleaseBlock: (sessionKey) => {
@@ -3047,12 +3037,6 @@ export class SlackHandler {
       // `safe`: the message is fully answered — nothing ran, nothing is owed.
       return { result: 'safe' };
     }
-    /** #1768 — the goal this turn is for: it opens it, or the loop goes on with it. */
-    let turnGoalId =
-      event.routeContext?.goalOpeningId ??
-      (event.routeContext?.goalContinuation
-        ? this.claudeHandler.getSession?.(channel, originalThreadTs)?.goal?.goalId
-        : undefined);
 
     // What the turn asks Slack for is asked now, so that it is there when the turn needs it.
     this.askSlackAhead(channel);
@@ -3250,9 +3234,7 @@ export class SlackHandler {
       error: commandError,
       awaitingPermission,
       verbatimPrompt: routedObjective,
-      goalId: routedGoalId,
     } = routed;
-    turnGoalId ??= routedGoalId;
     // The opening turn of an explicitly set goal is the OBJECTIVE: a goal
     // command's prompt (`goal …`, `/z goal …`, queue advance) or the objective
     // of a goal-prefixed first message. The executor must never forward it as
@@ -3615,7 +3597,6 @@ export class SlackHandler {
           noteGoalSigner(applied.goal, event.saidBy);
           this.claudeHandler.saveSessions();
           if (applied.activated) {
-            turnGoalId = applied.goal.goalId;
             this.show('notice', () =>
               this.slackApi.postSystemMessage(
                 activeChannel,
@@ -3716,7 +3697,6 @@ export class SlackHandler {
           noteGoalSigner(applied.goal, event.saidBy);
           this.claudeHandler.saveSessions();
           if (applied.activated) {
-            turnGoalId = applied.goal.goalId;
             // A status notice (spec 10 §3.2-5): posted at compact and above,
             // recorded in the work log at every level.
             const autogoalNotice = `🤖 Autogoal: 이 지시를 goal로 설정했습니다 — ${formatGoalObjectiveForSlack(effectiveText)}`;
@@ -3887,14 +3867,11 @@ export class SlackHandler {
       }
       // The last host-side point before the model sees the prompt: a goal
       // deleted or replaced during the awaits above (session init, files) must not have its opening turn run after all.
-      if (
-        this.isStaleGoalOpening(event, channel, originalThreadTs) ||
-        this.nodeCardGoalGone(sessionResult.sessionKey, turnGoalId)
-      ) {
+      if (this.isStaleGoalOpening(event, channel, originalThreadTs)) {
         this.requestCoordinator.removeController(sessionResult.sessionKey, sessionResult.abortController);
         if (hasPendingChoice) this.claudeHandler.setActivityStateByKey(sessionResult.sessionKey, 'idle');
         this.mark(channel, ts, { off: 'brain' });
-        await this.tellGoalTurnDropped(event, activeChannel, activeThreadTs);
+        await this.postStaleGoalOpeningNotice(channel, originalThreadTs);
         return { result: 'safe' };
       }
       // The opening reaches the model now: the goal has had its first turn.
@@ -3992,14 +3969,11 @@ export class SlackHandler {
 
       // End of widened try (#698 AD-5.5) — startWithContinuation is the last
       // async step inside the try.
-      const goalTurn = this.lookAtGoalAsItGoesOut(event, sessionResult.sessionKey, turnGoalId);
-      const turnResult = await agentSession
-        .startWithContinuation(dispatchText || '', continuationHandler, processedFiles)
-        .finally(() => goalTurn?.over?.());
-      if (goalTurn?.dropped) {
-        await this.tellGoalTurnDropped(event, activeChannel, activeThreadTs);
-        return { result: 'safe' };
-      }
+      const turnResult = await agentSession.startWithContinuation(
+        dispatchText || '',
+        continuationHandler,
+        processedFiles,
+      );
       return this.classifyTurnOutcome(agentSession, sessionResult, turnResult);
     } catch (error) {
       // Issue #695 — host-level z handoff safe-stop. `SessionInitializer.runDispatch`
@@ -5773,36 +5747,6 @@ export class SlackHandler {
       });
     }
     return stale;
-  }
-
-  /** #1768 — the goal a node card's turn is for is not its active goal any more: deleted, paused or replaced. */
-  private nodeCardGoalGone(sessionKey: string, goalId: string | undefined): boolean {
-    const card = this.claudeHandler.getSessionByKey?.(sessionKey);
-    if (goalId === undefined || !card?.nodePlacement) return false;
-    return card.goal?.goalId !== goalId || card.goal.status !== 'active';
-  }
-
-  /**
-   * #1768 — a goal's turn may wait an hour for its node after the last look at that goal. It is looked at again as the
-   * turn goes out: gone meanwhile, the turn ends unsent (`dropped`).
-   */
-  private lookAtGoalAsItGoesOut(event: MessageEvent, sessionKey: string, goalId: string | undefined) {
-    if (goalId === undefined) return undefined;
-    const look: { dropped: boolean; over?: () => void } = { dropped: false };
-    look.over = this.claudeHandler.beforeNodeTurn?.(sessionKey, () => {
-      if (!this.nodeCardGoalGone(sessionKey, goalId)) return true;
-      look.dropped = true;
-      // As at the look before (`isStaleGoalOpening`): a `goal resume` from here on opens the goal anew.
-      if (event.routeContext?.goalOpeningId) this.skippedGoalOpenings.add(`${event.channel}:${event.ts}`);
-      this.requestCoordinator.abortSession(sessionKey, 'supersede');
-      return false;
-    });
-    return look;
-  }
-
-  /** A goal's turn ended unsent. The loop's own needs no word: nobody sent it. */
-  private async tellGoalTurnDropped(event: MessageEvent, channel: string, threadTs: string): Promise<void> {
-    if (!event.routeContext?.goalContinuation) await this.postStaleGoalOpeningNotice(channel, threadTs);
   }
 
   /**

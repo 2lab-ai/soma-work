@@ -116,28 +116,33 @@ it.each([
   ['before the new names are in it', 'before', false],
   ['before it counts as whole again', 'after', false],
   ['once it does', undefined, true],
-] as const)('an agent killed while it writes a helper down, %s: does the next one say that the turn is over', async (_when, killed, over) => {
-  const dir = fs.mkdtempSync(path.join(work, 'killed-'));
-  const ledger = createCliProcessLedger(dir);
-  const run = {
-    runId: 'a'.repeat(32),
-    pid: 2 ** 22 + 4242,
-    startedAt: 'T1',
-    marker: 'marker-killed',
-    turnStartedAt: 1,
-  };
-  const record = { ...run, sessionKey: 'sess-killed', turnId: 'killed-1', channelId: 'c' };
-  ledger.record(record);
-  const asItIs = () => fs.cpSync(dir, h.paths.run, { recursive: true });
-  disk.at = (when) => {
-    if (when === killed) asItIs();
-  };
-  expect(ledger.addNoted({ ...record, noted: [[2 ** 22 + 4243, 'T9']] })).toBeUndefined();
-  disk.at = undefined;
-  if (!killed) asItIs();
-  h.start({ processes: { findMarked: async () => [] } });
-  expect(await h.main.waitFor('turn-ended')).toMatchObject({ turnId: 'killed-1', cleared: over });
-});
+] as const)(
+  'an agent killed while it writes a helper down, %s: does the next one say that the turn is over',
+  async (_when, killed, over) => {
+    const dir = fs.mkdtempSync(path.join(work, 'killed-'));
+    const ledger = createCliProcessLedger(dir);
+    const run = {
+      runId: 'a'.repeat(32),
+      pid: 2 ** 22 + 4242,
+      startedAt: 'T1',
+      marker: 'marker-killed',
+      turnStartedAt: 1,
+    };
+    const record = { ...run, sessionKey: 'sess-killed', turnId: 'killed-1', channelId: 'c' };
+    ledger.record(record);
+    const asItIs = () => fs.cpSync(dir, h.paths.run, { recursive: true });
+    disk.at = (when) => {
+      if (when === killed) asItIs();
+    };
+    expect(ledger.addNoted({ ...record, noted: [[2 ** 22 + 4243, 'T9']] })).toBeUndefined();
+    disk.at = undefined;
+    if (!killed) asItIs();
+    h.start({ processes: { findMarked: async () => [] } });
+    const end = await h.main.waitFor('turn-ended', undefined, 30_000);
+    expect(end).toMatchObject({ turnId: 'killed-1', cleared: over });
+  },
+  60_000,
+);
 
 // The watch of #1768: a helper that could not be written down, and ends before the disk has room again.
 it('once the disk has room again the record lacks nothing, though that helper is gone', async () => {
@@ -199,7 +204,10 @@ it('where not even that can be marked, the turn ends at once: this agent still k
   await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
   const { pid, child } = JSON.parse(turn.stdout()) as { pid: number; child: number };
   helper = child;
-  fs.chmodSync(h.paths.run, 0o500); // nothing can be written there, nor removed
+  // A folder in the mark's place: it cannot be removed as a file, by nobody.
+  const mark = path.join(h.paths.run, fs.readdirSync(h.paths.run).find((name) => name.endsWith('.named')) as string);
+  fs.rmSync(mark);
+  fs.mkdirSync(mark);
   look();
   try {
     await waitFor(() => turn.exit(), 15_000, 'the turn to end');
@@ -210,7 +218,11 @@ it('where not even that can be marked, the turn ends at once: this agent still k
       { type: 'error', message: expect.stringContaining('cannot write down what the turn has started') },
     ]);
   } finally {
-    fs.chmodSync(h.paths.run, 0o700);
+    fs.rmdirSync(mark);
   }
-  await h.turn({ sessionKey: 'sess-full', turnId: 'full-4' }); // the card goes on
+  const next = await h.turn({ sessionKey: 'sess-full', turnId: 'full-4' });
+  const cwd = path.join(h.credentials.workRoot, 'full');
+  next.channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI, turnId: 'full-4' });
+  next.channel.send({ type: 'stdin-end' });
+  await waitFor(() => next.turn.exit(), 15_000, 'the card to go on');
 }, 60_000);

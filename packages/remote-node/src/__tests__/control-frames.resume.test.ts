@@ -16,7 +16,6 @@ import {
   controlFrameTable,
   decodeControlFrame,
   encodeControlFrame,
-  MAX_OPEN_WAIT_MS,
   NODE_CHECKOUT_AGENT_VERSION,
   NODE_RESUME_AGENT_VERSION,
   RESUME_REFUSALS,
@@ -47,18 +46,7 @@ describe('RN-10b — resume on the control connection', () => {
     expect(decodeControlFrame(encodeControlFrame(resumable), 'main')).toEqual(resumable);
     expect(() => decodeControlFrame(JSON.stringify({ ...OPEN, resume: 'short' }), 'main')).toThrow(FrameProtocolError);
     expect(() => decodeControlFrame(JSON.stringify({ ...OPEN, resume: 7 }), 'main')).toThrow(FrameProtocolError);
-    expect(CONTROL_FRAME_OPTIONAL_FIELDS['open-channel']).toEqual(['resume', 'waitMs']);
-  });
-
-  // #1768 — a main side from before the wait does not send it: its token is good for a dial at once only.
-  it('… and how long the turn may wait for an earlier one, when the main side lets it', () => {
-    for (const more of [{ waitMs: 600_000 }, { waitMs: MAX_OPEN_WAIT_MS, resume: SECRET }]) {
-      expect(decodeControlFrame(encodeControlFrame({ ...OPEN, ...more }), 'main')).toEqual({ ...OPEN, ...more });
-    }
-    expect(decodeControlFrame(encodeControlFrame(OPEN), 'main')).not.toHaveProperty('waitMs');
-    for (const waitMs of [-1, 0, 1.5, '600000', null, MAX_OPEN_WAIT_MS + 1]) {
-      expect(() => decodeControlFrame(JSON.stringify({ ...OPEN, waitMs }), 'main')).toThrow(FrameProtocolError);
-    }
+    expect(CONTROL_FRAME_OPTIONAL_FIELDS['open-channel']).toEqual(['resume']);
   });
 
   it('node → main resume-turn; main → node resume-channel or resume-refused', () => {
@@ -99,7 +87,7 @@ describe('RN-10b — resume on the control connection', () => {
 
   it('the generated table marks an optional field', () => {
     expect(controlFrameTable()).toContain(
-      '| `open-channel` | 메인 → 노드 | `channelId` · `token` · `sdkVersion` · `cliVersion` · `sessionKey` · `turnId` · `resume`(선택) · `waitMs`(선택) |',
+      '| `open-channel` | 메인 → 노드 | `channelId` · `token` · `sdkVersion` · `cliVersion` · `sessionKey` · `turnId` · `resume`(선택) |',
     );
     expect(controlFrameTable()).toContain('| `resume-turn` | 노드 → 메인 | `sessionKey` · `turnId` · `resume` |');
   });

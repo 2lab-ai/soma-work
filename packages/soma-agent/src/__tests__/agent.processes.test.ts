@@ -89,6 +89,15 @@ function leftTurn(marker: string, sessionKey: string, turnId: string): void {
   });
 }
 
+/** A turn of `echo`, which ends as soon as it runs. */
+async function echoTurn(sessionKey: string, turnId: string) {
+  const { channel, turn } = await h.turn({ sessionKey, turnId });
+  const cwd = path.join(h.credentials.workRoot, turnId);
+  channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI, turnId });
+  channel.send({ type: 'stdin-end' });
+  return turn;
+}
+
 /**
  * Wait until the launch gate `pid` has gone round its waiting loop `rounds` more times — each round ends in a `sleep`
  * child, so the gate has read its record meanwhile — or until `opened()` (it exec'd the CLI instead).
@@ -562,22 +571,16 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
     });
     await h.main.waitFor('hello');
-    const run = async (sessionKey: string, turnId: string) => {
-      const { channel, turn } = await h.turn({ sessionKey, turnId });
-      const cwd = path.join(h.credentials.workRoot, turnId);
-      channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI, turnId });
-      channel.send({ type: 'stdin-end' });
-      await waitFor(() => turn.exit(), 20_000, `${turnId} to run`);
-      return turn.exit();
-    };
-    await run('sess-other', 'other-1');
-    const held = run('sess-held', 'held-2');
-    held.catch(() => undefined); // should this test end before it is opened
+    const held = await echoTurn('sess-held', 'held-2');
+    const other = await echoTurn('sess-other', 'other-1');
+    await waitFor(() => other.exit(), 20_000, 'the other session’s turn to run');
     await new Promise((r) => setTimeout(r, 1_000));
-    expect(h.main.count('channel')).toBe(1); // the other session's
+    expect(h.logs.filter((line) => line.includes('started (pid'))).toHaveLength(1);
+    expect(held.closed()).toBe(false);
 
     process.kill(child, 'SIGKILL');
-    expect(await held).toMatchObject({ code: 0 });
+    await waitFor(() => held.exit(), 20_000, 'the turn to run');
+    expect(held.exit()).toMatchObject({ code: 0 });
   });
 
   it('… and one that a sweep found gone, though its result cannot be kept, holds back nothing', async () => {
@@ -586,7 +589,8 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     fs.mkdirSync(path.join(h.paths.run, `ended-${digest}.json`));
     h.start({ timing: { ...FAST, orphanRetryMs: 300 }, processes: { findMarked: noMarked } });
     await h.main.waitFor('hello');
-    await h.turn({ sessionKey: 'sess-gone', turnId: 'gone-2' });
+    const turn = await echoTurn('sess-gone', 'gone-2');
+    await waitFor(() => turn.exit(), 15_000, 'the turn to run');
     expect(h.logs.join('\n')).toContain('could not be kept');
   });
 
@@ -601,6 +605,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       processes: {
         // A sweep looks at one record after the other: two looks at a time are two sweeps.
         findMarked: async (_name, marker) => {
+          if (!children.has(marker)) return []; // the turns' own, as they end
           running += 1;
           most = Math.max(most, running);
           await new Promise((r) => setTimeout(r, 20));
@@ -615,33 +620,9 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     for (const child of children.values()) process.kill(child, 'SIGKILL');
     await waitFor(() => running === 0 && ![...children.values()].some(isProcessAlive), 5_000, 'nothing left');
     most = 0;
-    const opened = [...children.keys()].map((marker) =>
-      h.turn({ sessionKey: `sess-${marker}`, turnId: `${marker}-2` }),
-    );
-    for (const turn of opened) turn.catch(() => undefined); // should this test end before it is opened
-    await Promise.all(opened);
-    expect(h.main.count('channel')).toBe(3);
+    const waiting = await Promise.all([...children.keys()].map((marker) => echoTurn(`sess-${marker}`, `${marker}-2`)));
+    await waitFor(() => waiting.every((turn) => turn.exit()), 20_000, 'the three turns to run');
     expect(most).toBe(1);
-  });
-
-  it('a turn that waits when its control connection goes is not opened on the next one: its token went too', async () => {
-    const marker = 'marker-token';
-    const child = escapedChild(marker);
-    leftTurn(marker, 'sess-token', 'token-1');
-    h.start({
-      timing: { ...FAST, orphanRetryMs: 300, cleanupDeadlineMs: 1_500 },
-      processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
-    });
-    await h.main.waitFor('hello');
-    h.turn({ sessionKey: 'sess-token', turnId: 'token-2' }).catch(() => undefined); // nobody opens it
-    await new Promise((r) => setTimeout(r, 300)); // it waits
-    h.main.dropControl(h.credentials.nodeId);
-    await waitFor(() => h.main.count('hello') === 2, 10_000, 'the node back');
-    process.kill(child, 'SIGKILL');
-    await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-token' && e.cleared, 20_000);
-    await new Promise((r) => setTimeout(r, 500));
-    expect(h.main.count('channel')).toBe(0);
-    expect(h.main.count('channel-refused')).toBe(0);
   });
 
   // Bot review of #1768 at cf97f8c2 (P1): whose CLI it is cannot be told.
@@ -651,18 +632,13 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     fs.writeFileSync(damaged, '{"state":"spaw');
     h.start();
     await h.main.waitFor('hello');
-    const opened = h.turn({ sessionKey: 'sess-any', turnId: 'any-1' });
-    opened.catch(() => undefined); // should this test end before it is opened
+    const turn = await echoTurn('sess-any', 'any-1');
     await waitFor(() => h.logs.some((line) => line.startsWith(damaged)), 10_000, 'the log to name the file');
     await new Promise((r) => setTimeout(r, 500));
-    expect(h.main.count('channel')).toBe(0);
+    expect(h.logs.filter((line) => line.includes('started (pid'))).toEqual([]);
     const named = h.logs.filter((line) => line.startsWith(`${damaged} cannot be read (`));
     expect(named).toEqual([expect.stringContaining('Remove it once no Claude CLI of an earlier turn runs here')]);
     fs.rmSync(damaged);
-    const { channel, turn } = await opened;
-    const cwd = path.join(h.credentials.workRoot, 'any-1');
-    channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI, turnId: 'any-1' });
-    channel.send({ type: 'stdin-end' });
     await waitFor(() => turn.exit(), 15_000, 'the turn to run');
     expect(turn.exit()).toMatchObject({ code: 0 });
   });
@@ -838,7 +814,8 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     await waitFor(() => h.logs.filter((l) => l.includes('could not be kept')).length >= 2, 15_000, 'two retry sweeps');
     expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-unkept' }]);
     // Bot review of #1768 at 3f3a7689: that record does not hold up the card, of which nothing runs here any more.
-    await h.turn({ sessionKey: 'sess-unkept', turnId: 'unkept-2' });
+    const next = await echoTurn('sess-unkept', 'unkept-2');
+    await waitFor(() => next.exit(), 15_000, 'the next turn to run');
   });
 
   // Bot review of #1768 at d5034312: the executor has confirmed it, and no later look has to say it again.
@@ -865,9 +842,10 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     await waitFor(() => turn.exit() && turn.closed(), 15_000, 'the turn to end');
     ended = true;
     expect(turn.exit()).toMatchObject({ cleared: true });
-    await h.turn({ sessionKey: 'sess-unkept', turnId: 'unkept-4' });
+    const next = await echoTurn('sess-unkept', 'unkept-4');
+    await waitFor(() => next.exit(), 15_000, 'the next turn to run');
     const kept = createCliProcessLedger(h.paths.run).list();
-    expect(kept.filter((one) => one.state === 'spawned')).toMatchObject([{ turnId: 'unkept-3' }]);
+    expect(kept.map((one) => one.turnId)).toContain('unkept-3');
   });
 
   it('the launch gate opens only on its own run’s record — never on an earlier turn’s record that names the same pid', async () => {

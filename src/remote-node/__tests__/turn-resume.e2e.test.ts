@@ -9,31 +9,30 @@
  * - only the data connection cut: re-attached on the same control connection;
  * - away past the window: the main side fails the turn with the fixed reason; the agent, refused on its return, ends
  *   the CLI and confirms it gone (`turn-ended {cleared: true}` — the session's hold is released only then);
- * - the main host killed and started again within the window: it knows no turn, so the CLI is ended — and only then the
- *   next turn of its session comes to the node; while an earlier turn does not end, or gives no sign that its processes
- *   are gone, the later one does not.
+ * - the main host killed and started again: the node is back before the first turn is resumed, the cut turn's CLI is
+ *   ended, and only then the next turn of its session starts: one CLI of a card at a time;
+ * - a turn that waits for an earlier one of its session, behind its data connection: a stop, a lost connection, a main
+ *   host that starts again, an earlier turn that does not end.
  */
+import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { ChannelClose, Frame, FrameChannel } from '@soma/remote-node';
+import type { ChannelClose, Frame, FrameChannel, SpawnFrame } from '@soma/remote-node';
 import { connectionLostReason } from '@soma/remote-node/turn-link';
-import { type AgentTiming, DEFAULT_AGENT_TIMING, type RunningAgent, startAgent } from '@soma/soma-agent/agent';
+import { type AgentTiming, type RunningAgent, startAgent } from '@soma/soma-agent/agent';
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS } from '@soma/soma-agent/backoff';
 import type { NodeCredentials } from '@soma/soma-agent/credentials';
 import { agentPaths } from '@soma/soma-agent/paths';
 import { registerNode } from '@soma/soma-agent/register';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RemoteClaudeProcess } from '../../agent-runtime/remote/remote-claude-process';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
-import { WAITING_CHANNEL_TOKEN_TTL_MS } from '../hub';
-import { deferredChannel, splitTurnChannel } from '../turn-channel';
 
 const OWNER = 'U0NODEOWNR10';
 const CLI_VERSION = '2.1.321';
 const SDK_VERSION = '9.9.1';
-const HUB_WINDOW_MS = 4_000;
+const HUB_WINDOW_MS = 10_000;
 
 /** A TCP proxy in front of the main host: it can cut its connections (all, or by kind) and refuse new ones. */
 interface Proxy {
@@ -42,11 +41,14 @@ interface Proxy {
   block(on: boolean): void;
   /** Another main host stands behind it from now on. */
   target(port: number): void;
+  /** What goes through a connection made from now on takes so long each way (ms). */
+  lag(ms: number): void;
   close(): Promise<void>;
 }
 
 async function startProxy(targetPort: number): Promise<Proxy> {
   let target = targetPort;
+  let lag = 0;
   const pairs = new Set<{ client: net.Socket; upstream: net.Socket; kind: string }>();
   let blocked = false;
   const server = net.createServer((client) => {
@@ -55,6 +57,11 @@ async function startProxy(targetPort: number): Promise<Proxy> {
       return;
     }
     const upstream = net.connect(target, '127.0.0.1');
+    const late = lag;
+    const pass = (to: net.Socket, chunk: Buffer) => {
+      if (late === 0) to.write(chunk);
+      else setTimeout(() => to.write(chunk), late);
+    };
     const pair = { client, upstream, kind: 'other' };
     pairs.add(pair);
     let first = true;
@@ -64,9 +71,9 @@ async function startProxy(targetPort: number): Promise<Proxy> {
         const head = chunk.toString('latin1', 0, Math.min(chunk.length, 256));
         pair.kind = head.includes('/agent/channel/') ? 'data' : head.includes('/agent/connect') ? 'control' : 'other';
       }
-      upstream.write(chunk);
+      pass(upstream, chunk);
     });
-    upstream.on('data', (chunk: Buffer) => client.write(chunk));
+    upstream.on('data', (chunk: Buffer) => pass(client, chunk));
     const end = () => {
       client.destroy();
       upstream.destroy();
@@ -93,6 +100,9 @@ async function startProxy(targetPort: number): Promise<Proxy> {
     },
     target(port) {
       target = port;
+    },
+    lag(ms) {
+      lag = ms;
     },
     close: () =>
       new Promise<void>((resolve) => {
@@ -128,31 +138,17 @@ let cleared: string[];
 let findMarked: () => Promise<number[]>;
 /** What the node waits for before it has the CLI (a download). */
 let cliFetched: () => Promise<void>;
-/**
- * The next turn's CLI is fetched only once it is released; the later ones have theirs at once, or — one download for all
- * that need the same version, as the cache has it — when that one is there (`shared`).
- */
-function holdNextFetch(shared = false): { begun: boolean; release: () => void } {
-  const hold = { begun: false, release: () => {} };
-  const fetched = new Promise<void>((resolve) => (hold.release = resolve));
-  cliFetched = () => {
-    hold.begun = true;
-    if (!shared) cliFetched = async () => {};
-    return fetched;
-  };
-  return hold;
-}
 const agentLog: string[] = [];
 
 async function startNode(agentWindowMs: number, timing: Partial<AgentTiming> = {}): Promise<void> {
   const nodeHome = path.join(root, 'node-home');
   fs.mkdirSync(nodeHome, { recursive: true });
   // A stand-in CLI: answers --version like the real one, otherwise echoes its stdin to its stdout. It takes its time to
-  // end (SIGTERM is not enough), as one does that still has something to write down.
+  // end (SIGTERM is not enough), as one does that still has something to write down; its arguments name its card.
   const cli = path.join(root, 'claude');
   fs.writeFileSync(
     cli,
-    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${CLI_VERSION} (Claude Code)"; exit 0; fi\nexec "${process.execPath}" -e "process.on('SIGTERM', () => {}); process.stdin.pipe(process.stdout)"\n`,
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${CLI_VERSION} (Claude Code)"; exit 0; fi\nexec "${process.execPath}" -e "process.on('SIGTERM', () => {}); process.stdin.pipe(process.stdout)" "${root}" "$1"\n`,
     { mode: 0o755 },
   );
   const paths = agentPaths(path.join(nodeHome, '.soma-agent'));
@@ -192,63 +188,36 @@ interface MainTurn {
   readonly closes: ChannelClose[];
   readonly exits: Frame[];
   readonly errors: string[];
-  /** What the node said of the turn's conversation copy (`seal` = nothing of it is missing). */
-  readonly mirrored: string[];
   stdout(): string;
   input(line: string): void;
 }
 
-/** The main host anew, before the node has come: a channel token is good for this long there. */
-async function mainWithTokensFor(waitingChannelTokenTtlMs: number): Promise<void> {
-  await main.close();
-  main = await startRoutesServer({
-    dataDir: path.join(root, 'main-data'),
-    // (An agent that dials at once or not at all gets 300 ms.)
-    hub: { resumeWindowMs: HUB_WINDOW_MS, channelTokenTtlMs: 300, waitingChannelTokenTtlMs },
-    onTurnCleared: (_sessionKey, turnId) => cleared.push(turnId),
+/** `card`: two turns of one card are of one session. */
+async function startEchoTurn(turnId: string, card = turnId, more: Partial<SpawnFrame> = {}): Promise<MainTurn> {
+  const channel = await main.services.hub.openChannel(credentials.nodeId, {
+    sessionKey: `work:C1676:${card}`,
+    turnId,
+    sdkVersion: SDK_VERSION,
+    cliVersion: CLI_VERSION,
   });
-  proxy.target(Number(new URL(main.url).port));
-}
-
-/** A folder of the node's a CLI can start in. */
-function folderFor(turnId: string): string {
-  const folder = path.join(credentials.workRoot, turnId);
-  fs.mkdirSync(folder, { recursive: true });
-  return folder;
-}
-
-/** `folder`: one the node is to make itself. */
-async function startEchoTurn(turnId: string, thread = turnId, folder?: string): Promise<MainTurn> {
-  // As in `node-turns.ts`: what is sent before the node has dialled waits here.
-  const channel = deferredChannel(
-    main.services.hub.openChannel(credentials.nodeId, {
-      sessionKey: `work:C1676:${thread}`,
-      turnId,
-      sdkVersion: SDK_VERSION,
-      cliVersion: CLI_VERSION,
-      afterEarlierTurn: true, // as of a card that ran there before
-    }),
-  );
   const out: Buffer[] = [];
   const closes: ChannelClose[] = [];
   const exits: Frame[] = [];
   const errors: string[] = [];
-  const mirrored: string[] = [];
   channel.onFrame((frame) => {
-    if ('ch' in frame && frame.ch === 'mirror') mirrored.push(frame.type);
     if (frame.type === 'stdout') out.push(Buffer.from(frame.data, 'base64'));
     if (frame.type === 'exit') exits.push(frame);
     if (frame.type === 'error') errors.push(frame.message);
   });
   channel.onClose((info) => closes.push(info));
-  const cwd = folder ? path.join(credentials.workRoot, folder) : folderFor(turnId);
-  channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId, mirror: { held: [] } });
+  const cwd = path.join(credentials.workRoot, turnId);
+  fs.mkdirSync(cwd, { recursive: true });
+  channel.send({ type: 'spawn', cwd, args: [card], env: {}, cliVersion: CLI_VERSION, turnId, ...more });
   return {
     channel,
     closes,
     exits,
     errors,
-    mirrored,
     stdout: () => Buffer.concat(out).toString('utf8'),
     input: (line) => {
       channel.send({ type: 'stdin', data: Buffer.from(`${line}\n`).toString('base64') });
@@ -271,6 +240,53 @@ function alive(pid: number): boolean {
   }
 }
 
+/** Another main host in the place of this one, which is gone without a word. It knows its nodes from the disk. */
+async function mainStartsAgain(): Promise<void> {
+  proxy.block(true);
+  proxy.cut();
+  gone.push(main);
+  main = await startRoutesServer({
+    dataDir: path.join(root, 'main-data'),
+    hub: { resumeWindowMs: HUB_WINDOW_MS },
+    onTurnCleared: (_sessionKey, turnId) => cleared.push(turnId),
+  });
+  proxy.target(Number(new URL(main.url).port));
+  proxy.block(false);
+}
+const gone: RoutesServer[] = [];
+
+/** Looks at the process list, again and again until it is stopped: the most CLIs of `card` there at one time. */
+function countClis(card: string): () => Promise<number> {
+  let most = 0;
+  let stopped = false;
+  const look = () =>
+    new Promise<void>((resolve) => {
+      execFile('ps', ['-axo', 'command='], { maxBuffer: 1 << 26 }, (_error, out) => {
+        const mine = out
+          .split('\n')
+          .filter((line) => line.startsWith(process.execPath) && line.endsWith(`${root} ${card}`));
+        most = Math.max(most, mine.length);
+        resolve();
+      });
+    });
+  const looking = (async () => {
+    while (!stopped) await look();
+  })();
+  return async () => {
+    stopped = true;
+    await looking;
+    return most;
+  };
+}
+
+/** The first turn of `card`, its CLI running. */
+async function runningTurn(turnId: string, card: string): Promise<MainTurn> {
+  const turn = await startEchoTurn(turnId, card);
+  turn.input('line-1');
+  await waitFor(() => turn.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+  return turn;
+}
+
 const lines = (n: number, from = 1) => Array.from({ length: n }, (_, i) => `line-${from + i}`);
 
 beforeEach(async () => {
@@ -291,6 +307,7 @@ afterEach(async () => {
   await agent?.stop();
   await proxy?.close();
   await main?.close();
+  for (const host of gone.splice(0)) await host.close();
   if (root) fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -356,438 +373,261 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     expect(agentLog.some((l) => l.includes('refused to re-attach it (unknown-turn)'))).toBe(true);
   });
 
-  it('the main host killed and started again at once: the cut turn’s CLI ends before the next one of its session starts', async () => {
-    await startNode(60_000, { killGraceMs: 60_000 }); // the cut turn's CLI ends when this test says so
-    const cut = await startEchoTurn('cut', 'thread');
-    cut.input('line-1');
-    await waitFor(() => cut.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+  // What a deploy does to a card on a node. The settings are the ones the agent ships with.
+  it('the main host killed and started again: the node is there in a second, and the card goes on, one CLI at a time', async () => {
+    await startNode(60_000, { reconnectInitialMs: RECONNECT_INITIAL_MS, reconnectMaxMs: RECONNECT_MAX_MS });
+    await runningTurn('cut', 'card');
     const old = cliPid('cut') as number;
-    proxy.block(true);
-    proxy.cut();
-    const dead = main;
-    main = await startRoutesServer({ dataDir: path.join(root, 'main-data'), onTurnCleared: () => {} });
-    proxy.target(Number(new URL(main.url).port));
-    proxy.block(false);
-    try {
-      await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 10_000, 'the node online again');
-      const resumed = await startEchoTurn('resumed', 'thread');
-      const other = await startEchoTurn('other');
-      other.input('line-3');
-      await waitFor(() => other.stdout().includes('line-3\n'), 15_000, 'another session’s turn, which does not wait');
-      expect(alive(old)).toBe(true);
-      expect(cliPid('resumed')).toBeUndefined();
-      // The new main host's answer has begun its end; it takes its time.
-      expect(agentLog.some((line) => line.includes('refused to re-attach it (unknown-turn)'))).toBe(true);
-      process.kill(old, 'SIGKILL');
-      resumed.input('line-2');
-      await waitFor(() => resumed.stdout().includes('line-2\n'), 15_000, 'the resumed turn to answer');
-    } finally {
-      for (const turn of ['cut', 'resumed', 'other']) {
-        const pid = cliPid(turn);
-        if (pid !== undefined && alive(pid)) process.kill(pid, 'SIGKILL');
-      }
-      await dead.close();
-    }
+    const stopCounting = countClis('card');
+    await mainStartsAgain();
+    const listening = performance.now();
+    await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 10_000, 'the node online again');
+    expect(performance.now() - listening).toBeLessThan(1_500); // half a second between two looks, and a loaded runner
+    const resumed = await startEchoTurn('resumed', 'card');
+    resumed.input('line-2');
+    await waitFor(() => resumed.stdout().includes('line-2\n'), 15_000, 'the resumed turn to answer');
+    expect(alive(old)).toBe(false);
+    expect(await stopCounting()).toBe(1);
+    expect(agentLog.some((l) => l.includes('refused to re-attach it (unknown-turn)'))).toBe(true);
   });
 
-  it('an earlier turn of the session that does not end: the later one does not come to the node, and says so', async () => {
-    await mainWithTokensFor(5_000);
-    await startNode(60_000, { earlierTurnWaitMs: 500 });
-    const first = await startEchoTurn('first', 'thread');
-    first.input('line-1');
-    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
-    const second = await startEchoTurn('second', 'thread');
-    await waitFor(() => second.closes.length === 1, 15_000, 'the second turn over');
-    // Not `lost`: it is there. The turn itself asks once more (`node-turn-again.test.ts`).
-    expect(second.closes[0]).toEqual({ initiatedLocally: false, neverOpened: true, reason: expect.any(String) });
-    expect(second.closes[0].reason).toContain('has not ended on the node');
-    expect(agentLog.filter((l) => l.includes('an earlier turn of its session has not ended here'))).toHaveLength(1);
-    expect(cliPid('second')).toBeUndefined();
-    first.input('line-2');
-    await waitFor(() => first.stdout().includes('line-2\n'), 15_000, 'the first turn going on');
-    // The settings both ship with: the node gives up, or dials, while the token is still good.
-    expect(DEFAULT_AGENT_TIMING.earlierTurnWaitMs).toBeLessThanOrEqual(WAITING_CHANNEL_TOKEN_TTL_MS - 10_000);
-  });
-
-  it('… as long as the main side lets it, when that is less than the node would wait', async () => {
-    await mainWithTokensFor(2_000);
-    await startNode(60_000);
-    const first = await startEchoTurn('first', 'thread');
-    first.input('line-1');
-    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
-    const second = await startEchoTurn('second', 'thread');
-    await waitFor(() => second.closes.length === 1, 15_000, 'the second turn over');
-    const gaveUp = () => agentLog.some((l) => l.includes('an earlier turn of its session has not ended here'));
-    await waitFor(gaveUp, 1_000, 'the node to have given up too');
-  });
-
-  it('one that ends late: the later turn has waited, and goes on with what it was asked', async () => {
-    await mainWithTokensFor(30_000);
-    await startNode(60_000);
-    const first = await startEchoTurn('first', 'thread');
-    first.input('line-1');
-    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
-    const second = await startEchoTurn('second', 'thread');
-    second.input('line-2');
-    await new Promise((r) => setTimeout(r, 1_500)); // longer than a token of an agent that does not wait
-    expect(second.closes).toEqual([]);
-    first.channel.send({ type: 'stdin-end' });
-    await waitFor(() => second.stdout().includes('line-2\n'), 15_000, 'the second turn to answer');
-  });
-
-  it('… nor does it when the earlier one ended, but the look that sees it comes too late', async () => {
-    await mainWithTokensFor(5_000);
-    await startNode(60_000, { earlierTurnWaitMs: 1_000, earlierTurnLookMs: 2_000 });
-    const first = await startEchoTurn('first', 'thread');
-    first.input('line-1');
-    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
-    const second = await startEchoTurn('second', 'thread');
-    await new Promise((r) => setTimeout(r, 300)); // it waits
-    first.channel.send({ type: 'stdin-end' });
-    await waitFor(() => second.closes.length === 1, 15_000, 'the second turn over');
-    expect(second.closes[0]).toMatchObject({ neverOpened: true });
-    expect(first.exits).toMatchObject([{ cleared: true }]);
-    expect(cliPid('second')).toBeUndefined();
-  });
-
-  it('a turn stopped while it waits for the earlier one starts nothing when its time comes', async () => {
-    await startNode(60_000);
-    const first = await startEchoTurn('first', 'thread');
-    first.input('line-1');
-    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
-    const fetched = holdNextFetch();
-    const second = await startEchoTurn('second', 'thread');
-    await new Promise((r) => setTimeout(r, 300)); // it waits
-    second.channel.send({ type: 'kill', signal: 'SIGTERM' });
-    // The node answers a call that comes too early: then it has the kill before it, too, and its CLI is not here yet.
-    let answered = false;
-    second.channel.onFrame((frame) => (answered ||= 'ch' in frame && frame.ch === 'rpc' && frame.type === 'fail'));
-    second.channel.send({ ch: 'rpc', type: 'call', id: 1, method: 'processes', token: 't'.repeat(43), params: {} });
-    first.channel.send({ type: 'stdin-end' });
-    await waitFor(() => fetched.begun && answered, 15_000, 'the node to have the kill');
-    fetched.release();
-    await waitFor(() => second.closes.length === 1, 15_000, 'the second turn over');
-    expect(second.errors.join()).toContain('the main side ended the turn before its CLI started');
-    expect(second.exits).toMatchObject([{ cleared: true }]);
-    expect(second.mirrored).toEqual(['seal']); // nobody writes any more: its copy stays complete
-    expect(cliPid('second')).toBeUndefined();
-  });
-
-  it('a turn stopped while the node still gets its CLI: the stop is there at once, no CLI starts, the next turn goes on', async () => {
-    await startNode(60_000);
-    const fetched = holdNextFetch();
-    const stop = new AbortController();
-    const ref = { sessionKey: 'work:C1676:thread', sdkVersion: SDK_VERSION, cliVersion: CLI_VERSION };
-    const channel = deferredChannel(main.services.hub.openChannel(credentials.nodeId, { ...ref, turnId: 'fetching' }));
-    const split = splitTurnChannel(channel);
-    const stopped = new RemoteClaudeProcess({
-      channel: split.stdio,
-      spawn: { cwd: folderFor('fetching'), args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'fetching' },
-      abort: stop.signal,
-    });
-    const exits: unknown[] = [];
-    stopped.on('error', () => undefined);
-    stopped.on('exit', (...args) => exits.push(args));
-    await waitFor(() => fetched.begun && channel.neverOpened === false, 15_000, 'the node to have the spawn');
-    stop.abort(); // the SDK's own signal would come two seconds later
-    let answered = false;
-    split.onTurnFrame((frame) => (answered ||= frame.ch === 'rpc' && frame.type === 'fail'));
-    split.sendTurnFrame({ ch: 'rpc', type: 'call', id: 1, method: 'processes', token: 't'.repeat(43), params: {} });
-    await waitFor(() => answered, 5_000, 'the node to have the stop, sent before that call');
-    fetched.release();
-    await waitFor(() => exits.length === 1, 15_000, 'the turn over');
-    expect(stopped.exitConfirmed).toBe(true);
-    expect(cliPid('fetching')).toBeUndefined();
-    const next = await startEchoTurn('next', 'thread');
-    next.input('line-1');
-    await waitFor(() => next.stdout().includes('line-1\n'), 15_000, 'the next turn to answer');
-  });
-
-  it('… and ends at once where it was stopped, so that nothing of it is ever sent; the next turn goes on', async () => {
-    await startNode(60_000);
-    const first = await startEchoTurn('first', 'thread');
-    first.input('line-1');
-    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
-    const stop = new AbortController();
-    const ref = { sessionKey: 'work:C1676:thread', sdkVersion: SDK_VERSION, cliVersion: CLI_VERSION };
-    const unwanted = new AbortController();
-    const request = { ...ref, turnId: 'second', afterEarlierTurn: true, unwanted: unwanted.signal };
-    const channel = deferredChannel(main.services.hub.openChannel(credentials.nodeId, request));
-    channel.onClose(() => unwanted.abort('closed')); // as in `node-turns.ts`: the node finds its token void when it dials
-    const second = new RemoteClaudeProcess({
-      channel,
-      spawn: { cwd: folderFor('second'), args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'second' },
-      abort: stop.signal,
-    });
-    const exits: unknown[] = [];
-    second.on('exit', (...args) => exits.push(args));
-    await new Promise((r) => setTimeout(r, 300)); // it waits
-    stop.abort();
-    await new Promise((r) => setImmediate(r));
-    expect(exits).toEqual([[null, 'SIGTERM']]);
-    expect(second.exitConfirmed).toBe(true);
-    // The node is told: it does not wait on, and it does not dial with a void token when its time would have come.
-    const dials = vi.spyOn(main.services.hub, 'claimChannel');
-    const stoppedThere = () => agentLog.some((l) => l.includes('its turn was stopped while it waited'));
-    await waitFor(stoppedThere, 5_000, 'the node to end that wait');
-    const third = await startEchoTurn('third', 'thread');
-    third.input('line-3');
-    first.channel.send({ type: 'stdin-end' });
-    await waitFor(() => third.stdout().includes('line-3\n'), 15_000, 'the next turn to answer');
-    expect(cliPid('second')).toBeUndefined();
-    expect(dials).toHaveBeenCalledTimes(1); // the third's
-  });
-
-  it('… also between the node’s dial and its first message: the node is free for the next turn at once', async () => {
-    await startNode(60_000);
-    const stop = new AbortController();
-    const ref = { sessionKey: 'work:C1676:thread', sdkVersion: SDK_VERSION, cliVersion: CLI_VERSION };
-    const opening = main.services.hub.openChannel(credentials.nodeId, { ...ref, turnId: 'stopped' });
-    const channel = deferredChannel(opening);
-    const stopped = new RemoteClaudeProcess({
-      channel,
-      spawn: { cwd: folderFor('stopped'), args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'stopped' },
-      abort: stop.signal,
-    });
-    const exits: unknown[] = [];
-    stopped.on('exit', (...args) => exits.push(args));
-    await opening; // the node has dialled, and nothing of it was read since
-    expect(channel.neverOpened).toBe(true);
-    stop.abort();
-    await Promise.resolve();
-    expect(exits).toEqual([[null, 'SIGTERM']]);
-    const next = await startEchoTurn('next', 'thread');
-    next.input('line-1');
-    // The agent has a turn whose connection went: it asks for it back and is refused, long before its window is over.
-    await waitFor(() => next.stdout().includes('line-1\n'), 10_000, 'the next turn to answer');
-    expect(cliPid('stopped')).toBeUndefined();
-  });
-
-  it('a stop while the connection of a running CLI is gone goes to the node, as before', async () => {
-    await startNode(60_000);
-    const ref = { sessionKey: 'work:C1676:running', sdkVersion: SDK_VERSION, cliVersion: CLI_VERSION };
-    const running = new RemoteClaudeProcess({
-      channel: deferredChannel(main.services.hub.openChannel(credentials.nodeId, { ...ref, turnId: 'running' })),
-      spawn: { cwd: folderFor('running'), args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId: 'running' },
-    });
-    const exits: unknown[] = [];
-    running.on('exit', (...args) => exits.push(args));
-    let out = '';
-    running.stdout.on('data', (chunk) => {
-      out += chunk;
-    });
-    running.stdin.write('line-1\n');
-    await waitFor(() => out.includes('line-1\n'), 15_000, 'the first line echoed');
-    proxy.block(true);
-    proxy.cut('data');
-    await waitFor(() => agentLog.some((l) => l.includes('its connection was lost')), 5_000, 'its connection gone');
-    await new Promise((r) => setTimeout(r, 200)); // on the main side too
-    expect(running.kill('SIGKILL')).toBe(true);
-    await new Promise((r) => setTimeout(r, 200));
-    expect(exits).toEqual([]); // it may still run there
-    proxy.block(false);
-    await waitFor(() => exits.length === 1, 15_000, 'the exit');
-    expect(exits).toEqual([[null, 'SIGKILL']]);
-    expect(running.exitConfirmed).toBe(true);
-  });
-
-  it.each([
-    'behind an earlier one',
-    'at once, while the CLI is fetched',
-  ])('two turns of one session that come %s go one after the other', async (how) => {
-    await startNode(60_000);
-    if (how === 'behind an earlier one') {
-      const first = await startEchoTurn('first', 'thread');
-      first.input('line-1');
-      await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
-      setTimeout(() => first.channel.send({ type: 'stdin-end' }), 300);
-    } else cliFetched = () => new Promise((r) => setTimeout(r, 500));
-    const later = await Promise.all([startEchoTurn('second', 'thread'), startEchoTurn('third', 'thread')]);
-    for (const turn of later) turn.input('line-2');
-    const answered = () => later.filter((turn) => turn.stdout().includes('line-2\n'));
-    await waitFor(() => answered().length === 1, 15_000, 'one of them to answer');
-    await new Promise((r) => setTimeout(r, 1_000));
-    expect(answered()).toHaveLength(1);
-    expect(later.filter((turn) => turn.channel.neverOpened)).toHaveLength(1);
-    answered()[0].channel.send({ type: 'stdin-end' });
-    await waitFor(() => answered().length === 2, 15_000, 'the other one to answer');
-  });
-
-  it('a turn that is still being prepared goes before a later one of its session too', async () => {
-    await startNode(60_000);
-    const fetched = holdNextFetch();
-    const first = await startEchoTurn('first', 'thread');
-    await waitFor(() => fetched.begun, 5_000, 'the first turn to be fetching');
-    const second = await startEchoTurn('second', 'thread');
-    second.input('line-2');
-    await new Promise((r) => setTimeout(r, 1_000));
-    expect(cliPid('second')).toBeUndefined();
-    fetched.release();
-    first.input('line-1');
-    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first turn to answer');
-    expect(cliPid('second')).toBeUndefined();
-    first.channel.send({ type: 'stdin-end' });
-    await waitFor(() => second.stdout().includes('line-2\n'), 15_000, 'the second turn to answer');
-  });
-
-  it('… but not when its main host went away meanwhile: the resume does not wait for it', async () => {
-    await startNode(60_000);
-    const fetched = holdNextFetch(true);
-    await startEchoTurn('cut', 'thread');
-    await waitFor(() => fetched.begun, 5_000, 'the first turn to be fetching');
-    proxy.block(true);
-    proxy.cut();
-    const dead = main;
-    main = await startRoutesServer({ dataDir: path.join(root, 'main-data'), onTurnCleared: () => {} });
-    proxy.target(Number(new URL(main.url).port));
-    proxy.block(false);
-    try {
-      await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 10_000, 'the node online again');
-      const resumed = await startEchoTurn('resumed', 'thread');
-      resumed.input('line-1');
-      await waitFor(() => !resumed.channel.neverOpened, 5_000, 'the resumed turn’s connection');
-      expect(cliPid('resumed')).toBeUndefined();
-      fetched.release();
-      await waitFor(() => resumed.stdout().includes('line-1\n'), 15_000, 'the resumed turn to answer');
-      expect(cliPid('cut')).toBeUndefined();
-    } finally {
-      await dead.close();
-    }
-  });
-
-  it('nothing of the later turn is on the node before the earlier CLI is gone: no connection, no folder, no copy', async () => {
-    await startNode(60_000);
-    const first = await startEchoTurn('first', 'thread');
-    first.input('line-1');
-    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
-    const dials = vi.spyOn(main.services.hub, 'claimChannel');
-    const second = await startEchoTurn('second', 'thread', 'to-make');
-    second.input('line-2');
-    await new Promise((r) => setTimeout(r, 1_000));
-    expect(dials).not.toHaveBeenCalled();
-    expect(second.channel.neverOpened).toBe(true);
-    expect(fs.existsSync(path.join(credentials.workRoot, 'to-make'))).toBe(false);
-    expect(second.mirrored).toEqual([]);
-    first.channel.send({ type: 'stdin-end' });
-    await waitFor(() => second.stdout().includes('line-2\n'), 15_000, 'the second turn to answer');
-    expect(fs.existsSync(path.join(credentials.workRoot, 'to-make'))).toBe(true);
-  });
-
-  it.each([
-    'the same process, behind a line that was cut',
-    'a new one, which knows its nodes from the disk',
-  ])('the first resume of a main host that is back finds the node there, with the settings the agent ships with: %s', async (host) => {
+  it('… also when it was away for longer than the first looks of a back-off', async () => {
     await startNode(60_000, { reconnectInitialMs: RECONNECT_INITIAL_MS, reconnectMaxMs: RECONNECT_MAX_MS });
     await waitFor(() => agent.status().connection === 'online', 5_000, 'the node to hear that it is taken');
     proxy.block(true);
     proxy.cut();
-    const before = host.startsWith('a new one') ? main : undefined;
-    try {
-      if (before) main = await startRoutesServer({ dataDir: path.join(root, 'main-data'), onTurnCleared: () => {} });
-      proxy.target(Number(new URL(main.url).port));
-      // After the attempts at 1 and 3 s the back-off alone would look again at 7 s.
-      await new Promise((r) => setTimeout(r, 3_500));
-      proxy.block(false);
+    await new Promise((r) => setTimeout(r, 3_500)); // after those at 1 and 3 s it would look again at 7 s
+    await mainStartsAgain();
+    const listening = performance.now();
+    await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 10_000, 'the node online again');
+    expect(performance.now() - listening).toBeLessThan(1_500);
+  });
+
+  describe('a turn that comes while an earlier one of its card has not ended on the node', () => {
+    it('waits there until it has, and goes on with what it was asked; another card’s does not wait', async () => {
+      await startNode(60_000);
+      const first = await runningTurn('first', 'card');
+      const stopCounting = countClis('card');
+      const second = await startEchoTurn('second', 'card');
+      const asked: Frame[] = [];
+      second.channel.onFrame((frame) => void (frame.type === 'stderr' && asked.push(frame)));
+      second.input('line-2');
+      await runningTurn('other', 'another');
+      expect(cliPid('second')).toBeUndefined();
+      first.channel.send({ type: 'stdin-end' });
+      await waitFor(() => second.stdout().includes('line-2\n'), 15_000, 'the second turn to answer');
+      expect(asked).toEqual([]); // its connection was there all the time
+      expect(await stopCounting()).toBe(1);
+    });
+
+    it('is refused in words when that takes too long, and the earlier one goes on', async () => {
+      await startNode(60_000, { earlierTurnWaitMs: 500 });
+      const first = await runningTurn('first', 'card');
+      const second = await startEchoTurn('second', 'card');
+      await waitFor(() => second.closes.length === 1, 15_000, 'the second turn over');
+      expect(second.errors).toEqual(['refused: an earlier turn of its session has not ended here in time']);
+      expect(cliPid('second')).toBeUndefined();
+      first.input('line-2');
+      await waitFor(() => first.stdout().includes('line-2\n'), 15_000, 'the first turn going on');
+    });
+
+    it('is over at once when it is stopped: nothing of it starts, and the next one goes on', async () => {
+      await startNode(60_000);
+      const first = await runningTurn('first', 'card');
+      const second = await startEchoTurn('second', 'card');
+      const third = await startEchoTurn('third', 'card');
+      third.input('line-3');
+      await new Promise((r) => setTimeout(r, 300)); // they wait
+      second.channel.send({ type: 'kill', signal: 'SIGTERM' });
+      await waitFor(() => second.exits.length === 1, 5_000, 'the second turn over');
+      expect(second.exits).toMatchObject([{ cleared: true }]);
+      expect([cliPid('second'), cliPid('third')]).toEqual([undefined, undefined]);
+      first.channel.send({ type: 'stdin-end' });
+      await waitFor(() => third.stdout().includes('line-3\n'), 15_000, 'the third turn to answer');
+      expect(cliPid('second')).toBeUndefined();
+    });
+
+    // Bot review of #1768 at e5384958, and the watch of it: a CLI that starts while nobody can stop it.
+    it.each([
+      ['data', 'goes on with what it was asked once its connection is back'],
+      [undefined, 'goes on with what it was asked once both connections are back'],
+      ['data', 'never starts when it was stopped meanwhile'],
+      [undefined, 'never starts when it was stopped meanwhile (both connections)'],
+    ] as const)('its connection lost (%s) while it waits, and the earlier one ends: it starts nothing meanwhile, and %s', async (kind, what) => {
+      await startNode(60_000);
+      await runningTurn('first', 'card');
+      const second = await startEchoTurn('second', 'card');
+      second.input('line-2');
+      await new Promise((r) => setTimeout(r, 300)); // it waits
+      proxy.block(true);
+      proxy.cut(kind);
+      process.kill(cliPid('first') as number, 'SIGKILL');
+      await waitFor(() => agentLog.some((l) => l.includes('turn second: its connection was lost')), 5_000, 'the loss');
       await new Promise((r) => setTimeout(r, 1_500));
-      const resumed = await startEchoTurn('resumed'); // not told whether the node is there
+      expect(cliPid('second')).toBeUndefined();
+      const stopped = what.startsWith('never');
+      if (stopped) {
+        second.channel.send({ type: 'kill', signal: 'SIGTERM' });
+        proxy.lag(150); // the stop is there later than the connection
+      }
+      proxy.block(false);
+      if (stopped) {
+        await waitFor(() => second.exits.length === 1, 15_000, 'the second turn over');
+        expect(second.exits).toMatchObject([{ cleared: true }]);
+        expect(cliPid('second')).toBeUndefined();
+      } else {
+        await waitFor(() => second.stdout().includes('line-2\n'), 15_000, 'the second turn to answer');
+        expect(second.stdout()).toBe('line-2\n');
+      }
+    });
+
+    it('is gone within its link’s window when the connection stays away, its record too; the card goes on after', async () => {
+      await startNode(2_000);
+      await runningTurn('first', 'card');
+      await startEchoTurn('second', 'card');
+      const run = agentPaths(path.join(root, 'node-home', '.soma-agent')).run;
+      const records = () => fs.readdirSync(run).filter((name) => /^turn-.*\.json$/.test(name)).length;
+      await waitFor(() => records() === 2, 5_000, 'both on record');
+      await new Promise((r) => setTimeout(r, 300)); // it waits
+      proxy.block(true);
+      proxy.cut();
+      await waitFor(() => records() === 0, 15_000, 'both gone from the node');
+      proxy.block(false);
+      await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 10_000, 'the node online again');
+      await runningTurn('next', 'card');
+      expect(cliPid('second')).toBeUndefined();
+    });
+
+    it('ends there when the main host starts again: the card’s next turn waits for what is left, and goes on', async () => {
+      await startNode(60_000, { killGraceMs: 1_500 }); // so long the first turn's CLI takes to end
+      await runningTurn('first', 'card');
+      const old = cliPid('first') as number;
+      const stopCounting = countClis('card');
+      await startEchoTurn('second', 'card');
+      await new Promise((r) => setTimeout(r, 300)); // it waits
+      await mainStartsAgain();
+      await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 10_000, 'the node online again');
+      const resumed = await startEchoTurn('resumed', 'card');
+      resumed.input('line-3');
+      expect(alive(old)).toBe(true);
+      await waitFor(() => resumed.stdout().includes('line-3\n'), 15_000, 'the resumed turn to answer');
+      expect(alive(old)).toBe(false);
+      expect(await stopCounting()).toBe(1);
+      expect(agentLog.some((l) => l.includes('turn second: the main host refused to re-attach it'))).toBe(true);
+      expect(cliPid('second')).toBeUndefined();
+    });
+
+    it.each([
+      'behind a running one',
+      'while the first one’s CLI is fetched',
+    ])('two that come at once %s go one after the other', async (how) => {
+      await startNode(60_000);
+      if (how === 'behind a running one') {
+        const first = await runningTurn('first', 'card');
+        setTimeout(() => first.channel.send({ type: 'stdin-end' }), 300);
+      } else {
+        let fetches = 0;
+        cliFetched = () => new Promise((r) => setTimeout(r, fetches++ ? 0 : 1_000)); // the second one has it at once
+      }
+      const stopCounting = countClis('card');
+      const later = await Promise.all([startEchoTurn('second', 'card'), startEchoTurn('third', 'card')]);
+      for (const turn of later) turn.input('line-2');
+      const answered = () => later.filter((turn) => turn.stdout().includes('line-2\n'));
+      await waitFor(() => answered().length === 1, 15_000, 'one of them to answer');
+      expect(answered()).toEqual([later[0]]);
+      await new Promise((r) => setTimeout(r, 500));
+      later[0].channel.send({ type: 'stdin-end' });
+      await waitFor(() => answered().length === 2, 15_000, 'the other one to answer');
+      expect(await stopCounting()).toBe(1);
+    });
+
+    it('… the earlier one is over when its main host went away while its CLI was fetched: the resume does not wait for it', async () => {
+      await startNode(60_000);
+      let fetched: () => void = () => {};
+      const fetching = new Promise<void>((resolve) => (fetched = resolve));
+      cliFetched = () => fetching; // one download for all that need the same version, as the cache has it
+      await startEchoTurn('cut', 'card');
+      await mainStartsAgain();
+      await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 10_000, 'the node online again');
+      const resumed = await startEchoTurn('resumed', 'card');
       resumed.input('line-1');
-      await waitFor(() => resumed.stdout().includes('line-1\n'), 15_000, 'the turn to answer');
-    } finally {
-      await before?.close();
-    }
+      fetched();
+      await waitFor(() => resumed.stdout().includes('line-1\n'), 15_000, 'the resumed turn to answer');
+      expect(cliPid('cut')).toBeUndefined();
+    });
   });
 
-  it('the data connection cut while the CLI is fetched: the same turn goes on, with what it was sent', async () => {
+  it('a turn whose files are still fetched when both connections go is over, as ever', async () => {
     await startNode(60_000);
-    const fetched = holdNextFetch();
-    const turn = await startEchoTurn('kept');
-    await waitFor(() => fetched.begun && !turn.channel.neverOpened, 5_000, 'the turn open, and fetching');
-    turn.input('line-1');
-    // The node answers a call that comes too early: then it has the line before it, too.
-    let answered = false;
-    turn.channel.onFrame((frame) => (answered ||= 'ch' in frame && frame.ch === 'rpc' && frame.type === 'fail'));
-    turn.channel.send({ ch: 'rpc', type: 'call', id: 1, method: 'processes', token: 't'.repeat(43), params: {} });
-    await waitFor(() => answered, 5_000, 'the node to have the first line');
-    proxy.cut('data');
-    turn.input('line-2');
-    await waitFor(() => agentLog.some((l) => l.includes('turn kept: re-attached')), 15_000, 'its connection back');
-    fetched.release();
-    await waitFor(() => turn.stdout().includes('line-2\n'), 15_000, 'the turn to answer');
-    expect(turn.stdout().trimEnd().split('\n')).toEqual(lines(2));
-    expect(turn.closes).toEqual([]);
+    const profile = { plugins: ['a'.repeat(64)], uploads: [] };
+    const turn = await startEchoTurn('fetching', 'card', { turnToken: 't'.repeat(43), profile });
+    let asked = false;
+    turn.channel.onFrame((frame) => (asked ||= 'ch' in frame && frame.ch === 'rpc' && frame.type === 'call'));
+    await waitFor(() => asked, 15_000, 'the node to fetch the plugin');
+    proxy.cut();
+    await waitFor(() => turn.closes.length === 1, 15_000, 'the turn over');
+    expect(turn.closes[0].reason).toBe('control connection lost before the CLI started');
   });
 
-  it('an earlier turn that ended without a sign that its processes are gone holds the next one back, until a sweep has it', async () => {
-    await mainWithTokensFor(8_000);
-    await startNode(60_000, { orphanRetryMs: 60_000, earlierTurnWaitMs: 5_000 });
-    const first = await startEchoTurn('first', 'thread');
-    findMarked = async () => {
+  describe('a turn that comes after one that ended without a sign that its processes are gone', () => {
+    const psFails = async () => {
       throw new Error('ps failed');
     };
-    first.channel.send({ type: 'stdin-end' });
-    await waitFor(() => first.exits.length === 1, 15_000, 'the first turn to end');
-    expect(first.exits[0]).toMatchObject({ cleared: false });
-    const other = await startEchoTurn('other'); // another session's turn does not wait
-    other.input('line-2');
-    await waitFor(() => other.stdout().includes('line-2\n'), 15_000, 'another session’s turn to answer');
 
-    const held = await startEchoTurn('held', 'thread');
-    await waitFor(() => held.closes.length === 1, 15_000, 'the next turn over');
-    expect(held.closes[0]).toMatchObject({ neverOpened: true });
-    expect(cliPid('held')).toBeUndefined();
-
-    findMarked = async () => [];
-    const next = await startEchoTurn('next', 'thread'); // the sweep comes for it, not a minute later
-    next.input('line-1');
-    await waitFor(() => next.stdout().includes('line-1\n'), 10_000, 'the next turn to answer');
-    expect(cleared).toContain('first');
-  });
-
-  it('… also when the records could not be read: it goes on by itself once they can', async () => {
-    await startNode(60_000, { orphanRetryMs: 300, earlierTurnWaitMs: 5_000 });
-    const first = await startEchoTurn('first', 'thread');
-    findMarked = async () => {
-      throw new Error('ps failed');
-    };
-    first.channel.send({ type: 'stdin-end' });
-    await waitFor(() => first.exits.length === 1, 15_000, 'the first turn to end');
-    // A file in the folder's place: nobody can read that as one, root neither.
-    const run = agentPaths(path.join(root, 'node-home', '.soma-agent')).run;
-    fs.renameSync(run, `${run}.away`);
-    fs.writeFileSync(run, '');
-    try {
+    it('waits for the sweep that has it, which comes at once; nobody else waits', async () => {
+      await startNode(60_000, { orphanRetryMs: 60_000, earlierTurnWaitMs: 5_000 });
+      const first = await startEchoTurn('first', 'card');
+      findMarked = psFails;
+      first.channel.send({ type: 'stdin-end' });
+      await waitFor(() => first.exits.length === 1, 15_000, 'the first turn to end');
+      expect(first.exits[0]).toMatchObject({ cleared: false });
+      await runningTurn('other', 'another');
+      const held = await startEchoTurn('held', 'card');
+      await waitFor(() => held.closes.length === 1, 15_000, 'the next turn over');
+      expect(held.errors).toEqual(['refused: an earlier turn of its session has not ended here in time']);
+      expect(cliPid('held')).toBeUndefined();
       findMarked = async () => [];
-      const failed = () => agentLog.filter((line) => /sweep: .*ENOTDIR/.test(line)).length;
-      await waitFor(() => failed() >= 1, 15_000, 'a sweep that could not read them');
-    } finally {
-      fs.rmSync(run);
-      fs.renameSync(`${run}.away`, run);
-    }
-    await waitFor(() => cleared.includes('first'), 15_000, 'the next sweep, without a turn that asks for it');
-    const next = await startEchoTurn('next', 'thread');
-    next.input('line-1');
-    await waitFor(() => next.stdout().includes('line-1\n'), 10_000, 'the next turn to answer');
-  });
+      await runningTurn('next', 'card'); // the sweep comes for it, not a minute later
+      expect(cleared).toContain('first');
+    });
 
-  it('… and what another session left behind does not use up the sweep that comes for it', async () => {
-    await startNode(60_000, { orphanRetryMs: 60_000, earlierTurnLookMs: 1_000 });
-    const stray = await startEchoTurn('stray');
-    const first = await startEchoTurn('first', 'thread');
-    first.input('line-1');
-    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
-    // Until the node itself has noted the first turn's end, whatever reaches this side when.
-    const noted = `pid ${cliPid('first')}'s turn is not confirmed ended`;
-    findMarked = async () => {
-      if (!agentLog.some((line) => line.includes(noted))) throw new Error('ps failed');
-      return [];
-    };
-    stray.channel.send({ type: 'stdin-end' });
-    await waitFor(() => stray.exits.length === 1, 15_000, 'the other session’s turn to end');
-    const next = await startEchoTurn('next', 'thread');
-    next.input('line-2');
-    await new Promise((r) => setTimeout(r, 1_500)); // it has looked while the first one ran
-    first.channel.send({ type: 'stdin-end' });
-    await waitFor(() => next.stdout().includes('line-2\n'), 15_000, 'the next turn to answer');
-    expect(first.exits[0]).toMatchObject({ cleared: false });
+    it('… also when the records could not be read: it goes on by itself once they can', async () => {
+      await startNode(60_000, { orphanRetryMs: 300 });
+      const first = await startEchoTurn('first', 'card');
+      findMarked = psFails;
+      first.channel.send({ type: 'stdin-end' });
+      await waitFor(() => first.exits.length === 1, 15_000, 'the first turn to end');
+      // A file in the folder's place: nobody can read that as one, root neither.
+      const run = agentPaths(path.join(root, 'node-home', '.soma-agent')).run;
+      fs.renameSync(run, `${run}.away`);
+      fs.writeFileSync(run, '');
+      try {
+        findMarked = async () => [];
+        const failed = () => agentLog.some((line) => /sweep: .*ENOTDIR/.test(line));
+        await waitFor(failed, 15_000, 'a sweep that could not read them');
+      } finally {
+        fs.rmSync(run);
+        fs.renameSync(`${run}.away`, run);
+      }
+      await waitFor(() => cleared.includes('first'), 15_000, 'the next sweep, without a turn that asks for it');
+      await runningTurn('next', 'card');
+    });
+
+    it('… and what another card left behind does not use up the sweep that comes for it', async () => {
+      await startNode(60_000, { orphanRetryMs: 60_000, earlierTurnLookMs: 1_000 });
+      const stray = await startEchoTurn('stray');
+      const first = await runningTurn('first', 'card');
+      // Until the node itself has noted the first turn's end, whatever reaches this side when.
+      const noted = `pid ${cliPid('first')}'s turn is not confirmed ended`;
+      findMarked = async () => (agentLog.some((line) => line.includes(noted)) ? [] : psFails());
+      stray.channel.send({ type: 'stdin-end' });
+      await waitFor(() => stray.exits.length === 1, 15_000, 'the other card’s turn to end');
+      const next = await startEchoTurn('next', 'card');
+      next.input('line-2');
+      await new Promise((r) => setTimeout(r, 1_500)); // it has looked while the first one ran
+      first.channel.send({ type: 'stdin-end' });
+      await waitFor(() => next.stdout().includes('line-2\n'), 15_000, 'the next turn to answer');
+      expect(first.exits[0]).toMatchObject({ cleared: false });
+    });
   });
 });

@@ -3630,7 +3630,6 @@ export class SessionRegistry {
     // What applied rollbacks dropped stays (SSOT 2026-11-25): its spans are times, not cut points of the old SDK
     // session, and the dashboard chat keeps leaving those turns out after new/renew.
     session.rewindRedo = undefined;
-    session.rewindUnopened = undefined;
     session.summaryTitle = undefined;
     session.givenTitle = undefined;
     session.summaryTitleTurnId = undefined;
@@ -4264,8 +4263,6 @@ export class SessionRegistry {
           contextRewinds: session.contextRewinds,
           answeredSends: session.answeredSends,
           rewindRedo: session.rewindRedo,
-          // … as before the turn that took it, until a CLI opens that turn (unless its owner asked for another since).
-          ...(session.pendingRewind ? {} : session.rewindUnopened),
           activeLegStartedAtMs: session.activeLegStartedAtMs,
           activeLegGoalId: session.activeLegGoalId,
           activeAccumulatedMs: session.activeAccumulatedMs,

@@ -83,7 +83,7 @@ import {
   splitNodeMcpServers,
 } from '../mcp-config-builder';
 import { modelCatalog } from '../model-catalog';
-import { noteNodeOfflineBeforeSpawn, noteNodeTurnNotStarted } from '../remote-node-placement';
+import { noteNodeOfflineBeforeSpawn } from '../remote-node-placement';
 import { CallClearance } from './call-clearance';
 import type { ConversationMirror, MirrorTurn } from './conversation-mirror';
 import { BRIDGED_FILE_TOOLS, FileBridge } from './file-bridge';
@@ -383,13 +383,8 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       const ownerTurn = request.speaker !== undefined && request.speaker === row.owner;
       // Main parity — the owner's main-host sandbox setting reaches the node as the node's own switch does (either one
       // turns it off); still the owner's own turn only (R16).
-      const freed = (node: NodeRow, speaker: { readonly sandboxOff?: boolean; readonly networkOff?: boolean }) => {
-        const writes = ownerTurn && (node.sandboxOff === true || speaker.sandboxOff === true);
-        return { writes, network: writes || (ownerTurn && speaker.networkOff === true) };
-      };
-      const builtWith = { sandboxOff: request.speakerSandboxOff, networkOff: request.speakerNetworkOff };
-      const built = freed(row, builtWith);
-      const sandbox: 'on' | 'off' = built.writes ? 'off' : 'on';
+      const sandbox: 'on' | 'off' =
+        ownerTurn && (row.sandboxOff === true || request.speakerSandboxOff === true) ? 'off' : 'on';
       // #1533 — the profile: the plugins by content hash (their bytes kept here for this turn's `profile-read`), the
       // uploads by an id of this turn. A plugin that cannot be bundled refuses the turn — never one without it.
       const bundles = new Map<string, Buffer>();
@@ -507,7 +502,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           sessionKey,
           ...(request.thread ? { thread: request.thread } : {}),
         };
-        admitted = (request.ownerTold ? Promise.resolve() : options.notifyOwner(notice)).catch((error: Error) => {
+        admitted = options.notifyOwner(notice).catch((error: Error) => {
           logger.warn('The node’s owner could not be told of a turn someone else started — not started', {
             nodeId: placement.nodeId,
             sessionKey,
@@ -527,7 +522,6 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       const workspace = createNodeWorkspace(askNode);
 
       const factory = createRemoteProcessFactory({
-        ...(request.abort ? { abort: request.abort } : {}),
         cliVersion,
         cwd,
         profile,
@@ -562,45 +556,6 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           const binding = bindingOf(turnId);
           const mirrorTurn = mirrorTurns.get(turnId);
           mirrorTurns.delete(turnId);
-          const unwanted = new AbortController();
-          /** The card ran there before: its turn may wait for the run before it, and ask again. */
-          const ranBefore = placement.pinnedAt !== undefined;
-          let away = false;
-          let waitedInVain = false;
-          let stricter = false;
-          /**
-           * #1768 — the turn may have waited minutes for this connection, its spawn made before. Throws when that must not
-           * go out as it is: nobody wants it any more, the node is no longer the owner's, its person closed something
-           * meanwhile (the turn is made anew with what holds now), its checkout is no longer allowed, or its agent changed
-           * to an older one.
-           */
-          const stillGoes = () => {
-            if (request.stillWanted?.() === false) throw new Error('the turn is not wanted any more');
-            const now = options.nodes(placement.nodeId);
-            if (!now || now.revokedAt !== undefined || now.owner !== request.sessionOwner) {
-              throw new Error('the placed node is no longer the card owner’s');
-            }
-            const settings = request.settingsNow?.();
-            const left = freed(now, settings ?? builtWith);
-            stricter =
-              (built.writes && !left.writes) || (built.network && !left.network) || settings?.stricterMode === true;
-            if (stricter) {
-              throw new Error('the card’s sandbox or permission settings were made stricter while its turn waited');
-            }
-            // RN-8 — the node came back with an older agent between the spawn and its connection: it would refuse
-            // a spawn that asks for the mirror, so nothing is sent (the turn fails, the session stays unproven).
-            if (mirrorTurn && !nodeMirrors()) {
-              throw new Error('the node’s agent changed to one that does not mirror the conversation');
-            }
-            if (checkout !== undefined) {
-              // Review K5 — the data connection took its time: the queued spawn frame goes only if the checkout's
-              // root is still allowed now, right before it is released (nothing was sent yet).
-              if (!stillAllowed(now)) throw new Error(CHECKOUT_ROOT_NOT_ALLOWED);
-              // Merge with RN-8 — likewise the agent: one that came back older than checkouts meanwhile is never
-              // sent a spawn naming a checkout (it would refuse the frame).
-              if (options.hub.worksInCheckouts?.(placement.nodeId) !== true) throw new Error(CHECKOUT_AGENT_TOO_OLD);
-            }
-          };
           // #1534 — at the spawn: the owner told (someone else's turn), and the node still the session owner's (V5.5).
           // RN-8 (review R1 of #1627, N3) — the spawn says what the mirror holds only once its claim is made in order
           // (the previous turn on the session settled): the frame waits in the deferred channel until then.
@@ -625,48 +580,36 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
               // #1535 (review round 2 of #1571) — the hub refused the node as offline before anything was sent (no
               // open-channel, no spawn frame): the card may fall back to main. Any other refusal is the turn's error.
               return options.hub
-                .openChannel(placement.nodeId, {
-                  sessionKey,
-                  turnId,
-                  sdkVersion,
-                  cliVersion,
-                  ...(ranBefore ? { afterEarlierTurn: true } : {}),
-                  unwanted: unwanted.signal,
-                })
-                .catch((error: { offline?: unknown; earlierTurn?: unknown } | null) => {
-                  away = error?.offline === true;
-                  if (away) noteNodeOfflineBeforeSpawn(sessionKey);
-                  waitedInVain = error?.earlierTurn === true;
+                .openChannel(placement.nodeId, { sessionKey, turnId, sdkVersion, cliVersion })
+                .catch((error: unknown) => {
+                  if ((error as { offline?: unknown } | null)?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
                   throw error;
                 })
                 .then((opened) => {
-                  try {
-                    stillGoes();
-                    // The spawn leaves with the node's first word on the connection, not when that is made.
-                    opened.beforeOpen?.(stillGoes);
-                    return opened;
-                  } catch (error) {
-                    // Nobody else has this connection, and the node would hold the turn for it.
-                    opened.close((error as Error).message);
-                    throw error;
+                  // RN-8 — the node came back with an older agent between the spawn and its connection: it would refuse
+                  // a spawn that asks for the mirror, so nothing is sent (the turn fails, the session stays unproven).
+                  if (mirrorTurn && !nodeMirrors()) {
+                    opened.close('the node’s agent no longer mirrors');
+                    throw new Error('the node’s agent changed to one that does not mirror the conversation');
                   }
+                  if (checkout !== undefined) {
+                    // Review K5 — the data connection took its time: the queued spawn frame goes only if the checkout's
+                    // root is still allowed now, right before it is released (nothing was sent yet).
+                    if (!stillAllowed(options.nodes(placement.nodeId))) {
+                      opened.close('the checkout root is no longer allowed');
+                      throw new Error(CHECKOUT_ROOT_NOT_ALLOWED);
+                    }
+                    // Merge with RN-8 — likewise the agent: one that came back older than checkouts meanwhile is never
+                    // sent a spawn naming a checkout (it would refuse the frame).
+                    if (options.hub.worksInCheckouts?.(placement.nodeId) !== true) {
+                      opened.close('the node’s agent no longer works in checkouts');
+                      throw new Error(CHECKOUT_AGENT_TOO_OLD);
+                    }
+                  }
+                  return opened;
                 });
             });
           const channel = deferredChannel(opened);
-          channel.onClose((info) => {
-            if (!info.neverOpened) return;
-            // Nothing of the turn went out: the turn itself asks again (`ClaudeHandler.streamOrdinaryTurn`), or — stopped, or
-            // refused on purpose — gives back what it took. A stop closes the channel here first. A plain channel (an agent
-            // before 0.6.0) has sent the spawn once it is here: a turn on it may have run, and nothing is said of it.
-            noteNodeTurnNotStarted(
-              sessionKey,
-              info.lost ? 'lost' : away ? 'away' : waitedInVain ? 'earlier-run' : stricter ? 'stricter' : 'not-sent',
-            );
-            // A card that never ran there does not ask again: it goes on as one whose node is offline, on the main host.
-            if (info.lost && !ranBefore) noteNodeOfflineBeforeSpawn(sessionKey);
-            // Stopped before the node came: its token is given back now, not when it runs out.
-            unwanted.abort('closed before the node came');
-          });
           const split = splitTurnChannel(channel);
           const api = createApiEndpoint({ binding, upstream, models }, (frame) => split.sendTurnFrame(frame), {
             tokens: options.tokens,
@@ -914,14 +857,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       });
       return {
         env,
-        factory: (spawning) => {
-          try {
-            return factory(spawning);
-          } catch (error) {
-            noteNodeTurnNotStarted(sessionKey, 'not-sent'); // Refused before any connection: what the turn took goes back.
-            throw error;
-          }
-        },
+        factory,
         mcpServers,
         clearances: clearance,
         cwd,

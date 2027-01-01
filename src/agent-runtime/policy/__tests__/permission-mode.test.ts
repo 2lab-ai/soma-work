@@ -12,7 +12,6 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_PERMISSION_MODE,
   isPermissionMode,
-  isStricterMode,
   type PermissionMode,
   resolvePermissionMode,
   SELECTABLE_PERMISSION_MODES,
@@ -34,12 +33,6 @@ describe('permission-mode SSOT', () => {
     }
     expect(isPermissionMode('on')).toBe(false);
     expect(isPermissionMode(undefined)).toBe(false);
-  });
-
-  it('a mode that asks more is stricter; the same one, or one that asks less, is not', () => {
-    const order = ['bypass', 'auto', 'legacy'] as const;
-    for (const [i, now] of order.entries())
-      for (const [j, before] of order.entries()) expect(isStricterMode(now, before)).toBe(i > j);
   });
 
   describe('resolvePermissionMode — migration + default', () => {

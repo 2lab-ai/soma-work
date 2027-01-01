@@ -443,11 +443,16 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
 
     // Bot review of #1768 at d774c3ff.
     it('one that takes the connection and then says nothing has refused nobody: the looks stay quick', async () => {
-      await lost({ ...TIMING, pingIntervalMs: 50, deadAfterMs: 300 }, 'silent');
+      // Long before silence on a connection in use counts: nobody has taken this node on this one.
+      await lost({ ...TIMING, acceptWithinMs: 300, deadAfterMs: 60_000 }, 'silent');
       const before = main.count('connect');
       await new Promise((r) => setTimeout(r, 3_000)); // each look is given up after 300 ms; a back-off would make three
       expect(main.count('connect') - before).toBeGreaterThanOrEqual(5);
       expect(waits()).toEqual([60]);
+      main.away(undefined);
+      await waitFor(() => main.count('hello') === 2, 5_000, 'the agent back');
+      await new Promise((r) => setTimeout(r, 1_000)); // one that has taken it may be silent for longer
+      expect(main.count('hello')).toBe(2);
     });
 
     it('a host that refuses because it stops (503) and is gone then: the looks are quick again', async () => {

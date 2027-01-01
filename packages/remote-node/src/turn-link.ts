@@ -30,8 +30,8 @@
  * - a link that closes without `end` is a loss, not an end: the channel stays open for its listeners (sends wait) and
  *   the window ({@link RESUME_WINDOW_MS}) starts; a new link {@link TurnLink.attach}ed in time carries on, else the
  *   channel closes with {@link connectionLostReason} — the reason the card shows;
- * - a link lost, or closed by the peer, before its first resume exchange (nothing crossed either way) fails the channel
- *   at once, as `neverOpened` and `lost`; a link that closes on a message it could not read or take (`malformed` — undecodable, or larger
+ * - a link lost before its first resume exchange (nothing crossed either way) fails the channel at once, as
+ *   `neverOpened`; a link that closes on a message it could not read or take (`malformed` — undecodable, or larger
  *   than its peer takes) fails it too (it would only come again); a frame larger than the peer takes
  *   ({@link TurnLinkOptions.maxFrameBytes}) is never queued: the channel fails at once ({@link frameTooLargeReason});
  * - deadlines of their own (review round 1 of #1679, G1 · G4): a new link whose peer sends no resume within
@@ -271,10 +271,6 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
   /** The peer's resume came on the current link: what is sent goes on it now. */
   let ready = false;
   let everReady = false;
-  /** {@link TurnLink.protocolFailed} since the last resume. */
-  let peerBroke = false;
-  /** {@link FrameChannel.beforeOpen} */
-  let lastCheck: (() => void) | undefined;
   /** The channel is over for its listeners (closed here, ended by the peer, failed). */
   let closed = false;
   /** This end's own `end`, once sent: the link is finished when the peer acknowledges it. */
@@ -349,11 +345,13 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
   };
 
   /** The listeners learn `reason` (unless they already know the channel is over), and the link ends now. */
-  const fail = (reason: string, extra: Pick<ChannelClose, 'lost'> = {}) => {
-    closeListenersWith({ initiatedLocally: true, reason, ...(everReady ? {} : { neverOpened: true }), ...extra });
+  const fail = (reason: string, extra: Pick<ChannelClose, 'neverOpened' | 'lost'> = {}) => {
+    closeListenersWith({ initiatedLocally: true, reason, ...extra });
     finish(reason);
   };
 
+  /** {@link TurnLink.protocolFailed} since the last resume. */
+  let peerBroke = false;
   const startWindow = () => {
     if (windowTimer || state === 'finished') return;
     windowTimer = setTimeout(() => {
@@ -431,11 +429,9 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
       fail(`protocol: ${reason}`);
       return;
     }
-    // Before the first resume exchange nothing was written either way: nothing of the turn crossed. A network that went,
-    // or a peer that did (its process stops: it closes this before it says so), is a loss: the turn may be run again.
+    // Before the first resume exchange nothing was written either way: nothing of the turn crossed.
     if (!everReady) {
-      // Not a peer known to have broken the protocol, whichever of its connections closes first.
-      fail(reason, !peerBroke && (info?.lost || info?.initiatedLocally === false) ? { lost: true } : {});
+      fail(reason, { neverOpened: true });
       return;
     }
     if (stalledSeq === undefined && head < kept.length) stalledSeq = (kept[head] as Kept).seq;
@@ -454,18 +450,10 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
         if (message.lastSeenSeq > sentSeq || message.lastSeenSeq < first - 1) {
           return fail('protocol: the peer resumes from a frame this end does not hold');
         }
-        // What waits here for the peer's first word ({@link FrameChannel.beforeOpen}).
-        const waits = everReady ? undefined : lastCheck;
-        try {
-          waits?.();
-        } catch (error) {
-          return fail((error as Error).message);
-        }
         handshakeTimer = clearTimer(handshakeTimer);
         release(message.lastSeenSeq);
         ready = true;
-        // What waits here has not gone out yet: that is its first frame on the wire, below.
-        if (!waits || head === kept.length) everReady = true;
+        everReady = true;
         peerBroke = false;
         if (endSeq !== undefined && message.lastSeenSeq >= endSeq) {
           finish('ended');
@@ -475,7 +463,6 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
         let replayed = 0;
         for (let i = head; i < kept.length; i++) {
           if (write(kept[i] as Kept)) {
-            everReady = true;
             replayed = (kept[i] as Kept).seq;
             continue;
           }
@@ -484,7 +471,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
           if (link === current) {
             const reason = 'the connection did not take the replay';
             link = undefined;
-            lost(reason, { initiatedLocally: false, reason, lost: true });
+            lost(reason);
             current.close(reason);
           }
           return;
@@ -565,12 +552,9 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     onClose(listener) {
       closeListeners.push(listener);
     },
-    beforeOpen(check) {
-      lastCheck = check;
-    },
     close(reason = 'closed') {
       if (closed || state === 'finished') return;
-      closeListenersWith({ initiatedLocally: true, reason, ...(everReady ? {} : { neverOpened: true }) });
+      closeListenersWith({ initiatedLocally: true, reason });
       // Nothing crossed yet, so nothing is owed to the peer: over now.
       if (!everReady) {
         finish(reason);
@@ -617,7 +601,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
         if (link !== next || ready) return;
         const reason = `no resume from the other side within ${Math.round(handshakeMs / 1000)} s`;
         link = undefined;
-        lost(reason, { initiatedLocally: true, reason, lost: true }); // The peer is silent past the bound.
+        lost(reason);
         next.close(reason);
       }, handshakeMs);
       handshakeTimer.unref?.();

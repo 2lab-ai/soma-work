@@ -21,7 +21,6 @@ import { isAdminUser } from './admin-utils';
 import type { NodeTurnsPort } from './agent-runtime/node-placement';
 import {
   type CheckoutCard,
-  cardNodeState,
   checkoutHolder,
   checkoutTakenText,
   hasRunOnNode,
@@ -123,8 +122,6 @@ export type NodeDispatch =
        * reads then says what became of the request (review round 3), not `reason`.
        */
       readonly notStarted?: true;
-      /** #1768 — the node is away for now: a turn that asks it again may wait for it. Not of one removed for good. */
-      readonly offline?: true;
     };
 
 async function servicesPort(): Promise<NodeTurnsPort> {
@@ -167,7 +164,6 @@ export async function resolveNodeDispatch(
     if (hasRunOnNode(session)) {
       return {
         kind: 'refused',
-        ...(cardNodeState(session) !== 'removed' && { offline: true as const }),
         reason:
           '노드가 오프라인입니다 — 이 카드는 노드에 고정되어 있어 메인에서 다시 띄우지 않습니다. 노드가 켜진 뒤 다시 보내 주세요',
       };

@@ -14,7 +14,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type FakeMain, startFakeMain } from '../__fixtures__/fake-main';
 import { type AgentSelfUpdate, type AgentTiming, type RunningAgent, startAgent } from '../agent';
 import { createCliCache } from '../cli-cache';
-import { newRunId } from '../cli-processes';
 import type { NodeCredentials } from '../credentials';
 import { EXIT_OK, EXIT_UPDATE_RESTART } from '../exit-codes';
 import { type AgentPaths, agentPaths } from '../paths';
@@ -181,36 +180,6 @@ describe('RN-10a — the agent and an update offer', () => {
     expect(main.count('updating')).toBe(0);
     expect(agent.status().connection).toBe('online');
     turn.close('test over');
-  });
-
-  // Bot review of #1768 at a0c278dd: a turn that waits here (for a record that cannot be read) is no live turn yet.
-  it.each([
-    ['before it waits', true],
-    ['when it has waited, one that began meanwhile', false],
-  ])('a turn that waits for an earlier one cancels an update too: %s', async (_when, first) => {
-    fs.mkdirSync(paths.run, { recursive: true });
-    const damaged = path.join(paths.run, `turn-${newRunId()}.json`);
-    fs.writeFileSync(damaged, '{"state":"spaw');
-    const d = double({
-      apply: async (offer, signal) => {
-        d.applied.push(offer);
-        await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
-        return { ok: false, reason: 'cancelled' };
-      },
-    });
-    start(d);
-    const nodeId = await online();
-    if (first) main.sendControl(nodeId, OFFER);
-    const opened = main.openChannel(nodeId, { sdkVersion: '9.9.1', cliVersion: '2.9.1' });
-    opened.catch(() => undefined); // should this test end before it is opened
-    if (!first) main.sendControl(nodeId, OFFER);
-    await new Promise((r) => setTimeout(r, 300));
-    expect(d.applied).toHaveLength(1);
-    expect(main.count('channel')).toBe(0);
-    expect(main.count('update-deferred')).toBe(first ? 1 : 0);
-    fs.rmSync(damaged);
-    (await opened).close('test over');
-    await main.waitFor('update-deferred');
   });
 
   it('a failure: `update-failed` with its code, and this agent keeps running', async () => {

@@ -188,20 +188,6 @@ describe('V5.6 — a turn someone else speaks in (an admin’s instruction)', ()
     ]);
   });
 
-  it('a turn that asks its node again: the owner heard of it at its first try', async () => {
-    const prepared = nodeTurns().prepare({
-      sessionKey: SESSION,
-      placement: placement(),
-      mainEnv: MAIN_ENV,
-      speaker: ADMIN,
-      sessionOwner: OWNER,
-      ownerTold: true,
-    });
-    prepared.factory(spawnOptions(prepared.env, prepared.cwd));
-    await waitFor(() => opened[0], 'the channel');
-    expect(events).toEqual(['record', 'open-channel']);
-  });
-
   it('a notice that cannot be delivered: the turn never reaches the node', async () => {
     notify = async () => {
       throw new Error('slack is down');

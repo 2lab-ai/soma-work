@@ -331,7 +331,7 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
         reply.hijack();
         let attached = false;
         upgrade.socket.once('close', () => {
-          if (!attached) services.hub.abandonClaim(claim, 'the connection closed during the upgrade', { lost: true });
+          if (!attached) services.hub.abandonClaim(claim, 'the connection closed during the upgrade');
         });
         dataServer.handleUpgrade(request.raw, upgrade.socket, upgrade.head, (socket) => {
           attached = true;

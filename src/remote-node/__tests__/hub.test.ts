@@ -9,14 +9,13 @@
  *
  * Driven by a raw WebSocket client acting as the node, so each refusal can be provoked on its own.
  */
-import { EventEmitter, once } from 'node:events';
+import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
-import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { inspect } from 'node:util';
-import { type ChannelClose, encodeFrame, type FrameChannel } from '@soma/remote-node';
+import { encodeFrame, type FrameChannel } from '@soma/remote-node';
 import {
   agentAtLeast,
   type ControlFrame,
@@ -35,7 +34,6 @@ import {
   getClaudeChildProcessRegistry,
   type TrackedClaudeProcess,
 } from '../../agent-runtime/claude-child-process-registry';
-import { RemoteClaudeProcess } from '../../agent-runtime/remote/remote-claude-process';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import { REMOTE_NODE_AUDIT_FILE } from '../audit';
 import {
@@ -411,9 +409,6 @@ function dialStatus(channelId: string, headers: Record<string, string>, query = 
 }
 
 describe('channel tokens (C2 · C3)', () => {
-  /** A turn of a card that ran there before: on an agent that lets it, it waits for that earlier one. */
-  const AGAIN = { ...TURN, afterEarlierTurn: true };
-
   async function asked(peer: Peer, node: Node, turn = TURN) {
     const promise = main.services.hub.openChannel(node.id, turn);
     promise.catch(() => undefined);
@@ -462,320 +457,6 @@ describe('channel tokens (C2 · C3)', () => {
     await expect(promise).rejects.toThrow(/expired/);
     expect(await closed).toMatchObject({ neverOpened: true, lost: true });
     expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
-  });
-
-  it('of an agent that lets a turn wait lives as long as it waits, and runs out as what it is: not a lost connection', async () => {
-    await main.close();
-    const hub = { channelTokenTtlMs: 200, waitingChannelTokenTtlMs: 1_000, pingIntervalMs: 60_000 };
-    main = await startRoutesServer({ dataDir, hub });
-    const node = addNode();
-    const peer = await login(node, { agentVersion: '0.7.1' });
-    await peer.next('pong');
-    const { promise, frame } = await asked(peer, node, AGAIN);
-    const closed = new Promise((resolve) => deferredChannel(promise).onClose(resolve));
-    let settledEarly = false;
-    promise.catch(() => {
-      settledEarly = true;
-    });
-    const late = main.services.hub.openChannel(node.id, { ...AGAIN, turnId: 'late' });
-    const { channelId, token } = (await peer.next('open-channel')) as OpenChannelFrame;
-    await new Promise((r) => setTimeout(r, 600));
-    expect(settledEarly).toBe(false);
-    expect(await dialStatus(channelId, { authorization: `Bearer ${token}` })).toBe(101);
-    await late;
-    await expect(promise).rejects.toMatchObject({
-      lost: false,
-      earlierTurn: true,
-      message: expect.stringContaining('has not ended on the node'),
-    });
-    expect(await closed).not.toHaveProperty('lost');
-    expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
-    // A card's first turn there has no earlier one to wait for: a node that does not come is lost, as soon as ever.
-    await expect(main.services.hub.openChannel(node.id, { ...TURN, turnId: 'first' })).rejects.toMatchObject({
-      lost: true,
-      earlierTurn: false,
-      message: expect.stringContaining('expired'),
-    });
-  });
-
-  it('is given up at once when the node says that it will not open the turn', async () => {
-    const node = addNode();
-    const peer = await login(node, { agentVersion: '0.7.1' });
-    await peer.next('pong');
-    const { promise, frame } = await asked(peer, node);
-    const other = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'another' });
-    let otherEnded = false;
-    other.catch(() => {
-      otherEnded = true;
-    });
-    await peer.next('open-channel');
-    peer.send({ type: 'turn-ended', sessionKey: TURN.sessionKey, turnId: TURN.turnId, cleared: true });
-    await expect(promise).rejects.toMatchObject({ lost: true });
-    expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
-    expect(otherEnded).toBe(false);
-  });
-
-  // Nothing of a turn that waits is on its node: it asks again when the node is back (`ClaudeHandler.streamOrdinaryTurn`).
-  it.each([
-    ['the node’s agent stops or restarts', (peer: Peer) => peer.send({ type: 'bye', reason: 'agent stopping' }), true],
-    ['the node closes the connection', (peer: Peer) => peer.socket.close(1000), true],
-    ['the node is removed', (_peer: Peer, node: Node) => main.services.hub.revoke(node.id), false],
-    ['the node breaks the protocol', (peer: Peer) => peer.socket.send('not a frame'), false],
-  ])('not used yet when %s: is it a lost connection?', async (_what, end, lost) => {
-    for (const spent of [false, true]) {
-      const node = addNode();
-      const peer = await login(node, { agentVersion: '0.7.1' });
-      await peer.next('pong');
-      const { promise, frame } = await asked(peer, node);
-      if (spent) {
-        const claim = main.services.hub.claimChannel(frame.channelId, `Bearer ${frame.token}`);
-        if ('refused' in claim) throw new Error(`refused: ${claim.refused}`);
-      }
-      end(peer, node);
-      await expect(promise).rejects.toMatchObject({ lost, offline: false });
-    }
-    // Bot review of #1768 at 5576013b: … or used, and the node has not said its first word there. The spawn is not out.
-    const node = addNode();
-    const peer = await login(node, { agentVersion: '0.7.1' });
-    await peer.next('pong');
-    const { channel, closed } = await silentData(peer, node);
-    end(peer, node);
-    const close = await closed;
-    expect(close).toMatchObject({ neverOpened: true });
-    expect(close.lost === true).toBe(lost);
-    expect(channel.isClosed).toBe(true);
-  });
-
-  // Bot review of #1768 at 3f3a7689: its data connection comes between the error and that connection's close.
-  it('used while the control connection ends on a broken protocol: no lost connection either', async () => {
-    const node = addNode();
-    const peer = await login(node, { agentVersion: '0.7.1' });
-    await peer.next('pong');
-    const { promise, frame } = await asked(peer, node);
-    const refused = expect(promise).rejects.toMatchObject({ lost: false });
-    const { hub } = main.services;
-    const nodes = (hub as unknown as { nodes: Map<string, { control: { broken?: boolean; socket: WebSocket } }> })
-      .nodes;
-    const control = nodes.get(node.id)?.control;
-    if (!control) throw new Error('no control connection');
-    control.socket.emit(
-      'error',
-      Object.assign(new Error('Max payload size exceeded'), { code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' }),
-    );
-    control.socket.close(1009); // CLOSING: the other side has not answered
-    expect(hub.claimChannel(frame.channelId, `Bearer ${frame.token}`)).toEqual({ refused: 'node-offline' });
-    await refused;
-  });
-
-  // Bot review of #1768 at d5034312.
-  it('… nor one that is there and closes before the broken control connection does', async () => {
-    const node = addNode();
-    const peer = await login(node, { agentVersion: '0.7.1' });
-    await peer.next('pong');
-    const { data, closed } = await silentData(peer, node);
-    const { hub } = main.services;
-    const nodes = (hub as unknown as { nodes: Map<string, { control: { socket: WebSocket } }> }).nodes;
-    nodes
-      .get(node.id)
-      ?.control.socket.emit(
-        'error',
-        Object.assign(new Error('Max payload size exceeded'), { code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' }),
-      );
-    data.close(1000, 'agent stopping');
-    const close = await closed;
-    expect([close.neverOpened, close.lost]).toEqual([true, undefined]);
-  });
-
-  it('… also when the node closes that data connection first, as an agent that stops does', async () => {
-    const node = addNode();
-    const peer = await login(node, { agentVersion: '0.7.1' });
-    await peer.next('pong');
-    const { data, closed } = await silentData(peer, node);
-    data.close(1000, 'agent stopping');
-    expect(await closed).toMatchObject({ neverOpened: true, lost: true });
-  });
-
-  // Bot review of #1768 at d774c3ff: the word that opens the link, still on its way, would send the spawn to nobody.
-  it('… nor does its turn wait for that first message once the node has said that it is over', async () => {
-    const node = addNode();
-    const peer = await login(node, { agentVersion: '0.7.1' });
-    await peer.next('pong');
-    const { data, closed } = await silentData(peer, node);
-    const heard: string[] = [];
-    data.on('message', (text) => heard.push(String(text)));
-    const gone = once(data, 'close');
-    peer.send({ type: 'turn-ended', sessionKey: TURN.sessionKey, turnId: TURN.turnId, cleared: true });
-    expect(await closed).toMatchObject({ neverOpened: true, lost: true });
-    data.send(JSON.stringify({ type: 'resume', lastSeenSeq: 0 }));
-    await gone;
-    expect(heard.filter((text) => text.includes('spawn'))).toEqual([]);
-    expect(main.services.hub.liveTurnsOf(node.id)).toEqual([]);
-  });
-
-  it('… while one that it had opened goes on over its connection: what the CLI said last is still on its way', async () => {
-    const node = addNode();
-    const peer = await login(node, { agentVersion: '0.7.1' });
-    await peer.next('pong');
-    const { data, channel } = await silentData(peer, node);
-    const frames: string[] = [];
-    channel.onFrame((frame) => frames.push(frame.type));
-    data.send(JSON.stringify({ type: 'resume', lastSeenSeq: 0 }));
-    await vi.waitFor(() => expect(channel.neverOpened).toBe(false));
-    peer.send({ type: 'turn-ended', sessionKey: TURN.sessionKey, turnId: TURN.turnId, cleared: true });
-    await peer.next('turn-ended-ack');
-    data.send(JSON.stringify({ seq: 1, type: 'exit', code: 0, signal: null, cleared: true }));
-    await vi.waitFor(() => expect(frames).toEqual(['exit']));
-    expect(channel.isClosed).toBe(false);
-  });
-
-  /** The turn's data connection is there, and its node has not sent the first message of it. */
-  async function silentData(peer: Peer, node: Node) {
-    const { promise, frame } = await asked(peer, node);
-    const data = new WebSocket(wsUrl(`/agent/channel/${frame.channelId}`), {
-      headers: { authorization: `Bearer ${frame.token}` },
-    });
-    const [channel] = await Promise.all([promise, once(data, 'open')]);
-    return { data, channel, closed: new Promise<ChannelClose>((resolve) => channel.onClose(resolve)) };
-  }
-
-  // Bot review of #1768 at 5576013b: an agent that waits must know for how long its token is good; an older main side
-  // says nothing (and an older agent refuses the field).
-  it('tells an agent that lets a turn wait how long it may: less than the token lives', async () => {
-    await main.close();
-    const hub = { channelTokenTtlMs: 200, waitingChannelTokenTtlMs: 1_000, pingIntervalMs: 60_000 };
-    for (const [timing, waitMs] of [
-      [hub, 900],
-      [{ pingIntervalMs: 60_000 }, 600_000],
-    ] as const) {
-      main = await startRoutesServer({ dataDir, hub: timing });
-      for (const [agentVersion, turn, told] of [
-        ['0.7.1', AGAIN, waitMs],
-        ['0.7.1', TURN, undefined], // the card's first turn there: it dials at once
-        ['0.7.0', AGAIN, undefined],
-      ] as const) {
-        const node = addNode();
-        const peer = await login(node, { agentVersion });
-        await peer.next('pong');
-        const { frame } = await asked(peer, node, turn);
-        expect(frame.waitMs).toBe(told);
-      }
-      await main.close();
-    }
-    main = await startRoutesServer({ dataDir });
-  });
-
-  // Bot review of #1768 at 81d8b134. From 0.6.0 on a turn link holds the spawn until the node has said something.
-  it('used by an agent before 0.6.0: the spawn is on the wire at once, so a cut there is no turn that never started', async () => {
-    for (const stopped of [false, true]) {
-      const node = addNode();
-      const peer = await login(node, { agentVersion: '0.5.0' });
-      await peer.next('pong');
-      const { promise, frame } = await asked(peer, node, { ...TURN, turnId: `plain-${stopped}` });
-      const channel = deferredChannel(promise);
-      const spawn = { cwd: '/w', args: [], env: {}, cliVersion: '9.9.1', turnId: frame.turnId };
-      const abort = new AbortController();
-      const turn = new RemoteClaudeProcess({ channel, spawn, abort: abort.signal });
-      turn.on('error', () => undefined);
-      const closed = new Promise<ChannelClose>((resolve) => channel.onClose(resolve));
-      const told: string[] = [];
-      const data = new WebSocket(wsUrl(`/agent/channel/${frame.channelId}`), {
-        headers: { authorization: `Bearer ${frame.token}` },
-      });
-      data.on('message', (text) => told.push((JSON.parse(String(text)) as { type: string }).type));
-      await vi.waitFor(() => expect(told).toEqual(['spawn'])); // and the node has said nothing
-      expect(channel.neverOpened).not.toBe(true);
-      if (stopped) {
-        abort.abort();
-        await vi.waitFor(() => expect(told).toEqual(['spawn', 'kill'])); // behind the spawn, which is gone
-      }
-      data.terminate();
-      const end = await closed;
-      expect(end).toMatchObject({ lost: true });
-      expect(end).not.toHaveProperty('neverOpened');
-    }
-  });
-
-  it('spent on a connection that ends before it is one: not opened, and lost', async () => {
-    const node = addNode();
-    const peer = await login(node);
-    await peer.next('pong');
-    const { promise, frame } = await asked(peer, node);
-    const status = await new Promise((resolve, reject) => {
-      const headers = {
-        Authorization: `Bearer ${frame.token}`,
-        Connection: 'Upgrade',
-        Upgrade: 'websocket',
-        'Sec-WebSocket-Key': Buffer.alloc(16).toString('base64'),
-        'Sec-WebSocket-Version': '99', // no such version: the server ends it after the token was taken
-      };
-      http
-        .get(`${main.url}/agent/channel/${frame.channelId}`, { headers }, (res) => resolve(res.resume().statusCode))
-        .on('error', reject);
-    });
-    expect(status).toBe(400);
-    await expect(promise).rejects.toMatchObject({ lost: true });
-  });
-
-  // Bot review of #1768 at 114d0a2c: a turn may wait for its node, and be stopped meanwhile.
-  it('is void once nobody waits for its channel, and its turn no longer counts', async () => {
-    const node = addNode();
-    const peer = await accepted(node);
-    for (let i = 0; i <= MAX_UNCONFIRMED_TURNS_PER_SESSION; i += 1) {
-      const stop = new AbortController();
-      const promise = main.services.hub.openChannel(node.id, {
-        ...TURN,
-        turnId: `stopped-${i}`,
-        unwanted: stop.signal,
-      });
-      promise.catch(() => undefined);
-      const frame = (await peer.next('open-channel')) as OpenChannelFrame;
-      stop.abort();
-      await expect(promise).rejects.toMatchObject({ message: expect.stringMatching(/stopped/), lost: false });
-      expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
-    }
-    const late = main.services.hub.openChannel(node.id, { ...TURN, unwanted: AbortSignal.abort() });
-    await expect(late).rejects.toThrow(/stopped/);
-    // Nor is it one whose node is offline (such a turn may run on the main host).
-    const away = main.services.hub.openChannel('nd_away', { ...TURN, unwanted: AbortSignal.abort() });
-    await expect(away).rejects.toMatchObject({ message: expect.stringMatching(/stopped/), offline: false });
-    await new Promise((r) => setTimeout(r, 100));
-    expect(peer.frames.filter((f) => f.type === 'open-channel')).toHaveLength(MAX_UNCONFIRMED_TURNS_PER_SESSION + 1);
-  });
-
-  // Bot review of #1768 at eaa5bb5e.
-  it('… and the node is told, if its agent lets a turn wait: an older one would not know the frame', async () => {
-    for (const [agentVersion, told] of [
-      ['0.7.1', true],
-      ['0.7.0', false],
-    ] as const) {
-      const node = addNode();
-      const peer = await login(node, { agentVersion });
-      await peer.next('pong');
-      const stop = new AbortController();
-      const { promise, frame } = await asked(peer, node, { ...AGAIN, unwanted: stop.signal } as typeof TURN);
-      stop.abort();
-      await expect(promise).rejects.toThrow(/stopped/);
-      await new Promise((r) => setTimeout(r, 100));
-      const frames = peer.frames.filter((f) => f.type === 'channel-unwanted');
-      expect(frames).toEqual(told ? [{ type: 'channel-unwanted', channelId: frame.channelId }] : []);
-      expect(main.services.hub.isOnline(node.id)).toBe(true);
-    }
-  });
-
-  it('… but a channel that is open stays open: its end is the turn’s', async () => {
-    const node = addNode();
-    const peer = await accepted(node);
-    const stop = new AbortController();
-    const promise = main.services.hub.openChannel(node.id, { ...TURN, unwanted: stop.signal });
-    const frame = (await peer.next('open-channel')) as OpenChannelFrame;
-    const socket = new WebSocket(wsUrl(`/agent/channel/${frame.channelId}`), {
-      headers: { authorization: `Bearer ${frame.token}` },
-    });
-    const channel = await promise;
-    stop.abort();
-    await new Promise((r) => setTimeout(r, 100));
-    expect(channel.isClosed).toBe(false);
-    socket.close();
   });
 
   it('dies with its control generation: after a reconnect the old token is refused (C3)', async () => {
@@ -865,24 +546,6 @@ describe('a control connection drops (C5)', () => {
     expect(channel.isClosed).toBe(true);
     expect(main.services.hub.dataChannelCount(node.id)).toBe(0);
   });
-});
-
-// A turn waits on its node, its token unused, until the CLI of an earlier turn of its session has ended (#1768).
-it('a node may hold an unused token for every turn it may run', async () => {
-  const node = addNode();
-  const peer = await accepted(node);
-  const refused: string[] = [];
-  const open = (i: number) =>
-    main.services.hub
-      .openChannel(node.id, { ...TURN, sessionKey: `work:C1:${i}`, turnId: `t${i}` })
-      .catch((error: Error) => refused.push(error.message));
-  for (let i = 0; i < MAX_DATA_CHANNELS_PER_NODE; i += 1) {
-    void open(i);
-    await peer.next('open-channel');
-  }
-  expect(refused).toEqual([]);
-  await open(MAX_DATA_CHANNELS_PER_NODE);
-  expect(refused).toEqual([expect.stringContaining('too many unused channel tokens')]);
 });
 
 describe('numeric caps (C8)', () => {
@@ -1475,12 +1138,12 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
   }
 
   /** A control connection driven frame by frame, authenticated and online. */
-  function drive(node: Node, socket = fakeSocket(), agentVersion = HELLO.agentVersion) {
+  function drive(node: Node, socket = fakeSocket()) {
     main.services.hub.acceptControl(socket as unknown as WebSocket, '203.0.113.7');
     const challenge = JSON.parse(socket.sent[0]) as { nonce: string };
     const say = (frame: ControlFrame) => socket.emit('message', Buffer.from(encodeControlFrame(frame)));
     say(createNodeAuthFrame({ privateKey: node.keys.privateKey, nodeId: node.id, nonce: challenge.nonce }));
-    say({ ...HELLO, agentVersion });
+    say(HELLO);
     const sent = () => socket.sent.map((text) => JSON.parse(text) as ControlFrame);
     return { socket, say, sent };
   }
@@ -1638,11 +1301,7 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     );
   });
 
-  it.each([
-    ['0.7.0', { lost: true, earlierTurn: false }],
-    // It waited for an earlier turn of the session as long as it could, and dialled a moment too late.
-    ['0.7.1', { lost: false, earlierTurn: true }],
-  ])('a turn whose spent token never became a channel holds no place: an abandoned upgrade, a token used too late (agent %s)', async (agentVersion, late) => {
+  it('a turn whose spent token never became a channel holds no place: an abandoned upgrade, a token used too late', async () => {
     await main.close();
     let clock = Date.now();
     main = await startRoutesServer({
@@ -1652,7 +1311,7 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
       limits: { maxUnconfirmedTurnsPerNode: 1 },
     });
     const node = addNode();
-    const { socket } = drive(node, undefined, agentVersion);
+    const { socket } = drive(node);
     const lastOpen = () => JSON.parse(socket.sent[socket.sent.length - 1]) as OpenChannelFrame;
     main.services.hub
       .openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'abandoned' })
@@ -1661,24 +1320,11 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     const claim = main.services.hub.claimChannel(first.channelId, `Bearer ${first.token}`);
     if ('refused' in claim) throw new Error(`refused: ${claim.refused}`);
     main.services.hub.abandonClaim(claim, 'the connection closed during the upgrade');
-    const again = { ...TURN, sessionKey: SESSION, afterEarlierTurn: true };
-    const tooLate = main.services.hub.openChannel(node.id, { ...again, turnId: 'late' });
-    // Bot review of #1768 at 5576013b: what the turn hears is what it would have heard from the timer.
-    const heard = expect(tooLate).rejects.toMatchObject(late);
+    main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'late' }).catch(() => undefined);
     const second = lastOpen();
     expect(second.turnId).toBe('late');
-    clock += 11 * 60_000;
+    clock += 60_000;
     expect(main.services.hub.claimChannel(second.channelId, `Bearer ${second.token}`)).toEqual({ refused: 'expired' });
-    await heard;
-    // One used while the connection that asked for it is on its way out: lost with it.
-    const going = main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'going' });
-    const gone = expect(going).rejects.toMatchObject({ lost: true });
-    const third = lastOpen();
-    socket.readyState = WebSocket.CLOSING;
-    const claimed = main.services.hub.claimChannel(third.channelId, `Bearer ${third.token}`);
-    expect(claimed).toEqual({ refused: 'node-offline' });
-    await gone;
-    socket.readyState = WebSocket.OPEN;
     turn(node, socket, 'next').drop();
   });
 

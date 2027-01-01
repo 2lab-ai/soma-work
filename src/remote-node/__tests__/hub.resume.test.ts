@@ -31,12 +31,9 @@ import { connectionLostReason, createTurnLink, decodeLinkMessage, type TurnLink 
 import { webSocketMessageChannel } from '@soma/remote-node/websocket-channel';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { RemoteClaudeProcess } from '../../agent-runtime/remote/remote-claude-process';
 import { setNodeTurnLinkListener } from '../../remote-node-dispatch';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import { REMOTE_NODE_AUDIT_FILE } from '../audit';
-import { MAX_UNCONFIRMED_TURNS_PER_SESSION } from '../hub';
-import { deferredChannel } from '../turn-channel';
 
 const WINDOW_MS = 1_500;
 const TURN = { sessionKey: 'work:C1676:1.1', turnId: 'turn-1676', sdkVersion: '0.3.321', cliVersion: '2.1.321' };
@@ -552,112 +549,8 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
   });
 });
 
-// Bot review of #1768 at 11a25af0 (P1): the connection goes after the node's dial, before its first message.
-it.each([
-  ['its socket is cut', (socket: WebSocket) => socket.terminate()],
-  ['the control connection goes', (_socket: WebSocket, peer: Peer) => peer.socket.terminate()],
-])('a turn whose node has dialled, and %s: a lost connection, on which nothing went out', async (_what, cut) => {
-  const node = addNode();
-  const peer = await online(node);
-  const opening = main.services.hub.openChannel(node.id, TURN);
-  const open = await peer.next('open-channel');
-  const channel = deferredChannel(opening);
-  const closes: ChannelClose[] = [];
-  channel.onClose((info) => closes.push(info));
-  channel.send({ type: 'stdin-end' });
-  const socket = await dialSocket(open.channelId, open.token);
-  await opening;
-  cut(socket, peer);
-  await waitFor(() => closes.length === 1);
-  expect(closes[0]).toMatchObject({ neverOpened: true, lost: true });
-});
-
-// Bot review of #1768 at 4596113a (P1): the node has dialled, and its first message is on its way.
-describe('a turn stopped between the node’s dial and its first message', () => {
-  it.each([
-    'its own abort',
-    'a kill',
-  ])('ends on the main side by %s, and nothing of it is sent when that message comes', async (how) => {
-    const node = addNode();
-    const peer = await online(node);
-    const opening = main.services.hub.openChannel(node.id, TURN);
-    const open = await peer.next('open-channel');
-    const channel = deferredChannel(opening);
-    const closes: ChannelClose[] = [];
-    channel.onClose((info) => closes.push(info));
-    const stop = new AbortController();
-    const child = new RemoteClaudeProcess({
-      channel,
-      spawn: { cwd: 's1', args: ['--print'], env: {}, cliVersion: TURN.cliVersion, turnId: TURN.turnId },
-      abort: stop.signal,
-    });
-    const exits: unknown[] = [];
-    child.on('exit', (...args) => exits.push(args));
-    const received: string[] = [];
-    const socket = await dialSocket(open.channelId, open.token, (raw) =>
-      raw.on('message', (data) => received.push(data.toString())),
-    );
-    await opening;
-    await waitFor(() => received.length === 1);
-    expect(exits).toEqual([]);
-    if (how === 'a kill') child.kill('SIGTERM');
-    else stop.abort();
-    await Promise.resolve();
-    expect(exits).toEqual([[null, 'SIGTERM']]);
-    expect(child.exitConfirmed).toBe(true);
-    expect(closes).toMatchObject([{ neverOpened: true }]); // the conversation copy keeps its proof
-    if (socket.readyState === WebSocket.OPEN) socket.send('{"type":"resume","lastSeenSeq":0}');
-    await waitFor(() => socket.readyState === WebSocket.CLOSED);
-    expect(received).toEqual(['{"type":"resume","lastSeenSeq":0}']);
-    // Before the node says anything of it: the session has all its places again.
-    for (let i = 0; i < MAX_UNCONFIRMED_TURNS_PER_SESSION; i += 1) {
-      main.services.hub.openChannel(node.id, { ...TURN, turnId: `later-${i}` }).catch(() => undefined);
-      await peer.next('open-channel');
-    }
-  });
-});
-
-// Bot review of #1768 at 3f3a7689: the hub's first message reached the node, the node's answer did not, and the node asks
-// for the turn on its healthy control connection before the hub sees the drop.
-describe('a re-attach that comes before the node’s first message on the data connection', () => {
-  it('ends the turn as one that never started, and gives no new connection: its request asks again', async () => {
-    const node = addNode();
-    const peer = await online(node);
-    const opening = main.services.hub.openChannel(node.id, TURN);
-    const open = await peer.next('open-channel');
-    const received: string[] = [];
-    const socket = await dialSocket(open.channelId, open.token, (raw) =>
-      raw.on('message', (data) => received.push(data.toString())),
-    );
-    const channel = await opening;
-    const closes: ChannelClose[] = [];
-    channel.onClose((info) => closes.push(info));
-    channel.send(stdin(1));
-    await waitFor(() => received.length === 1);
-    const ask = (resume: string) =>
-      peer.send({ type: 'resume-turn', ...{ sessionKey: TURN.sessionKey, turnId: TURN.turnId, resume } });
-    ask('x'.repeat(43)); // Another's word ends nothing.
-    expect(await peer.next(['resume-channel', 'resume-refused'] as const)).toMatchObject({ reason: 'bad-secret' });
-    expect(closes).toEqual([]);
-    ask(open.resume as string);
-    expect(await peer.next(['resume-channel', 'resume-refused'] as const)).toMatchObject({
-      type: 'resume-refused',
-      reason: 'unknown-turn',
-    });
-    expect(closes).toMatchObject([{ neverOpened: true, lost: true }]);
-    await waitFor(() => socket.readyState === WebSocket.CLOSED);
-    expect(received).toEqual(['{"type":"resume","lastSeenSeq":0}']);
-  });
-});
-
 describe('RN-10b review R1 — G2: many turns come back at once', () => {
-  it('12 detached turns of one node are all re-attached (re-attach tokens do not count against, here, 8 unused tokens)', async () => {
-    await main.close();
-    main = await startRoutesServer({
-      dataDir,
-      hub: { pingIntervalMs: 60_000, resumeWindowMs: WINDOW_MS },
-      limits: { maxPendingChannelsPerNode: 8 },
-    });
+  it('12 detached turns of one node are all re-attached (re-attach tokens do not count against the 8 unused tokens)', async () => {
     const node = addNode();
     const peer = await online(node);
     const turns: Array<{ ref: { sessionKey: string; turnId: string }; secret: string; link: TurnLink }> = [];

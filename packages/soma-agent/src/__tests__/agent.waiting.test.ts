@@ -156,9 +156,7 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
     held.release();
   });
 
-  // Bot review of #1768 at 5576013b: a main side from before the wait (it went back to an older version) says nothing of
-  // it, and its token is good for 30 s.
-  describe('on a main side that does not say how long a turn may wait for an earlier one of its session', () => {
+  describe('a turn whose session has an earlier one here that has not ended', () => {
     /** An earlier turn whose end the node cannot confirm until the test says so. */
     async function withEarlierTurn(earlierTurnWaitMs: number, orphanRetryMs = 150) {
       createCliProcessLedger(h.paths.run).record({
@@ -184,14 +182,14 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
       });
       await h.main.waitFor('hello');
       const before = earlier.looks; // the one at the start
-      const { channel, turn } = await h.turn({ sessionKey: 'sess-old', turnId: 'next-1', waitMs: null });
+      const { channel, turn } = await h.turn({ sessionKey: 'sess-old', turnId: 'next-1' });
       const marker = path.join(h.root, 'next-ran');
       channel.send(markSpawn(channel, marker));
       channel.send({ type: 'stdin-end' });
       return { channel, turn, marker, earlier, before };
     }
 
-    it('it dials at once, and its CLI starts once the earlier turn has ended', async () => {
+    it('its data connection is there at once, and its CLI starts once the earlier turn has ended', async () => {
       const { turn, marker, earlier } = await withEarlierTurn(60_000);
       await new Promise((r) => setTimeout(r, 1_000));
       expect([turn.closed(), fs.existsSync(marker), started()]).toEqual([false, false, []]);
@@ -225,6 +223,14 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
       expect([fs.existsSync(marker), started()]).toEqual([false, []]);
     });
 
+    it('… the control connection goes meanwhile, and this main side cannot take the turn back: it is over', async () => {
+      const { turn, marker, earlier, before } = await withEarlierTurn(60_000, 600_000);
+      await waitFor(() => earlier.looks > before, 15_000, 'the turn to wait');
+      h.main.dropControl(h.credentials.nodeId);
+      await waitFor(() => turn.closed(), 5_000, 'the turn to end');
+      expect([fs.existsSync(marker), started()]).toEqual([false, []]);
+    });
+
     it('… and it is refused, in words, when that takes too long', async () => {
       const { turn, marker } = await withEarlierTurn(500);
       await waitFor(() => turn.closed(), 5_000, 'the turn to end');
@@ -233,7 +239,7 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
     });
   });
 
-  it('a turn the node cannot keep on disk gets no data connection, and the main side hears it at once', async () => {
+  it('a turn the node cannot keep on disk gets no data connection — its one-time token is never used', async () => {
     h.start();
     await h.main.waitFor('hello');
     fs.chmodSync(h.paths.run, 0o500);
@@ -247,8 +253,6 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
         5_000,
         'the node to refuse the turn',
       );
-      const told = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-w8', 2_000);
-      expect(told).toMatchObject({ cleared: true });
       await new Promise((r) => setTimeout(r, 500));
       expect(h.main.count('channel')).toBe(0);
     } finally {

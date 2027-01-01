@@ -34,8 +34,6 @@ export interface CommandRouteResult {
   awaitingPermission?: boolean;
   /** `continueWithPrompt` is a goal objective (user text) — see `CommandResult.verbatimPrompt`. */
   verbatimPrompt?: boolean;
-  /** See `CommandResult.goalId`. */
-  goalId?: string;
 }
 
 export interface CommandRouterReader {
@@ -157,7 +155,6 @@ export class InputProcessor {
     error?: string;
     awaitingPermission?: boolean;
     verbatimPrompt?: boolean;
-    goalId?: string;
   }> {
     const { user, channel, thread_ts, ts, text } = event;
 
@@ -282,7 +279,6 @@ export class InputProcessor {
       // `continueWithPrompt` is a goal objective (user text): slack-handler
       // dispatches it as a literal turn, never as an SDK slash command.
       verbatimPrompt: commandResult.verbatimPrompt,
-      goalId: commandResult.goalId,
     };
   }
 }

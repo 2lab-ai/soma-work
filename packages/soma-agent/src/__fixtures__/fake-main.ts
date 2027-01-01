@@ -92,8 +92,6 @@ export interface OpenChannelRequest {
   readonly cliVersion: string;
   readonly sessionKey?: string;
   readonly turnId?: string;
-  /** See the frame's; null: a main side that does not say. */
-  readonly waitMs?: number | null;
 }
 
 export type MainChannel = FrameChannel & {
@@ -444,7 +442,6 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
             cliVersion: request.cliVersion,
             sessionKey,
             turnId,
-            ...(request.waitMs === null ? {} : { waitMs: request.waitMs ?? 600_000 }),
           }),
         );
       });

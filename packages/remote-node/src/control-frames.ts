@@ -64,9 +64,6 @@
  *                                               it (`turn-link.ts`: resume exchange, then what the other end missed)
  *   main → node   resume-refused {sessionKey, turnId, reason}
  *                                               that turn cannot be re-attached ({@link RESUME_REFUSALS}): end it
- *   main → node   channel-unwanted {channelId}  nobody waits for the channel of that `open-channel` any more (its turn was
- *                                               stopped): do not dial it. Only to an agent that lets a turn wait first
- *                                               ({@link NODE_WAITS_AGENT_VERSION})
  *   main → node   time-probe {id}               RN-10b review R3 (J3): what time is it on the node? Asked on the main
  *                                               side's keep-alive rounds, only of an agent from 0.6.0 — the clock offset a
  *                                               side-effecting call's deadline is converted with stays fresh
@@ -137,13 +134,6 @@ export interface OpenChannelFrame {
   /** The session and turn this data connection is for (`turn-ended` and `hello.liveTurns` name them back). */
   readonly sessionKey: string;
   readonly turnId: string;
-  /**
-   * #1768 — how long (ms) the node may let the turn wait for an earlier one of its session before it dials: its token
-   * lives a little longer. Sent only to an agent of {@link NODE_WAITS_AGENT_VERSION} or later (an older one refuses the
-   * field), and only for a card that ran there before. Absent, the token is one for a dial at once: if there is an earlier
-   * one all the same (a main side from before this field), the turn waits behind its connection.
-   */
-  readonly waitMs?: number;
 }
 export interface TurnEndedFrame {
   readonly type: 'turn-ended';
@@ -307,11 +297,6 @@ export interface ResumeRefusedFrame {
   readonly turnId: string;
   readonly reason: ResumeRefusal;
 }
-/** #1768 — main → node: nobody waits for that channel any more; a turn that waits for an earlier one is not opened. */
-export interface ChannelUnwantedFrame {
-  readonly type: 'channel-unwanted';
-  readonly channelId: string;
-}
 export interface RevokedFrame {
   readonly type: 'revoked';
 }
@@ -345,7 +330,6 @@ export type ControlFrame =
   | ResumeTurnFrame
   | ResumeChannelFrame
   | ResumeRefusedFrame
-  | ChannelUnwantedFrame
   | TimeProbeFrame
   | TimeFrame;
 
@@ -377,7 +361,6 @@ export const CONTROL_FRAME_SENDER: Readonly<Record<ControlFrame['type'], Control
   'resume-turn': 'node',
   'resume-channel': 'main',
   'resume-refused': 'main',
-  'channel-unwanted': 'main',
   'time-probe': 'main',
   time: 'node',
 };
@@ -408,7 +391,6 @@ export const CONTROL_FRAME_FIELDS: Readonly<Record<ControlFrame['type'], readonl
   'resume-turn': ['sessionKey', 'turnId', 'resume'],
   'resume-channel': ['sessionKey', 'turnId', 'channelId', 'token'],
   'resume-refused': ['sessionKey', 'turnId', 'reason'],
-  'channel-unwanted': ['channelId'],
   'time-probe': ['id'],
   time: ['id', 'ts'],
 };
@@ -418,7 +400,7 @@ export const CONTROL_FRAME_FIELDS: Readonly<Record<ControlFrame['type'], readonl
  * `(선택)`. Each is sent only to an agent that knows it (`agentAtLeast`).
  */
 export const CONTROL_FRAME_OPTIONAL_FIELDS: Readonly<Partial<Record<ControlFrame['type'], readonly string[]>>> = {
-  'open-channel': ['resume', 'waitMs'],
+  'open-channel': ['resume'],
 };
 
 const SENDER_LABEL: Readonly<Record<ControlSide | 'either', string>> = {
@@ -448,8 +430,6 @@ export const MAX_CONTROL_FRAME_BYTES = 256 * 1024;
 export const MAX_AGENT_BUNDLE_BYTES = 64 * 1024 * 1024;
 /** The most turns one `hello` lists. */
 export const MAX_LIVE_TURNS = 256;
-/** The longest `open-channel.waitMs` (ms). */
-export const MAX_OPEN_WAIT_MS = 60 * 60_000;
 
 /** Node ids and channel ids: URL path segments and file names. */
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -551,13 +531,6 @@ export const NODE_UPDATE_AGENT_VERSION = '0.5.0';
  * keep the plain channel (a drop ends the turn, as before).
  */
 export const NODE_RESUME_AGENT_VERSION = '0.6.0';
-/**
- * The first agent version that lets a turn wait for the CLI of an earlier turn of its session before it dials the data
- * connection (#1768): its channel token lives as long as it waits, and it is told when nobody wants the channel any more
- * (`channel-unwanted`). A turn it cannot keep on its disk it answers with
- * `turn-ended`, so nobody waits for that one. An older agent dials at once, or not at all.
- */
-export const NODE_WAITS_AGENT_VERSION = '0.7.1';
 
 /** `[major, minor, patch, prerelease?]` of a release version, or null when `text` is not one. */
 function releaseOf(text: string): [number, number, number, boolean] | null {
@@ -611,10 +584,10 @@ function bounded(value: Fields, key: string, max: number): string {
   return v;
 }
 
-function count(value: Fields, key: string, max: number, min = 0): number {
+function count(value: Fields, key: string, max: number): number {
   const v = value[key];
-  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min || v > max)
-    fail(`${String(value.type)}.${key} must be an integer from ${min} to ${max}`);
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0 || v > max)
+    fail(`${String(value.type)}.${key} must be an integer from 0 to ${max}`);
   return v;
 }
 
@@ -711,9 +684,9 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
       only(value, ['type', ...CONTROL_FRAME_FIELDS[type as 'ping' | 'pong' | 'revoked']]);
       return { type: type as 'ping' | 'pong' | 'revoked' };
     case 'open-channel': {
-      const given = (CONTROL_FRAME_OPTIONAL_FIELDS['open-channel'] ?? []).filter((field) => value[field] !== undefined);
-      only(value, ['type', ...CONTROL_FRAME_FIELDS['open-channel'], ...given]);
-      return {
+      const resumable = value.resume !== undefined;
+      only(value, ['type', ...CONTROL_FRAME_FIELDS['open-channel'], ...(resumable ? ['resume'] : [])]);
+      const frame: OpenChannelFrame = {
         type: 'open-channel',
         channelId: matching(value, 'channelId', ID, 'an id'),
         token: matching(value, 'token', TOKEN, 'a token'),
@@ -721,9 +694,8 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
         cliVersion: version(value, 'cliVersion'),
         sessionKey: matching(value, 'sessionKey', SESSION_KEY, 'a session key'),
         turnId: matching(value, 'turnId', TURN_ID, 'a turn id'),
-        ...(given.includes('resume') && { resume: matching(value, 'resume', RESUME_SECRET, 'a resume secret') }),
-        ...(given.includes('waitMs') && { waitMs: count(value, 'waitMs', MAX_OPEN_WAIT_MS, 1) }),
       };
+      return resumable ? { ...frame, resume: matching(value, 'resume', RESUME_SECRET, 'a resume secret') } : frame;
     }
     case 'resume-turn':
       only(value, ['type', ...CONTROL_FRAME_FIELDS['resume-turn']]);
@@ -751,9 +723,6 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
       if (typeof ts !== 'number' || !Number.isSafeInteger(ts) || ts < 0) fail('time.ts must be a time in ms');
       return { type: 'time', id: pathFactsId(value), ts };
     }
-    case 'channel-unwanted':
-      only(value, ['type', ...CONTROL_FRAME_FIELDS['channel-unwanted']]);
-      return { type: 'channel-unwanted', channelId: matching(value, 'channelId', ID, 'an id') };
     case 'resume-refused': {
       only(value, ['type', ...CONTROL_FRAME_FIELDS['resume-refused']]);
       const reason = value.reason;

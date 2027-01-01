@@ -10,7 +10,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { AbortError, type Options, query } from '@anthropic-ai/claude-agent-sdk';
+import { type Options, query } from '@anthropic-ai/claude-agent-sdk';
 import type { FrameChannel } from '@soma/remote-node/channel';
 import { fromWireData, type SpawnFrame } from '@soma/remote-node/frames';
 import { inspectSpawnFrame } from '@soma/remote-node/wire-guard';
@@ -18,11 +18,9 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../../agent-runtime/claude-code/build-stream-options';
 import { createInternalMcpServer } from '../../internal-mcp-servers';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
-import { StreamExecutor } from '../../slack/pipeline/stream-executor';
 import type { ConversationSession } from '../../types';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import { GitCredentials } from '../git-credentials';
-import { type ChannelRequest, EARLIER_TURN_REASON, HubRefusedError } from '../hub';
 import { createNodeTurns } from '../node-turns';
 import { TurnTokens } from '../turn-tokens';
 
@@ -43,19 +41,11 @@ const TRACKER = { command: 'node', args: ['/main/app/tracker.js'], env: { TRACKE
 const SLACK_TOKEN = 'xoxb-argv-delivery-test-0001';
 
 let dataDir: string;
-let opened: Array<{
-  node: RecordingChannel;
-  open: () => void;
-  fail: (error: Error) => void;
-  request: ChannelRequest;
-}>;
-/** The node dials a turn's channel only when the test says so (`open`), as one where an earlier turn still ends. */
-let holdChannels: boolean;
+let opened: Array<{ node: RecordingChannel }>;
 
 beforeEach(() => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'argv-node-turns-'));
   opened = [];
-  holdChannels = false;
 });
 
 afterEach(() => {
@@ -68,13 +58,10 @@ function nodeTurns() {
     nodes: () => ({ owner: USER, workRoot: '/Users/owner/soma-work' }),
     notifyOwner: async () => undefined,
     hub: {
-      openChannel: (_nodeId: string, request: ChannelRequest): Promise<FrameChannel> => {
+      openChannel: (): Promise<FrameChannel> => {
         const { main, node } = channelPair();
-        return new Promise((resolve, reject) => {
-          const open = () => resolve(main);
-          opened.push({ node, open, fail: reject, request });
-          if (!holdChannels) open();
-        });
+        opened.push({ node });
+        return Promise.resolve(main);
       },
     },
     tokens,
@@ -173,53 +160,6 @@ async function spawnFrameOf(options: Options, abortController: AbortController):
     await drained;
   }
 }
-
-// Bot review of #1768 at a0c278dd (P1) — the SDK's own signal comes about two seconds after the stop, and the node could
-// open the turn's channel in between.
-describe('a stop while the node has not opened the turn’s channel', () => {
-  it('buildStreamOptions → the SDK → the node-turn spawner: the turn ends at once, and the node never gets its spawn', async () => {
-    holdChannels = true;
-    const { options, abortController } = await nodeTurnOptions();
-    const q = query({ prompt: 'hello', options });
-    const ended = q.next().then(
-      () => 'a message',
-      (error: Error) => error,
-    );
-    const turn = await waitFor(() => opened[0], 'the turn’s channel to be asked for');
-    const stoppedAt = performance.now();
-    abortController.abort();
-    const error = await ended;
-    expect(performance.now() - stoppedAt).toBeLessThan(1_000);
-    expect(error).toBeInstanceOf(AbortError);
-    expect(turn.request.unwanted?.aborted).toBe(true); // the hub takes its token back
-    turn.open(); // the node dials after all
-    await waitFor(() => turn.node.isClosed, 'the channel closed unused');
-    expect(turn.node.received).toEqual([]);
-  });
-});
-
-// Bot review of #1768 at 11a25af0 — what the retry reads is what the SDK makes of the port's error.
-describe('a channel that does not open, through the SDK', () => {
-  it.each([
-    ['the earlier run has not ended', new HubRefusedError(`not opened: ${EARLIER_TURN_REASON}`), false],
-    ['the connection went', new HubRefusedError('not opened: control connection lost', { lost: true }), true],
-  ])('%s: the words arrive, and the retry of a passing fault goes by them', async (_what, refusal, retried) => {
-    holdChannels = true;
-    const { options } = await nodeTurnOptions();
-    const q = query({ prompt: 'hello', options });
-    const ended = q.next().then(
-      () => new Error('a message came'),
-      (error: Error) => error,
-    );
-    (await waitFor(() => opened[0], 'the turn’s channel to be asked for')).fail(refusal);
-    const error = await ended;
-    expect(error.message).toContain(refusal.message);
-    const executor = new StreamExecutor({} as never) as unknown as {
-      isRecoverableClaudeSdkError(error: unknown): boolean;
-    };
-    expect(executor.isRecoverableClaudeSdkError(error)).toBe(retried);
-  });
-});
 
 describe('a node turn’s spawn frame keeps --mcp-config and --settings on argv', () => {
   it('buildStreamOptions → the SDK → the node-turn spawner: both flags are in the frame’s args, and the guard reads them', async () => {

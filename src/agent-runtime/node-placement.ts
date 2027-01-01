@@ -30,8 +30,6 @@ export interface NodeTurnRequest {
   readonly mainEnv: Readonly<Record<string, string | undefined>>;
   /** The turn's model: on the LLM proxy's list for this turn. */
   readonly model?: string;
-  /** The turn's own abort: a stop ends a turn that still waits for its node before anything is sent. */
-  readonly abort?: AbortSignal;
   /**
    * #1532 — the MCP servers the ordinary assembly gave the turn. The port relays the main side's (soma's own, and
    * every server the main side fills an env or a header of) and gates the in-process ones; only what carries nothing
@@ -57,15 +55,6 @@ export interface NodeTurnRequest {
    * the owner's turns run. Ignored on anyone else's turn (R16), like the node's switch.
    */
   readonly speakerSandboxOff?: boolean;
-  /** The speaker's network switch, as the turn's sandbox was made with it: on the node owner's own turn only, likewise. */
-  readonly speakerNetworkOff?: boolean;
-  /**
-   * #1768 — the speaker's settings as they stand now. A turn may wait ten minutes for its node with its spawn already made:
-   * asked right before that goes out, so that it does not start with what its person closed meanwhile.
-   */
-  readonly settingsNow?: () => NodeTurnSettings;
-  /** #1768 — asked then, too: false when its card was closed, or the goal it is for has gone, while it waited. */
-  readonly stillWanted?: () => boolean;
   /**
    * #1533 — the plugin folders the ordinary assembly runs with, on this host (environment plugins left out): the port
    * bundles them by content hash, and the node runs its own copies — no path of these reaches the node.
@@ -83,18 +72,8 @@ export interface NodeTurnRequest {
    * not start. Absent: does not start.
    */
   readonly sessionOwner?: string;
-  /** The turn asks its node again (#1768): the node's owner was told of it at its first try. */
-  readonly ownerTold?: boolean;
   /** #1534 (V5.6) — the turn's Slack thread, named in the owner's notice of a turn someone else started. */
   readonly thread?: { readonly channel: string; readonly threadTs?: string };
-}
-
-/** The settings a person may make stricter while their turn waits. */
-export interface NodeTurnSettings {
-  readonly sandboxOff: boolean;
-  readonly networkOff: boolean;
-  /** Their permission mode asks more than the one the turn was made with. */
-  readonly stricterMode: boolean;
 }
 
 /**

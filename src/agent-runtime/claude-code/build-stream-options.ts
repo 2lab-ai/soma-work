@@ -107,7 +107,6 @@ import {
   type NodePlacement,
   type NodeTurnClearances,
   type NodeTurnPolicy,
-  type NodeTurnSettings,
   type NodeTurnsPort,
   NodeTurnUnavailableError,
   type NodeTurnWorkspace,
@@ -118,7 +117,6 @@ import { approvalRecordPaths, secretStoreDenyRules } from '../policy/devops-secr
 import { createNativeWriteCheck } from '../policy/native-write-boundary';
 import { noPathFacts, type PathFactsHost } from '../policy/path-facts';
 import { type PolicyPass, permissionAdviceBoard } from '../policy/permission-advice';
-import { isStricterMode } from '../policy/permission-mode';
 import { checkPlanPendingCall } from '../policy/plan-pending-guard';
 import type { SafetyClassifier, SafetyVerdict } from '../policy/safety-classifier';
 import {
@@ -236,8 +234,6 @@ export interface BuildStreamOptionsDeps {
    * on the main host). Only the test harness supplies it (`node-placement.no-dispatch.test.ts`).
    */
   nodeTurns?: NodeTurnsPort;
-  /** #1768 — {@link NodeTurnRequest.stillWanted}. */
-  nodeTurnWanted?: () => boolean;
 }
 
 /** A `Skill` call step 6b denied: who asked, for which environment skill, in which thread. */
@@ -296,8 +292,6 @@ export interface BuildStreamOptionsInput {
   workingDirectory?: string;
   /** The turn's Slack event: its user is the context the turn runs under (#597); none → no tools, no bypass. */
   slackContext?: SlackContext;
-  /** #1533 — the files this turn brings to its node, as they were staged for it (`session.nodeUploads`). */
-  nodeUploads?: ConversationSession['nodeUploads'];
   /** The work session the spawned Claude Code process runs for — the process monitor groups its tree under it. */
   processOwner?: ClaudeProcessOwner;
 }
@@ -1313,8 +1307,7 @@ export async function buildStreamOptions(
     if (!sessionKey) throw new NodeTurnUnavailableError('세션 키 없이 노드 턴을 시작할 수 없습니다');
     // #1533 — the turn's uploads go to the node once (this turn's spawn fetches them), then the session holds none —
     // once the turn is prepared (bot review of #1553): a turn refused before that keeps them for the next try.
-    // #1768 — the turn's own, by argument: while it asks its node again, another turn may have staged its files there.
-    const uploads = input.nodeUploads ?? [];
+    const uploads = session?.nodeUploads ?? [];
     // #1533 — the plugins by their paths here: the port bundles them by content hash, the node runs its own copies.
     // Environment plugins stay on the main host — their skills are granted per person here (step 6b).
     const envRegistry = deps.getEnvSkillRegistry?.() ?? envSkillRegistry(undefined, PLUGINS_DIR, CONFIG_FILE);
@@ -1340,7 +1333,6 @@ export async function buildStreamOptions(
     const prepared = nodeTurnOptions(options, {
       placement: nodePlacement,
       port: deps.nodeTurns,
-      ...(deps.nodeTurnWanted ? { stillWanted: deps.nodeTurnWanted } : {}),
       sessionKey,
       logger,
       processOwner,
@@ -1362,20 +1354,8 @@ export async function buildStreamOptions(
       networkOff: networkDisabled,
       // Main parity — the speaker's main sandbox-off setting; the port applies it on the node owner's own turn only.
       speakerSandboxOff: sandboxOffRequested,
-      ...(execCtx
-        ? {
-            settingsNow: () => ({
-              sandboxOff: userSettingsStore.getUserSandboxDisabled(execCtx.userId),
-              networkOff: userSettingsStore.getUserNetworkDisabled(execCtx.userId),
-              stricterMode: isStricterMode(
-                userSettingsStore.getUserPermissionMode(execCtx.userId),
-                execCtx.permissionMode,
-              ),
-            }),
-          }
-        : {}),
     });
-    if (session?.nodeUploads === input.nodeUploads) delete session?.nodeUploads;
+    if (session) delete session.nodeUploads;
     return { ...prepared, effort: ranEffort ?? options.effort };
   }
 
@@ -1736,9 +1716,6 @@ function nodeTurnOptions(
     readonly networkOff: boolean;
     /** Main parity — the speaker turned the sandbox off on the main host (applied on the node owner's own turn only). */
     readonly speakerSandboxOff: boolean;
-    /** The speaker's settings as they stand when it is called. */
-    readonly settingsNow?: () => NodeTurnSettings;
-    readonly stillWanted?: () => boolean;
   },
 ): BuildStreamOptionsResult {
   const prepared = args.port.prepare({
@@ -1746,15 +1723,11 @@ function nodeTurnOptions(
     placement: args.placement,
     mainEnv: ordinary.env ?? {},
     ...(ordinary.model ? { model: ordinary.model } : {}),
-    ...(ordinary.abortController ? { abort: ordinary.abortController.signal } : {}),
     ...(ordinary.mcpServers ? { mcpServers: ordinary.mcpServers } : {}),
     ...(ordinary.permissionPromptToolName ? { permissionPromptToolName: ordinary.permissionPromptToolName } : {}),
     ...(args.policy ? { policy: args.policy } : {}),
     ...(args.speaker ? { speaker: args.speaker } : {}),
     ...(args.speaker && args.speakerSandboxOff ? { speakerSandboxOff: true } : {}),
-    ...(args.speaker && args.networkOff ? { speakerNetworkOff: true } : {}),
-    ...(args.settingsNow ? { settingsNow: args.settingsNow } : {}),
-    ...(args.stillWanted ? { stillWanted: args.stillWanted } : {}),
     ...(args.sessionOwner ? { sessionOwner: args.sessionOwner } : {}),
     ...(args.thread ? { thread: args.thread } : {}),
     pluginDirs: args.pluginDirs,

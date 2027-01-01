@@ -23,7 +23,6 @@ import {
   type ContextAnchorSession,
   type ContextRewindRecord,
   consumePendingRewind,
-  type PendingRewind,
   resetChainTracking,
   trackChainPoint,
 } from '@soma/slack/context-anchor';
@@ -52,7 +51,7 @@ import { isMerePiece } from './agent-runtime/claude-code/sdk-message-to-event';
 import { ExecutionContextMissingError } from './agent-runtime/execution-context';
 import { pumpFrames } from './agent-runtime/frame-pump';
 import { ANSWER_SAID_FIELD, HELD_ANSWER_SUBTYPE } from './agent-runtime/held-answer';
-import { assertNodeTurnTenantEnv, type NodeTurnsPort, NodeTurnUnavailableError } from './agent-runtime/node-placement';
+import { assertNodeTurnTenantEnv, NodeTurnUnavailableError } from './agent-runtime/node-placement';
 import { permissionAdviceBoard, settlePermissionPrompt } from './agent-runtime/policy/permission-advice';
 import type { SafetyClassifier } from './agent-runtime/policy/safety-classifier';
 import { buildSafetyClassifier } from './agent-runtime/policy/safety-classifier-factory';
@@ -112,16 +111,11 @@ import { getAvailablePersonas, PromptBuilder } from './prompt-builder';
 import { resolveNodeDispatch } from './remote-node-dispatch';
 import {
   bindPendingPlacementRepo,
-  cardNodeState,
   fallBackToMain,
-  hasRunOnNode,
-  type NodeTurnNotStarted,
   nodeOfflineFallbackText,
   nodeRunStarted,
-  noteNodeTurnNotStarted,
   pinNodePlacement,
   takeNodeOfflineBeforeSpawn,
-  takeNodeTurnNotStarted,
 } from './remote-node-placement';
 import { haltSessionOnSafeguardFlag, type SafeguardHaltPorts } from './safeguard-external-halt';
 import { keepsFinalReply } from './session/context-rollback';
@@ -137,7 +131,6 @@ import {
 import type {
   ActivityState,
   ConversationSession,
-  SessionGoalFirstFailure,
   SessionIncidentRequest,
   SessionLink,
   SessionLinks,
@@ -494,45 +487,6 @@ interface RunHandle {
   /** The reader stopped: set first (even before the query exists), so a query not yet started never starts. */
   abandoned: boolean;
   abandon?: () => void;
-  /** #1768 — the turn asks its node again: nothing of it went out before. */
-  nodeAskedBefore?: boolean;
-  /** #1768 — the rollback this try took from the session, with the Redo that ended with it: owed again if it did not start. */
-  rollbackTaken?: {
-    readonly rewind: PendingRewind;
-    readonly redo: ConversationSession['rewindRedo'];
-    /** The conversation it is a point of: another one (`/new` meanwhile) is not owed it. */
-    readonly sessionId: string | undefined;
-  };
-  /** #1768 — the files of the turn, as they were staged for it: each try brings these, whatever is staged meanwhile. */
-  readonly nodeUploads?: ConversationSession['nodeUploads'];
-}
-
-/**
- * #1768 — a turn that did not start on its node is started again by itself, with its own words, files and speaker, when its
- * card ran there before: nothing of it went out (`takeNodeTurnNotStarted`), so it runs once. Three tries, as many as the
- * error retry has; that one brings the words of a restart instead, and is for a turn that had begun.
- */
-const NODE_TURN_TRIES = 3;
-/** The pause before the second and before the third try (ms): a node whose disk is full answers at once. */
-const NODE_TURN_AGAIN_MS = [2_000, 30_000];
-/** How long a turn asks for a node that is away, from its first try that did not start (ms). Inside a silent turn's two hours. */
-const NODE_TURN_AWAY_MAX_MS = 60 * 60_000;
-const NODE_TURN_LOOK_MS = 1_000;
-
-/** The port for a turn that asks again: the node's owner hears of someone else's turn once. */
-const ownerToldBefore = (port: NodeTurnsPort): NodeTurnsPort => ({
-  prepare: (request) => port.prepare({ ...request, ownerTold: true }),
-});
-
-/** Nothing of the turn ran, in words none of which the error retry takes for a passing fault. */
-function nodeTurnNotStartedText(why: NodeTurnNotStarted): string {
-  const cause =
-    why === 'earlier-run'
-      ? '이 카드의 앞 실행이 노드에서 아직 끝나지 않았습니다'
-      : why === 'stricter'
-        ? '이 요청이 노드를 기다리는 동안 샌드박스 · 권한 설정이 바뀌었습니다'
-        : '노드와의 연결이 이 요청을 보내기 전에 거듭 끊겼습니다';
-  return `${cause} — 이 요청은 하나도 실행되지 않았습니다. 다시 보내 주세요`;
 }
 
 /**
@@ -872,12 +826,6 @@ export class ClaudeHandler implements TurnSteeringPort {
        * (`slackContext.actorUnknown`). See {@link liveTurnSpeaker}.
        */
       speaker?: string;
-      /**
-       * #1768 — a node turn whose CLI has not said anything yet: it may wait for its node for minutes, and a try that
-       * does not start takes what was pushed into it along. A push is refused, and the message waits for the turn to open
-       * (#956): the CLI's first frame.
-       */
-      opening?: boolean;
     }
   >();
 
@@ -1628,7 +1576,7 @@ export class ClaudeHandler implements TurnSteeringPort {
     // behind (#1470): every `result` was handled an hour late, and a message pushed meanwhile stayed refused.
     // `runAhead` pulls the loop as fast as it runs; what it yields waits for the renderer in order. The incident
     // attempt above keeps its own reading: its turn is read by a machine at the end, nothing is drawn as it goes.
-    const run: RunHandle = { abandoned: false, nodeUploads: session?.nodeUploads };
+    const run: RunHandle = { abandoned: false };
     const renderWait = new ResultTransit();
     /** The drawn-frame anchor this run set last (cleared at the reader's end only if it is still this one). */
     let lastDrawn: { value: string | undefined } | undefined;
@@ -1647,14 +1595,10 @@ export class ClaudeHandler implements TurnSteeringPort {
       sessionKey,
       run,
     );
-    const unopened = this.unopenedNodeTurns;
-    const opened = () => this.nodeTurnOpened(sessionKey, run);
     const tracked = async function* (): AsyncGenerator<SDKMessage, void, unknown> {
       try {
-        if (sessionKey && session?.nodePlacement) unopened.set(sessionKey, run);
         yield* loop;
       } finally {
-        opened();
         markEnded();
       }
     };
@@ -1720,133 +1664,20 @@ export class ClaudeHandler implements TurnSteeringPort {
     if (!slackContext?.user) {
       throw new ExecutionContextMissingError('no Slack user');
     }
-    let awayUntil: number | undefined;
-    for (let tries = 1; ; tries++) {
-      if (sessionKey) {
-        // #1473 — an abandoned turn of this session may still be settling its held turn and closing its query (its
-        // reader gave up after a bound): this turn's query starts after that one has ended, so two CLIs never write one
-        // transcript (round 4, grok).
-        await this.awaitPreviousRunEnd(sessionKey, abortController?.signal);
-        takeNodeTurnNotStarted(sessionKey); // One an earlier turn left is not this turn's.
-      }
-      run.rollbackTaken = undefined; // What a try takes from the session is given back before the next one.
-      let begun = false;
-      // Why nothing of the try reached its node, if nothing did — whoever ended it. The rollback it took is still owed then:
-      // only one it really took (its owner may have taken it back while it was prepared), and to the same conversation.
-      const neverStarted = () => {
-        const why = sessionKey && !begun ? takeNodeTurnNotStarted(sessionKey) : undefined;
-        const rollback = run.rollbackTaken;
-        if (why && session && rollback && !session.pendingRewind && session.sessionId === rollback.sessionId) {
-          session.pendingRewind = rollback.rewind;
-          session.rewindRedo = rollback.redo;
-        }
-        return why;
-      };
-      try {
-        for await (const message of this.streamSdkQuery(
-          prompt,
-          session,
-          abortController,
-          workingDirectory,
-          slackContext,
-          sessionKey,
-          undefined,
-          run,
-        )) {
-          begun = true;
-          this.nodeTurnOpened(sessionKey, run);
-          yield message;
-        }
-        neverStarted(); // A turn whose reader left it ends here, without an error.
-        return;
-      } catch (error) {
-        const why = neverStarted();
-        if (why && !this.nodeTurnWanted(session, sessionKey, abortController)) return; // As a stopped turn.
-        if (!why || why === 'not-sent' || !session) throw error;
-        const over = () => new NodeTurnUnavailableError(nodeTurnNotStartedText(why), { whole: true });
-        // A card that has not run on its node yet has nothing there to wait for: it asks once. Its request went back to the
-        // line if the connection was lost (`fallBackToMain`), and `error` says what became of it.
-        if (!hasRunOnNode(session)) throw why === 'stricter' ? over() : error;
-        awayUntil ??= Date.now() + NODE_TURN_AWAY_MAX_MS;
-        // A node that is away was not asked: no try of the three, but the hour goes on. Past it the gate has the words.
-        if (why === 'away') {
-          if (Date.now() >= awayUntil) throw error instanceof NodeTurnUnavailableError ? error : over();
-          tries -= 1;
-        } else if (tries >= NODE_TURN_TRIES) throw over();
-        this.logger.info('A turn did not start on its node — it asks again', { sessionKey, why, tries });
-        await this.waitForNode(
-          session,
-          run,
-          abortController?.signal,
-          why === 'away' ? NODE_TURN_LOOK_MS : NODE_TURN_AGAIN_MS[tries - 1],
-          awayUntil,
-        );
-        if (run.abandoned || abortController?.signal.aborted) return; // As a turn stopped before its query started.
-        run.nodeAskedBefore = true;
-      }
-    }
-  }
-
-  /** #1768 — the card's turn has had no word of its CLI yet: its request may still wait for its node. */
-  nodeTurnWaits(sessionKey: string): boolean {
-    return this.unopenedNodeTurns.has(sessionKey);
-  }
-
-  /** … and now it had, or it is over. An abandoned run that settles late says nothing of the one after it. */
-  private nodeTurnOpened(sessionKey: string | undefined, run: RunHandle): void {
-    if (sessionKey && this.unopenedNodeTurns.get(sessionKey) === run) this.unopenedNodeTurns.delete(sessionKey);
-  }
-
-  /** #1768 — asked right before the session's turn goes out to its node: false ends it unsent. The answer takes it back. */
-  beforeNodeTurn(sessionKey: string, stillWanted: () => boolean): () => void {
-    this.beforeNodeTurns.set(sessionKey, stillWanted);
-    return () => {
-      if (this.beforeNodeTurns.get(sessionKey) === stillWanted) this.beforeNodeTurns.delete(sessionKey);
-    };
-  }
-
-  /** A turn may wait an hour for its node: not wanted any more once its card is closed, or whoever it is for says so. */
-  private nodeTurnWanted(
-    session: ConversationSession | undefined,
-    sessionKey: string | undefined,
-    abort: AbortController | undefined,
-  ): boolean {
-    if (session?.terminated) abort?.abort('session-close');
-    else if (!sessionKey || this.beforeNodeTurns.get(sessionKey)?.() !== false) return true;
-    return false;
-  }
-
-  /**
-   * The pause before a turn asks its node again: `pauseMs`, then until the node is there, or the clock says `awayUntil`.
-   * A stop ends it.
-   */
-  private async waitForNode(
-    session: ConversationSession,
-    run: RunHandle,
-    signal: AbortSignal | undefined,
-    pauseMs: number,
-    awayUntil: number,
-  ): Promise<void> {
-    const stopped = () => run.abandoned || signal?.aborted === true;
-    const pause = (ms: number) =>
-      new Promise<void>((resolve) => {
-        if (stopped()) return resolve();
-        const done = () => {
-          clearTimeout(timer);
-          signal?.removeEventListener('abort', done);
-          resolve();
-        };
-        const timer = setTimeout(done, ms);
-        signal?.addEventListener('abort', done, { once: true });
-        run.abandon = () => {
-          run.abandoned = true;
-          done();
-        };
-      });
-    await pause(pauseMs);
-    while (Date.now() < awayUntil && !stopped() && cardNodeState(session) === 'away') {
-      await pause(Math.min(NODE_TURN_LOOK_MS, awayUntil - Date.now()));
-    }
+    // #1473 — an abandoned turn of this session may still be settling its held turn and closing its query (its reader
+    // gave up after a bound): this turn's query starts after that one has ended, so two CLIs never write one
+    // transcript (round 4, grok).
+    if (sessionKey) await this.awaitPreviousRunEnd(sessionKey, abortController?.signal);
+    yield* this.streamSdkQuery(
+      prompt,
+      session,
+      abortController,
+      workingDirectory,
+      slackContext,
+      sessionKey,
+      undefined,
+      run,
+    );
   }
 
   /**
@@ -1975,8 +1806,6 @@ export class ClaudeHandler implements TurnSteeringPort {
     // it opens the turn, so the context did not move and nothing may be stamped later.
     let rewindStamps: ContextRewindRecord[] | undefined;
     let rewindUndo: { spans: ContextRewindRecord[] | undefined; anchor: string | undefined } | undefined;
-    /** The goal's first failure, which lies on the branch the rollback drops (#745): the next failure starts a new one. */
-    let droppedFailure: SessionGoalFirstFailure | undefined;
     try {
       // llmux down: the turn ends here with one message that names the endpoint,
       // not after minutes of the CLI's own connection retries.
@@ -2011,8 +1840,6 @@ export class ClaudeHandler implements TurnSteeringPort {
           }
           throw new NodeTurnUnavailableError(nodeOfflineFallbackText(handed), { whole: handed });
         }
-        // Gone again before this try could ask it: a turn that asks again waits on (`streamOrdinaryTurn`).
-        if (dispatch.offline && run?.nodeAskedBefore && sessionKey) noteNodeTurnNotStarted(sessionKey, 'away');
         throw new NodeTurnUnavailableError(dispatch.reason);
       }
       // A note left by an earlier turn of this session is not this turn's (review round 2 of #1571).
@@ -2045,7 +1872,6 @@ export class ClaudeHandler implements TurnSteeringPort {
           abortController,
           workingDirectory,
           slackContext,
-          ...(run?.nodeUploads ? { nodeUploads: run.nodeUploads } : {}),
           // The process monitor files this turn's Claude Code process tree under the session (dashboard card).
           ...(processOwner ? { processOwner } : {}),
         },
@@ -2068,12 +1894,7 @@ export class ClaudeHandler implements TurnSteeringPort {
           // unconditionally would be harmless, but keeping them absent makes the
           // ordinary path provably unchanged.
           ...(incident ? { getIncidentEvidenceConfig, onIncidentEvidence: incident.onEvidence } : {}),
-          ...(dispatch.kind === 'node'
-            ? {
-                nodeTurns: run?.nodeAskedBefore ? ownerToldBefore(dispatch.port) : dispatch.port,
-                nodeTurnWanted: () => this.nodeTurnWanted(session, sessionKey, abortController),
-              }
-            : {}),
+          ...(dispatch.kind === 'node' ? { nodeTurns: dispatch.port } : {}),
         },
       );
 
@@ -2095,25 +1916,19 @@ export class ClaudeHandler implements TurnSteeringPort {
       // refused uuid fails one turn, never every turn.
       if (session && !incident && options.resume) {
         // A turn runs: a rollback waiting now is applied below and cannot be taken back (Redo ends).
-        const redoBefore = session.rewindRedo;
         session.rewindRedo = undefined;
         const spansBefore = session.contextRewinds;
         const anchorBefore = session.contextAnchor;
         const rewind = consumePendingRewind(session);
         if (rewind) {
-          if (run) run.rollbackTaken = { rewind: rewind.rewind, redo: redoBefore, sessionId: session.sessionId };
           options.resumeSessionAt = rewind.uuid;
-          droppedFailure = session.goal?.firstFailure;
+          // The goal's first failure lies on the dropped branch now (#745): the
+          // next failure starts a new one.
+          if (session.goal?.firstFailure) session.goal.firstFailure = undefined;
           // SSOT 2026-11-25: what it dropped leaves the dashboard chat for good — stamped once the CLI opens the
           // turn: every span the session knows, the one just applied and any the cap of 10 just let go.
           rewindStamps = [...new Set([...(spansBefore ?? []), ...(session.contextRewinds ?? [])])];
           rewindUndo = { spans: spansBefore, anchor: anchorBefore };
-          session.rewindUnopened = {
-            pendingRewind: rewind.rewind,
-            rewindRedo: redoBefore,
-            contextAnchor: anchorBefore,
-            contextRewinds: spansBefore,
-          };
           this.logger.info('Context rollback applied to this turn', {
             sessionId: session.sessionId,
             source: rewind.rewind.source,
@@ -2184,13 +1999,7 @@ export class ClaudeHandler implements TurnSteeringPort {
         // #1533 — whom it runs as, read from the very context its options were built from (`buildStreamOptions`:
         // the policy's user is `slackContext.user`; a node card's speaker is none when `actorUnknown`).
         const speaker = slackContext?.user && slackContext.actorUnknown !== true ? slackContext.user : undefined;
-        this.activeQueries.set(steerKey, {
-          query: activeQuery,
-          channel,
-          withdrawnSteers,
-          speaker,
-          ...(dispatch.kind === 'node' ? { opening: true } : {}),
-        });
+        this.activeQueries.set(steerKey, { query: activeQuery, channel, withdrawnSteers, speaker });
       }
       // #1473 — the renderer stopped (Stop, `Send now`, an idle timeout) while this loop runs ahead of it: the input
       // closes and the frames stop at once (`pumpFrames` `until`), so the loop leaves its read now. The query stays
@@ -2241,12 +2050,6 @@ export class ClaudeHandler implements TurnSteeringPort {
         queryFrames(activeQuery),
         (frame) => {
           arrivedFrames += 1;
-          if (arrivedFrames === 1 && steerKey) {
-            // The CLI runs: this try is the turn. Its first frame, whatever it is — the host offers the messages that wait
-            // for the turn to open at that one, once (#956), and `system/init` is not it (`command_lifecycle` is).
-            const live = this.activeQueries.get(steerKey);
-            if (live?.query === activeQuery) live.opening = false;
-          }
           const raw = frame as unknown as Record<string, unknown>;
           if (raw.type === 'result') {
             channel.holdPushes();
@@ -2728,14 +2531,6 @@ export class ClaudeHandler implements TurnSteeringPort {
               if (rewindStamps) this.stampRewoundSpans(session, rewindStamps);
               rewindStamps = undefined;
               rewindUndo = undefined;
-              if (droppedFailure && session.goal?.firstFailure === droppedFailure)
-                session.goal.firstFailure = undefined;
-              droppedFailure = undefined;
-              if (session.rewindUnopened) {
-                // On disk at once: a restart from here must not roll back what this turn says.
-                session.rewindUnopened = undefined;
-                this.sessionRegistry.saveSessions();
-              }
             }
             if (session) {
               adoptSdkSessionId(session, message.session_id);
@@ -3026,28 +2821,16 @@ export class ClaudeHandler implements TurnSteeringPort {
           if (settlement) yield settlement;
           yield result;
         }
-      } catch (caught) {
-        let error = caught;
-        // #1535 (review round 2 of #1571, V3.4) — the hub found the node offline at the channel, or lost the connection
-        // (#1768), before anything was sent (the port noted it): nothing ran there — the card falls back to main as at the
-        // dispatch gate, and the turn's error says what became of its request, as there. Not for a card that was closed,
-        // or whose goal went, meanwhile.
-        if (
-          dispatch.kind === 'node' &&
-          session &&
-          sessionKey &&
-          takeNodeOfflineBeforeSpawn(sessionKey) &&
-          !hasRunOnNode(session) &&
-          this.nodeTurnWanted(session, sessionKey, abortController)
-        ) {
-          const handed = fallBackToMain(session, sessionKey);
-          if (handed) {
+      } catch (error) {
+        // #1535 (review round 2 of #1571, V3.4) — the hub found the node offline at the channel, before anything was
+        // sent (the port noted it): nothing ran there — the card falls back to main as at the dispatch gate.
+        if (dispatch.kind === 'node' && session && sessionKey && takeNodeOfflineBeforeSpawn(sessionKey)) {
+          if (fallBackToMain(session, sessionKey)) {
             this.logger.info('Node offline at the channel before the spawn — the card falls back to main', {
               sessionKey,
             });
             this.sessionRegistry.saveSessions();
           }
-          error = new NodeTurnUnavailableError(nodeOfflineFallbackText(handed), { whole: handed });
         }
         // Attach stderr content to error so downstream handlers can inspect it
         // (e.g., rate limit messages appear in stderr, not in error.message)
@@ -3101,7 +2884,6 @@ export class ClaudeHandler implements TurnSteeringPort {
       if (session && rewindUndo) {
         session.contextRewinds = rewindUndo.spans;
         session.contextAnchor = rewindUndo.anchor;
-        session.rewindUnopened = undefined;
       }
     }
   }
@@ -3555,10 +3337,6 @@ export class ClaudeHandler implements TurnSteeringPort {
   /** #1473 — when each session's turn loop last ended, until the host reads it as the run settles. */
   /** #1473 — an abandoned run's end, by session key, while it settles and closes its query (`awaitPreviousRunEnd`). */
   private readonly runsEnding = new Map<string, Promise<void>>();
-
-  /** #1768 — `nodeTurnWaits` and `beforeNodeTurn`, by session key. */
-  private readonly unopenedNodeTurns = new Map<string, RunHandle>();
-  private readonly beforeNodeTurns = new Map<string, () => boolean>();
   private readonly turnLoopEndedAt = new Map<string, number>();
 
   /**
@@ -3592,7 +3370,7 @@ export class ClaudeHandler implements TurnSteeringPort {
    */
   steerTurn(sessionKey: string, input: SteerInput): boolean {
     const entry = this.activeQueries.get(sessionKey);
-    if (!entry || entry.opening) return false;
+    if (!entry) return false;
     const pushed = entry.channel.push(buildSteerUserMessage(input));
     if (pushed) this.noteSteerPush(input.uuid);
     return pushed;

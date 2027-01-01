@@ -661,29 +661,6 @@ export function takeNodeOfflineBeforeSpawn(sessionKey: string): boolean {
 }
 
 /**
- * Why a turn did not start on its node. Asked again: its connection went before anything was sent (`lost`), an earlier run
- * of the card did not end there in time (`earlier-run`), the node was away when it was to be asked (`away`), or its person
- * closed something it was made with while it waited (`stricter`). Not asked again, but nothing of it ran either: it was
- * stopped, or refused on purpose (`not-sent`).
- */
-export type NodeTurnNotStarted = 'lost' | 'earlier-run' | 'away' | 'stricter' | 'not-sent';
-
-/** By session key, until the claude handler reads it — the main side's own knowledge, not the words of an error. */
-const notStarted = new Map<string, NodeTurnNotStarted>();
-
-/** #1768 — nothing of this session's turn reached its node: what it took from the session is still owed. */
-export function noteNodeTurnNotStarted(sessionKey: string, why: NodeTurnNotStarted): void {
-  notStarted.set(sessionKey, why);
-}
-
-/** What {@link noteNodeTurnNotStarted} said of this session since it was last read — once. */
-export function takeNodeTurnNotStarted(sessionKey: string): NodeTurnNotStarted | undefined {
-  const why = notStarted.get(sessionKey);
-  notStarted.delete(sessionKey);
-  return why;
-}
-
-/**
  * Review round 1 of #1571 (D5) — where a host turn for this card runs, as the task-queue limit sees it, for the host
  * entry points that hold a main slot before they send (pr-watch's settled delivery): `node` — a card on its node, which
  * is online (it runs outside the limit — no main slot, like its gate's `offLimit`); `wait` — a card that ran on its

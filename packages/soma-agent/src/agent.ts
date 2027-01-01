@@ -8,9 +8,9 @@
  *            reconnect back-off starts over, and any `turn-ended` it kept is sent.
  *   data     `wss://<main>/agent/channel/<channelId>`, one per turn, when the main side sends `open-channel`. The
  *            agent dials at once (the one-time token, only in the `Authorization` header, is used within its short
- *            life) — or, while something of an earlier turn of that session still runs here, once that is gone — then
- *            makes sure it has the CLI that SDK version pins (`cli-cache.ts`); frames the main side sends meanwhile
- *            wait, in order, until the RN-1 executor (`serveProcessChannel`) takes the connection over —
+ *            life), then makes sure it has the CLI that SDK version pins (`cli-cache.ts`) and that nothing of an earlier
+ *            turn of that session still runs here; frames the main side sends meanwhile wait, in order, until the RN-1
+ *            executor (`serveProcessChannel`) takes the connection over —
  *            bounded by the bytes they took on the wire and by their number, a second `spawn` refused before it is
  *            kept, and handed over only while the connection is still good (open, and its control not lost).
  *
@@ -142,6 +142,8 @@ export interface AgentTiming {
   readonly pingIntervalMs: number;
   /** Hearing nothing on the control connection for this long ends it (and a reconnect follows). */
   readonly deadAfterMs: number;
+  /** An open control connection on which the main side has not taken this node by then ends (and a reconnect follows). */
+  readonly acceptWithinMs: number;
   /** G — see {@link CONTROL_LOSS_GRACE_MS}. */
   readonly controlLossGraceMs: number;
   /** SIGTERM → SIGKILL grace when a CLI tree is ended. */
@@ -159,10 +161,7 @@ export interface AgentTiming {
   readonly resumeAnswerMs: number;
   /** RN-10b — the pause before a turn whose new connection failed is asked back again. */
   readonly resumeRetryMs: number;
-  /**
-   * How long a turn waits for the CLI of an earlier turn of its session to end before its data connection is dialled;
-   * past it, it is not. A little inside the life of its token on the main side (`WAITING_CHANNEL_TOKEN_TTL_MS`).
-   */
+  /** How long a turn waits, behind its data connection, for the CLI of an earlier turn of its session; then it is refused. */
   readonly earlierTurnWaitMs: number;
   /** How often it looks meanwhile: this at first, ten times as long after a minute and a half. */
   readonly earlierTurnLookMs: number;
@@ -175,6 +174,7 @@ export const DEFAULT_AGENT_TIMING: AgentTiming = {
   reconnectSoonStepMs: RECONNECT_SOON_STEP_MS,
   pingIntervalMs: 15_000,
   deadAfterMs: 45_000,
+  acceptWithinMs: 15_000,
   controlLossGraceMs: CONTROL_LOSS_GRACE_MS,
   killGraceMs: SWEEP_KILL_GRACE_MS,
   orphanRetryMs: 30_000,
@@ -361,6 +361,8 @@ interface TurnState {
   cleared?: boolean;
   /** RN-10b — its channel is a resumable turn link (its `open-channel` carried `resume`). */
   readonly resumable: boolean;
+  /** It waits for an earlier turn of its session, and for its connection if that goes meanwhile. */
+  waits?: boolean;
 }
 
 /** Whether there is a process of that pid; one nobody may ask about is there. No `ps`: this is asked of hundreds. */
@@ -698,14 +700,14 @@ export function startAgent(options: AgentOptions): RunningAgent {
   /**
    * What is left here of the session's earlier turns, as far as this agent can tell. `turn`: one it opened that has not
    * ended (its CLI runs, or may still start). Else what the records say of CLIs no turn here runs any more, of an
-   * earlier agent maybe. `self`: the turn that asks, when it stands among them: it waits for those before it.
+   * earlier agent maybe. `self`: the turn that asks. It waits for those before it: of two that come at once, one goes.
    */
-  const leftOfSession = (sessionKey: string, self?: TurnState) => {
+  const leftOfSession = (self: TurnState) => {
     for (const turn of turns.values()) {
       if (turn === self) break;
-      if (turn.ref.sessionKey === sessionKey) return 'turn';
+      if (turn.ref.sessionKey === self.ref.sessionKey) return 'turn';
     }
-    return ledger.leftFor(sessionKey, timing.earlierTurnLookMs);
+    return ledger.leftFor(self.ref.sessionKey, timing.earlierTurnLookMs);
   };
 
   /** The records nobody can read that the log has named: each once, not at every look. */
@@ -762,24 +764,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
     }
   };
 
-  /**
-   * RN-10a — a turn before the swap cancels the update (it answers `update-deferred`); after it, the agent is restarting
-   * into the new bundle and takes no turn (the main side's channel ends with the control connection).
-   */
-  const comesBeforeUpdate = (frame: OpenChannelFrame): boolean => {
-    if (update?.committed) {
-      log(`channel ${frame.channelId}: the agent is restarting into a new bundle; not opening it`);
-      return false;
-    }
-    if (update && !update.controller.signal.aborted) {
-      log(`channel ${frame.channelId}: a turn came; the update to ${update.version} waits`);
-      update.controller.abort('turn-came');
-    }
-    return true;
-  };
-
   /** One turn's wait for the earlier ones of its session ({@link leftOfSession}). */
-  const earlierTurns = (sessionKey: string, self?: TurnState) => {
+  const earlierTurns = (self: TurnState) => {
     const since = performance.now();
     let sweepsBefore: number | undefined;
     const waited = () => performance.now() - since;
@@ -787,7 +773,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       waited,
       /** Something of them is left. A sweep comes for it, one that began after the first look. */
       left(): boolean {
-        const left = leftOfSession(sessionKey, self);
+        const left = leftOfSession(self);
         if (typeof left === 'object') tellUnreadable(left);
         if (left && left !== 'turn') {
           sweepsBefore ??= sweeps;
@@ -802,48 +788,17 @@ export function startAgent(options: AgentOptions): RunningAgent {
     };
   };
 
-  /** The channels whose turn waits for an earlier one of its session; one the main side does not want any more leaves. */
-  const waitingChannels = new Set<string>();
-
   const openChannel = async (frame: OpenChannelFrame) => {
-    if (!comesBeforeUpdate(frame)) return;
-    // The CLI of an earlier turn of the session may still run here: that one ends first. A main host that was killed and is
-    // back resumes the session at once, and has the cut turn ended only now (its `resume-turn` is answered
-    // `resume-refused`). Or a turn ended without a sign that its processes are gone: the next sweep comes now, for all that
-    // wait. Until then nothing of this turn is here. What the main side sends for it waits there, and a turn stopped
-    // meanwhile ends there.
-    // A turn of a card that has not run here before, or of a main side from before this wait, comes without a word of how
-    // long it may be: its token is for a dial at once, and it waits behind its connection (below), if for anything.
-    if (frame.waitMs !== undefined) {
-      const from = accepted;
-      const waitMs = Math.min(timing.earlierTurnWaitMs, frame.waitMs);
-      const earlier = earlierTurns(frame.sessionKey);
-      waitingChannels.add(frame.channelId);
-      for (;;) {
-        const left = earlier.left();
-        // Asked first: a look that comes late (this process was held up) opens nothing with a token about to expire
-        // either. Not told: the token runs out right after, and the main side says why to the person.
-        if (earlier.waited() >= waitMs) {
-          waitingChannels.delete(frame.channelId);
-          log(`channel ${frame.channelId}: an earlier turn of its session has not ended here in time; not opening it`);
-          return;
-        }
-        if (!left) break;
-        await earlier.pause();
-        if (finishing || accepted !== from) {
-          waitingChannels.delete(frame.channelId);
-          return; // Its token went with that connection.
-        }
-        if (!waitingChannels.has(frame.channelId)) {
-          log(`channel ${frame.channelId}: its turn was stopped while it waited; not opening it`);
-          return;
-        }
-      }
-      waitingChannels.delete(frame.channelId);
-      if (!comesBeforeUpdate(frame)) return; // An offer can have come meanwhile.
+    // RN-10a — a turn before the swap cancels the update (it answers `update-deferred`); after it, the agent is
+    // restarting into the new bundle and takes no turn (the main side's channel ends with the control connection).
+    if (update?.committed) {
+      log(`channel ${frame.channelId}: the agent is restarting into a new bundle; not opening it`);
+      return;
     }
-    // From the last look to `turns.set` below nothing is awaited (the CLI is fetched after it): the turn there is what the
-    // next one of its session sees, so of two that wait, or come at once, one goes first.
+    if (update) {
+      log(`channel ${frame.channelId}: a turn came; the update to ${update.version} waits`);
+      update.controller.abort('turn-came');
+    }
     const runId = newRunId();
     // On disk before its data connection opens: an agent that dies from here on — while it fetches the CLI, say —
     // leaves the next one this turn to report. A turn that cannot be written down gets no data connection (its
@@ -852,8 +807,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
       ledger.prepare({ runId, sessionKey: frame.sessionKey, turnId: frame.turnId, channelId: frame.channelId });
     } catch (error) {
       log(`channel ${frame.channelId}: cannot keep the turn on disk (${(error as Error).message}); not opening it`);
-      // Said at once: the main side would wait for it as long as its token lives.
-      reportTurnEnded({ sessionKey: frame.sessionKey, turnId: frame.turnId }, true);
       return;
     }
     // C4: the data connection first — the one-time token is used now, the CLI is fetched after.
@@ -1069,20 +1022,29 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // A turn that brings a turn token is refused by the executor (no LLM path); the others run as before.
       log(`channel ${frame.channelId}: the turn proxy could not start: ${(error as Error).message}`);
     }
-    if (frame.waitMs === undefined) {
-      // See above. What the main side sent waits as it did while the CLI was fetched; a stop in it ends the wait.
-      const before = earlierTurns(frame.sessionKey, turn);
-      while (usable() && !refused && !waiting.some((held) => held.type === 'kill')) {
-        const left = before.left();
-        // Asked first, as above.
-        if (before.waited() >= timing.earlierTurnWaitMs) {
-          refuseInput('an earlier turn of its session has not ended here in time');
-          break;
-        }
-        if (!left) break;
-        await before.pause();
+    // The CLI of an earlier turn of the session may still run here: that one ends first. A main host that was killed and is
+    // back resumes the session at once, and has the cut turn ended only now (its `resume-turn` is answered
+    // `resume-refused`). Or a turn ended without a sign that its processes are gone: the next sweep comes now, for all that
+    // wait. What the main side sends meanwhile waits as it did while the CLI was fetched; a stop in it ends the wait.
+    // Nothing starts while the connection is gone either: a stop may stand on the main side, which sends it once it is
+    // back. An empty word is said meanwhile: it is acknowledged behind all that stood there, and until it is the link counts
+    // as waiting. (Without a spawn nothing can start: the executor takes over as it always did.)
+    const before = earlierTurns(turn);
+    turn.waits = turn.resumable;
+    while (usable() && !refused && !waiting.some((held) => held.type === 'kill')) {
+      const left = before.left();
+      // Asked first: a look that comes late (this process was held up) starts nothing either.
+      if (before.waited() >= timing.earlierTurnWaitMs) {
+        refuseInput('an earlier turn of its session has not ended here in time');
+        break;
       }
+      const away = spawnSeen && inner.waiting === true;
+      if (away) inner.send({ type: 'stderr', data: '' });
+      else if (!left) break;
+      await before.pause();
     }
+    turn.waits = false;
+    // From here to the executor nothing is awaited: what was true at the last look still is.
     if (!usable() || refused) {
       // Closed, refused, or its control lost while the CLI was fetched: what waited is dropped, and nothing starts.
       waiting.length = 0;
@@ -1376,7 +1338,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
   const onControlLost = () => {
     const doomed: FrameChannel[] = [];
     for (const turn of turns.values()) {
-      if (turn.channel.isClosed) continue;
+      // One that waits for an earlier turn starts nothing before its connection is back, and goes on with it.
+      if (turn.channel.isClosed || turn.waits) continue;
       if (turn.pid === undefined) {
         turn.noSpawn = true;
         turn.channel.close('control connection lost before the CLI started');
@@ -1546,9 +1509,14 @@ export function startAgent(options: AgentOptions): RunningAgent {
       if (helloSent) send({ type: 'ping' });
     }, timing.pingIntervalMs);
     heartbeat.unref?.();
+    let acceptTimer: ReturnType<typeof setTimeout> | undefined;
 
     socket.on('open', () => {
       lastHeard = Date.now();
+      acceptTimer = setTimeout(() => {
+        if (!isAccepted) abandon(`the main host did not take this node within ${timing.acceptWithinMs} ms`, true);
+      }, timing.acceptWithinMs);
+      acceptTimer.unref?.();
     });
     socket.on('message', (raw) => {
       lastHeard = Date.now();
@@ -1619,10 +1587,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
           if (!isAccepted) return abandon('protocol: turn-ended-ack before the node was accepted');
           acknowledged(frame);
           return;
-        case 'channel-unwanted':
-          if (!isAccepted) return abandon('protocol: channel-unwanted before the node was accepted');
-          waitingChannels.delete(frame.channelId);
-          return;
         case 'time-probe':
           // RN-10b (J3) — the main side's clock probe: this node's time now (its side-effecting calls' deadlines).
           if (!helloSent) return abandon('protocol: time-probe before the challenge');
@@ -1654,6 +1618,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     socket.on('close', (code) => {
       if (code === 1013) turnedAway = true; // `busy`: too many handshakes, told after the upgrade.
       clearInterval(heartbeat);
+      clearTimeout(acceptTimer);
       reads.close();
       if (control === socket) control = undefined;
       if (accepted === socket) accepted = undefined;
