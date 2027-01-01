@@ -196,7 +196,7 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
         { channel: 'C123', threadTs: '1700000000.000000', user: 'U123' },
         expect.any(Array),
         'Bash',
-        // SSOT 2026-11-02 — the AI's advice; no advisor is wired in this builder, so none.
+        // SSOT 2026-11-02 — the AI's advice; no settler is wired in this builder, so none.
         null,
       );
       expect(storePendingApproval).toHaveBeenCalledWith(
@@ -223,9 +223,9 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
     }
   });
 
-  // SSOT 2026-11-02 T2 — the entry-point wiring: the builder's advisor reaches the live prompt, asked under the
+  // SSOT 2026-11-02 T2 — the entry-point wiring: the builder's settler reaches the live prompt, asked under the
   // turn's session key (where the policy hook left the escalation's advice), and the card and record carry it.
-  it('asks the wired advisor under the turn session key and puts its advice on the card and the record', async () => {
+  it('has the call settled by session key, mode and call id, and puts the advice on the card and the record', async () => {
     const sendPermissionRequest = vi
       .spyOn(SlackPermissionMessenger.prototype, 'sendPermissionRequest')
       .mockResolvedValue({});
@@ -234,9 +234,9 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
       .spyOn(sharedStore, 'waitForPermissionResponse')
       .mockResolvedValue({ behavior: 'deny' });
     const advice = { recommendation: 'deny' as const, summary: '데모 폴더를 지웁니다', risk: '되돌릴 수 없습니다' };
-    const advisor = vi.fn(async () => advice);
+    const settle = vi.fn(async () => ({ decision: 'ask' as const, advice }));
     const builder = new McpConfigBuilder(createMockMcpManager());
-    builder.setPermissionAdvisor(advisor);
+    builder.setPermissionSettler(settle);
     const config = await builder.buildConfig(
       { channel: 'C123', threadTs: '1700000000.000000', user: 'U123' },
       undefined,
@@ -255,13 +255,18 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
     try {
       await Promise.all([permissionServer.instance.connect(serverTransport), client.connect(clientTransport)]);
       const input = { command: 'rm -rf /tmp/demo' };
-      await client.callTool({ name: 'permission_prompt', arguments: { tool_name: 'Bash', input } });
-      expect(advisor).toHaveBeenCalledWith(
+      await client.callTool({
+        name: 'permission_prompt',
+        arguments: { tool_name: 'Bash', input, tool_use_id: 'toolu_e2e' },
+      });
+      expect(settle).toHaveBeenCalledWith(
         expect.objectContaining({
           scope: 'work:C123:1700000000.000000',
           user: 'U123',
           cwd: '/tmp/U123/repo',
+          mode: 'auto',
           toolName: 'Bash',
+          toolUseId: 'toolu_e2e',
           input,
         }),
       );
