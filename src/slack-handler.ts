@@ -1673,7 +1673,7 @@ export class SlackHandler {
           const final = last ?? settled;
           if (final) this.releaseDeferredGoalDriver(sessionKey, final);
           // #854 — and a chain end: a child whose queue a click drained tells its epic (review #872).
-          this.noteChainSettled(sessionKey, final?.outcome);
+          this.noteChainSettled(sessionKey, final?.outcome, final?.turnEpoch);
         });
       },
       handToLiveTurn: (sessionKey) => this.handQueuedFollowupsToLiveTurn(sessionKey),
@@ -1682,7 +1682,7 @@ export class SlackHandler {
         // #1305 — the click's run ended without a drain (not healthy): a stop
         // inside it is that run's own end, never a later run's.
         this.takeNestedAutoCompactStop(sessionKey, settled);
-        this.noteChainSettled(sessionKey, settled.outcome);
+        this.noteChainSettled(sessionKey, settled.outcome, settled.turnEpoch);
         // #891 — the click's run is over, so a driver it held for its slot (a
         // turn that left no text) is released here too: an error or a stall
         // opens no drain, but it must not leave the goal held (astra R2 on #892).
@@ -2125,7 +2125,7 @@ export class SlackHandler {
           // Z 2026-12-18 — this drain's chain ended too (it reaches no `noteChainSettled`).
           this.closeChain(sessionKey);
           if (!last || dispatcher.isBusy(sessionKey)) return;
-          const end = this.settleUnfinishedWork(sessionKey, last.outcome);
+          const end = this.settleUnfinishedWork(sessionKey, last.outcome, last.turnEpoch);
           if (end !== last.outcome) this.tellChainEnd(sessionKey, end);
         })
         .catch((error) =>
@@ -8832,14 +8832,14 @@ export class SlackHandler {
     // that run, and only the boundary of the run that held the slot takes it.
     this.resumeIfAutoCompactStop(sessionKey, final, this.takeNestedAutoCompactStop(sessionKey, final));
     this.releaseDeferredGoalDriver(sessionKey, final);
-    this.noteChainSettled(sessionKey, final.outcome);
+    this.noteChainSettled(sessionKey, final.outcome, final.turnEpoch);
   }
 
   /**
    * #854 — a chain end, at either boundary a run settles into (`drainFollowups`, and the drain a
    * `Send now` / Resume / Retry click runs): heard only when nothing of the chain is in flight.
    */
-  private noteChainSettled(sessionKey: string, outcome: RunReport['outcome'] | undefined): void {
+  private noteChainSettled(sessionKey: string, outcome: RunReport['outcome'] | undefined, turnEpoch?: number): void {
     this.closeChain(sessionKey);
     // The per-user task queue: a task of someone ended (or stopped to ask) — a waiting one of theirs may start now.
     if (!this.followupDispatcher?.isBusy(sessionKey)) {
@@ -8853,7 +8853,7 @@ export class SlackHandler {
     // The chain is over: work its Executive Summary left unfinished goes on at once, in the slot it just held — then this
     // is no end for whoever waits for the work, but they hear that the chain is over: an epic's wake is done with it, and
     // a project's chat has nothing to catch up on after a restart.
-    this.tellChainEnd(sessionKey, this.settleUnfinishedWork(sessionKey, outcome));
+    this.tellChainEnd(sessionKey, this.settleUnfinishedWork(sessionKey, outcome, turnEpoch));
   }
 
   /** A chain that is over while its work goes on: `chainEndOf` reads no end in it. */
@@ -11588,9 +11588,16 @@ export class SlackHandler {
    * verdict stays as it is, and the next look tries again within the limits.
    *
    * Returns the chain's end as whoever waits for the work is to hear it: none while the work goes on
-   * ({@link WORK_GOES_ON}), and where it was left unfinished no success.
+   * ({@link WORK_GOES_ON}), and where it was left unfinished no success. `turnEpoch`: the chain's last run. One that a
+   * newer run came after (its own end took long to write up) says nothing of what that one left.
    */
-  private settleUnfinishedWork(slotKey: string, reported: RunReport['outcome']): RunReport['outcome'] {
+  private settleUnfinishedWork(
+    slotKey: string,
+    reported: RunReport['outcome'],
+    turnEpoch?: number,
+  ): RunReport['outcome'] {
+    const newest = this.followupDispatcher?.snapshot(slotKey).turnEpoch;
+    if (turnEpoch !== undefined && newest !== undefined && turnEpoch < newest) return reported;
     const sessionKey = this.canonicalFollowupKey(slotKey);
     // Until now its card stood in RUNNING.
     if (this.unfinishedRuns.delete(sessionKey)) this.claudeHandler.broadcastSessionUpdate?.();

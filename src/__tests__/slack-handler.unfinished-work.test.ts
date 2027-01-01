@@ -735,6 +735,36 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(handed).toHaveLength(0);
   });
 
+  it('the late end of a run does not touch what a newer one left meanwhile', async () => {
+    const between = any.sweepSteerBucketsIfIdle.bind(handler);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let first = true;
+    any.sweepSteerBucketsIfIdle = async (key: string) => {
+      if (first) {
+        first = false;
+        await held;
+      }
+      return between(key);
+    };
+    const queue = { waitingEntryFor: () => undefined, hasFreeSlot: () => false, mayGoOn: () => false };
+    setActiveUserTaskQueue({ queue: queue as any, limits: {} as any, release: () => undefined });
+    onTurn = (n) => {
+      if (n === 1) throw new Error('boom');
+      summary(REASON);
+    };
+    const failed = send().catch(() => undefined);
+    await settle();
+    await send({ ts: '222.777', text: '다시 해줘' }).catch(() => undefined);
+    await settle();
+    expect(handler.unfinishedWorkGoesOn(KEY)).toBe(true);
+    release();
+    await failed;
+    await settle();
+    expect(turns).toHaveLength(2);
+    expect(handler.unfinishedWorkGoesOn(KEY)).toBe(true);
+  });
+
   it('a host wake that finishes what the verdict waited for is not followed by a run for the old reason', async () => {
     let acts = true;
     handler.setGoalLoopActingProbe(() => acts);
