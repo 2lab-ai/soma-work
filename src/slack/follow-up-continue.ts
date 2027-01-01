@@ -352,7 +352,9 @@ export function noteTurnFor(session: object, event: TurnEvent, now: number): voi
 export function noteUserWord(session: object | undefined, now: number): void {
   const s = session as UnfinishedSession | undefined;
   const { by, goal } = s?.autoContinue ?? {};
-  if (s) s.autoContinue = { since: now, runs: 0, ...(by ? { by } : {}), ...(goal ? { goal } : {}) };
+  // After the stop that came with it (`!` and the words), also in the same millisecond.
+  const since = Math.max(now, (s?.lastPersonStopAtMs ?? 0) + 1);
+  if (s) s.autoContinue = { since, runs: 0, ...(by ? { by } : {}), ...(goal ? { goal } : {}) };
 }
 
 /** The verdict is handled ({@link voidFollowUp}). True when it was open. */

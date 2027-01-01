@@ -251,7 +251,7 @@ import {
 import { announceSessionNotice, recordSessionNotice } from './slack/session-notice';
 import { SessionOccupancy } from './slack/session-occupancy';
 import { SourceThreadNewTask } from './slack/source-thread-new-task';
-import { SummaryService } from './slack/summary-service';
+import { releaseEsCard, SummaryService } from './slack/summary-service';
 import { SummaryTimer } from './slack/summary-timer';
 import { ToolFormatter } from './slack/tool-formatter';
 import { normalizeZInvocation, stripZPrefix } from './slack/z/normalize';
@@ -8341,6 +8341,9 @@ export class SlackHandler {
     const instruction = this.followupSteerInstructions?.get(uuid);
     this.followupSteerInstructions?.delete(uuid);
     this.noteReadWords(sessionKey, instruction);
+    // A card the turn wrote before this does not know of these words, whenever they were sent: the turn's end judges anew.
+    const reading = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
+    if (reading && instruction) releaseEsCard(reading);
     // Whose read it is: the run that reported it. The slot is only the fallback —
     // a `Send now` puts the next run there while the reading one is still ending.
     const slotKey = this.boundFollowupSlot(sessionKey) ?? sessionKey;

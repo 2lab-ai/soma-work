@@ -783,6 +783,30 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
   });
 
+  it('words the model read after its ⚠️ card make that card old, also when they were sent before it', async () => {
+    let uuid = '';
+    any.claudeHandler.steerTurn = (_key: string, input: { uuid: string }) => {
+      uuid = input.uuid;
+      return true;
+    };
+    const open: boolean[] = [];
+    onTurn = async () => {
+      await send({ text: '그거 말고 이거', ts: '333.1' });
+      session.executiveSummary = { tldr: ['x'], at: 1, source: 'es' };
+      summary(REASON);
+      open.push(hasOpenVerdict(session));
+      any.streamExecutor.deps.onSteerLifecycle({ sessionKey: KEY, uuid, phase: 'read', turnEpoch: 1 });
+      await settle();
+      open.push(hasOpenVerdict(session));
+    };
+    await send();
+    await wait();
+    expect(open).toEqual([true, false]);
+    // The turn's end judges anew: the card is no longer the model's own.
+    expect(session.executiveSummary.source).toBeUndefined();
+    expect(handed).toHaveLength(0);
+  });
+
   it('words the model read in its running turn say whose work it is from here, too; words taken back unread do not', async () => {
     const by: string[] = [];
     let uuid = '';

@@ -413,6 +413,12 @@ describe('what holds it', () => {
   it('a person’s stop, or a goal they set aside, until they write again', () => {
     expect(next(idle({ lastPersonStopAtMs: WORD + 1 }))).toEqual(PERSONS);
     expect(next(idle({ lastPersonStopAtMs: WORD - 1 }))).toEqual(RUNS);
+    // `!` with new words: a stop and the word after it in one millisecond. A stop after the word still holds.
+    const s = idle({ lastPersonStopAtMs: NOW });
+    noteUserWord(s, NOW);
+    expect(next(s)).toEqual(RUNS);
+    noteUserWord(s, NOW + 5);
+    expect(next({ ...s, lastPersonStopAtMs: NOW + 5 })).toEqual(PERSONS);
     const paused = { status: 'paused', goalId: 'g1', updatedAt: WORD + 1 };
     expect(next(idle({ goalPaused: [paused] }))).toEqual(PERSONS);
     expect(next(idle({ goal: paused }))).toEqual(PERSONS);
