@@ -1500,7 +1500,7 @@ export class TurnTools {
         ? [
             operation(
               'answer',
-              [question.text, question.weighs, `→ ${choice ?? '(the message itself, word for word)'}`]
+              [question.all ?? question.text, question.weighs, `→ ${choice ?? '(the message itself, word for word)'}`]
                 .filter(Boolean)
                 .join('\n'),
               JSON.stringify([answers, choice]),

@@ -197,7 +197,7 @@ function questionOf(session: LiveSession): TaskWait | undefined {
   const everyOne = question.type === 'user_choices' ? question.questions : asked;
   const reversible = everyOne.some((each) => each.reversible === false)
     ? { reversible: false }
-    : asked.every((each) => each.reversible === true)
+    : everyOne.every((each) => each.reversible === true)
       ? { reversible: true }
       : {};
   const weighs = everyOne

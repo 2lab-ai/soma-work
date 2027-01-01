@@ -162,7 +162,11 @@ export type AskedOf = Pick<Operation, 'kind' | 'what' | 'at'>;
 function operationOf({ wait, call }: Request, answer: string): AskedOf {
   const at = wait.at === undefined ? {} : { at: wait.at };
   if (wait.kind === 'question') {
-    return { ...at, kind: 'answer', what: [wait.text, wait.weighs, `→ ${answer}`].filter(Boolean).join('\n') };
+    return {
+      ...at,
+      kind: 'answer',
+      what: [wait.all ?? wait.text, wait.weighs, `→ ${answer}`].filter(Boolean).join('\n'),
+    };
   }
   if (answer === 'approve') {
     // They wrote before they could see it: so it is read with all of what it would run.

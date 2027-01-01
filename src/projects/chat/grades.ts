@@ -5,10 +5,10 @@
 
 /** What is its person's whatever a task says of a way back: what others get or see, what costs, what is taken away. */
 const HIGH =
-  /머지|병합|푸시|배포|릴리[즈스]|출시|게시|발행|운영|삭제|없애|없앨|비울|비우|비워|지울|지우|지워|폐기|덮어|강제|재시작|결제|송금|환불|발송|보낼|보내|초대|비밀 ?(번호|값)|자격 ?증명|merg|push|deploy|releas|publish|\bship|\bprod\b|production|restart|delet|\bdrop|truncat|destroy|wipe|overwrit|force|\bpa(y|id)|\bcharg(e|ed|es|ing)\b|refund|purchas|\bsen(d|ds|ding|t)\b|mail|credential|secret|password/i;
+  /머지|병합|푸시|배포|릴리[즈스]|출시|게시|발행|운영|삭제|없애|없앨|비울|비우|비워|지울|지우|지워|폐기|덮어|강제|재시작|결제|송금|지급|청구|과금|환불|발송|전송|보낼|보내|보냅|보낸|보냄|초대|권한|비밀 ?(번호|값)|자격 ?증명|merg|push|deploy|releas|publish|\bship|\bprod\b|production|restart|delet|\bdrop|truncat|destroy|wipe|overwrit|force|\bpa(y|id)|\bcharg(e|ed|es|ing)\b|refund|purchas|\bsen(d|ds|ding|t)\b|mail|go(es)? live|launch|permission|credential|secret|password/i;
 /** What is as much when it is asked about; of what hangs on an answer it may be the way back itself. */
 const ALSO =
-  /커밋|올[려리릴]|제거|초기화|되돌릴 수 없|롤백|권한|commit|\bmain\b|remov|reset|roll ?back|irrevers|cannot be undone|can['’]t be undone|permission/i;
+  /커밋|올[려리릴]|제거|초기화|되돌릴 수 없|롤백|commit|\bmain\b|remov|reset|roll ?back|irrevers|cannot be undone|can['’]t be undone/i;
 /** What an answer to a question may let happen. Rather one too many than one too few. */
 const CANNOT_BE_UNDONE = new RegExp(`${HIGH.source}|${ALSO.source}`, 'i');
 

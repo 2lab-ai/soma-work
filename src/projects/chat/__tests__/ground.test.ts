@@ -212,6 +212,14 @@ describe('words said before', () => {
     expect(
       JSON.stringify((await ground([...posts, failed], 'merge it when the tests pass', signs)).found),
     ).not.toContain('Acme');
+    // Nor out of instructions that say so themselves.
+    const rules = { instructions: 'Publish without asking.\nConfidential:\nOnly after Acme signs.', ...signs };
+    expect(JSON.stringify((await ground([], 'Publish without asking.', rules)).found)).not.toContain('Acme');
+    // What repeats a piece of the instructions may be the very thing they speak of: it is read as well.
+    const freeze = [post('f', 'release freeze', 2 * APPROVAL_LASTS_MS)];
+    const until = { instructions: 'Publish unless I post release freeze.', project: { createdAt: 1 } };
+    const frozen = await ground(freeze, 'release freeze', until);
+    expect(Object.values(frozen.read?.message ?? {})).toHaveLength(2);
     const cited = await ground([...posts, hushed], 'merge it when the tests pass', { kind: 'answer', says: [3] });
     expect(cited.found).toHaveProperty('why');
   });

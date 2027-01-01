@@ -50,6 +50,11 @@ describe('whose it is to answer', () => {
     'Answering sends the mail; a second one can correct it.',
     'A notification will be sent to all customers.',
     'The invoice will be paid.',
+    '모든 고객에게 알림을 보냅니다',
+    '전 직원에게 전송됩니다',
+    '카드에 과금됩니다',
+    'Grant write permissions to the contractor.',
+    'The page goes live at once.',
     'The card is charged again.',
     'Old rows are deleted.',
   ])('“%s” on a question stays its person’s, though the task calls it harmless', (weighs) =>

@@ -84,7 +84,7 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
   // What is said for every time holds for longer than a day, and so does what they said of it since.
   const all = at < 0 ? chat.allSince(source.at) : undefined;
   if (at < 0 && !all) return operations.map(() => ({ why: TOO_LONG_AGO }));
-  const since = all ? all.filter((post) => isTheirs(post) && sameWords(post.text) !== wanted) : theirs.slice(at + 1);
+  const since = all ? all.filter(isTheirs) : theirs.slice(at + 1);
   const [posts, room, why] = at < 0 ? [STANDING_MAX, STANDING_CHARS, TOO_LONG_AGO] : [SINCE_MAX, SINCE_CHARS, TOO_MUCH];
   if (since.length > posts || chars(since) > room) return operations.map(() => ({ why }));
   // Where nobody can tell what of a post is pasted, all of it is read: it may be a no, and it allows nothing.
@@ -105,9 +105,11 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
   const isShared = (post: Pick<ChatPost, 'state'>) =>
     !post.state || post.state === 'answered' || post.state === 'running';
   // The reader's own words tell of all it read: they go no further than every one of these may.
-  const isOpen = [...(at < 0 ? [] : [theirs[at]]), ...since].every(
-    (post) => isShared(post) && from.mayUse(post) && !saidPrivate(post.text),
-  );
+  const isOpen =
+    !saidPrivate(source.text) &&
+    [...(at < 0 ? [] : [theirs[at]]), ...since].every(
+      (post) => isShared(post) && from.mayUse(post) && !saidPrivate(post.text),
+    );
   const texts = [source, ...since].map(({ text }) => text);
   return found.map((one, n): Ground => {
     if (!isOpen && (!one.yes || one.onlyIf)) return { why: NOT_SAID_WHY };
