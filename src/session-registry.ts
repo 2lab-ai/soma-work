@@ -219,7 +219,7 @@ const ACTIVE_KEY_BY_RESOURCE: Record<SessionResourceType, keyof SessionLinks> = 
 function restoreFollowUp(v: unknown): ConversationSession['followUp'] {
   if (!v || typeof v !== 'object') return undefined;
   // `askedAt`: a record from when the host asked what to do next — that question was this verdict's step.
-  const { reason, at, by, handledAt, askedAt, waits } = v as Record<string, unknown>;
+  const { reason, at, by, handledAt, askedAt, refused, questionTurnId } = v as Record<string, unknown>;
   if (typeof reason !== 'string' || reason.trim() === '' || typeof at !== 'number' || !Number.isFinite(at)) {
     return undefined;
   }
@@ -228,7 +228,10 @@ function restoreFollowUp(v: unknown): ConversationSession['followUp'] {
     reason,
     at,
     ...(typeof by === 'string' && by ? { by } : {}),
-    ...(handled !== undefined ? { handledAt: handled } : waits === true ? { waits: true as const } : {}),
+    ...(handled !== undefined ? { handledAt: handled } : {}),
+    ...(typeof refused === 'number' && refused > 0 ? { refused } : {}),
+    // That question may still be open: it is withdrawn at boot (`SlackHandler.retireFollowUpQuestions`).
+    ...(typeof questionTurnId === 'string' && questionTurnId ? { questionTurnId } : {}),
   };
 }
 
@@ -246,7 +249,7 @@ function restoreAutoContinue(v: unknown): ConversationSession['autoContinue'] {
     runs,
     ...(typeof reason === 'string' ? { reason } : {}),
     ...(count(same) ? { same } : {}),
-    ...(typeof told === 'string' ? { told } : {}),
+    ...(Array.isArray(told) ? { told: told.filter((t): t is string => typeof t === 'string') } : {}),
   };
 }
 
@@ -2833,18 +2836,20 @@ export class SessionRegistry {
     threadTs: string | undefined,
     tldr: readonly string[],
     receiptId?: string,
+    by?: string,
   ): boolean {
-    return this.setExecutiveSummaryOn(this.getSession(channelId, threadTs), tldr, receiptId);
+    return this.setExecutiveSummaryOn(this.getSession(channelId, threadTs), tldr, receiptId, by);
   }
 
   /**
    * `receiptId` (#881 B1) — the write's id from the model-command server; its time is when the model issued the
-   * write (`issuedAt`), which the turn end compares with the steered sends it folded in.
+   * write (`issuedAt`), which the turn end compares with the steered sends it folded in. `by` — the turn's user.
    */
   private setExecutiveSummaryOn(
     session: ConversationSession | undefined,
     tldr: readonly string[],
     receiptId?: string,
+    by?: string,
   ): boolean {
     if (!session) return false;
     const lines = tldr
@@ -2867,7 +2872,7 @@ export class SessionRegistry {
     // (TL;DR and verdict as one pair); the user's next input drops the TL;DR and with it the mark.
     const issuedAt = receiptIssuedAt(receiptId);
     session.executiveSummary = { tldr: lines, at, source: 'es', ...(issuedAt !== undefined ? { issuedAt } : {}) };
-    const staleWarning = applyFollowUp(session, lines, at);
+    const staleWarning = applyFollowUp(session, lines, at, by);
     if (staleWarning) this.notifyWarningCleared(session, staleWarning);
     this.saveSessions();
     return true;

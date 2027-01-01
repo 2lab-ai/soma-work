@@ -1,7 +1,7 @@
 /**
  * The boot's restart recovery, in order (was inline in `index.ts`):
  *   crash recovery (notices, cut-turn resumes) → cut project turns nobody resumed → goal pass → error-retry pass →
- *   restart-cut follow-ups → unfinished work whose automatic run still waited for a slot.
+ *   restart-cut follow-ups.
  *
  * 2026-12-01 — after a host boot the reboot is settled (`settleRebootRecovery`) only once the goal and retry passes
  * ran: what they hold is saved by then. A start that dies first, or a pass that throws, leaves the reboot pending, and
@@ -14,8 +14,6 @@ export interface BootRecoveryHandler {
   resumeActiveGoals(): number;
   resumePendingErrorRetries(): number;
   drainRestartRequeuedFollowups(): number;
-  /** `followUp.waits` (src/slack/follow-up-continue.ts). */
-  resumeWaitingUnfinishedWork?(): number;
 }
 
 export interface BootRecoveryDeps {
@@ -76,13 +74,6 @@ export async function runBootRecovery(handler: BootRecoveryHandler, deps: BootRe
       if (drained > 0) timing(`Sending follow-ups the restart kept from running (${drained} session(s))`);
     } catch (error) {
       logger.warn('Sending restart-cut follow-ups failed (non-critical)', error);
-    }
-    // Last: a session anything above resumes, or a person's message runs in, has its verdict taken by that turn.
-    try {
-      const waiting = handler.resumeWaitingUnfinishedWork?.() ?? 0;
-      if (waiting > 0) timing(`Going on with unfinished work that waited for a slot (${waiting} session(s))`);
-    } catch (error) {
-      logger.warn('Going on with unfinished work after the restart failed (non-critical)', error);
     }
     if (deps.hostRebooted && passesRan) {
       try {

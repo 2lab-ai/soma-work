@@ -302,7 +302,6 @@ import {
   inertSkillRefs,
 } from './slack/env-skill-handoff-host';
 import { noteUserWord } from './slack/follow-up-continue';
-import { createUnfinishedWorkDelivery } from './slack/follow-up-delivery';
 import {
   answerGoalCapDecision,
   flushGoalCapDmSync,
@@ -1310,6 +1309,7 @@ async function start() {
       view: (sessionKey) => slackHandler.getFollowupView(sessionKey),
       busy: (sessionKey) => slackHandler.isFollowupTurnBusy(sessionKey),
       chainOpen: (sessionKey) => slackHandler.isChainOpen(sessionKey),
+      goesOn: (sessionKey) => slackHandler.unfinishedWorkGoesOn(sessionKey),
       act: (request) => slackHandler.handleDashboardFollowupAction(request),
     });
     slackHandler.setFollowupChangeListener((sessionKey) => scheduleLiveSessionUpdate(sessionKey));
@@ -2582,17 +2582,6 @@ async function start() {
       timing('Session PR watch started');
     }
 
-    // Work a summary left unfinished goes on by itself (src/slack/follow-up-continue.ts).
-    const unfinishedWorkRegistry = claudeHandler.getSessionRegistry();
-    const unfinishedWorkDelivery = createUnfinishedWorkDelivery({
-      getSession: (sessionKey) => unfinishedWorkRegistry.getSessionByKey(sessionKey) ?? undefined,
-      isHostTurnFree: (channel, threadTs) => slackHandler.isHostTurnFree(channel, threadTs),
-      mustWait: (sessionKey) => slackHandler.unfinishedWorkMustWait(sessionKey),
-      inject: messageInjector,
-      logger: new Logger('UnfinishedWork'),
-    });
-    slackHandler.setUnfinishedWorkDelivery(unfinishedWorkDelivery.deliver);
-
     // #1304 — a model's RUN_ENV_SKILL: the typed `$<env>:<skill>` path (SkillForceHandler, the command router's
     // dependencies) as the turn's user. Its outcome reaches the requesting session as a host turn, injected as that
     // requester once the session has settled (the PR watch's settled delivery); skipped when it is gone or asleep.
@@ -3124,6 +3113,14 @@ async function start() {
         logger.warn('Channel scan failed (non-critical)', error);
       });
 
+    // Work a summary left unfinished goes on by itself (src/slack/follow-up-continue.ts), after what the boot resumes.
+    let stopUnfinishedWork: (() => void) | undefined;
+    void recovered.then(() => {
+      const retired = slackHandler.retireFollowUpQuestions();
+      if (retired > 0) timing(`Withdrew ${retired} follow-up question(s) of an older version`);
+      if (!slackHandler.isShuttingDown()) stopUnfinishedWork = slackHandler.startUnfinishedWorkSweep();
+    });
+
     // The projects' chats go on once it is known what their tasks do and who reads which channel.
     void Promise.allSettled([recovered, scanned]).then(() => projectChats.boot());
 
@@ -3219,7 +3216,7 @@ async function start() {
         }
         sessionPrWatch?.stop();
         prWatchDelivery?.stop();
-        unfinishedWorkDelivery.stop();
+        stopUnfinishedWork?.();
         envSkillDelivery.stop();
 
         // Notify all active sessions about shutdown

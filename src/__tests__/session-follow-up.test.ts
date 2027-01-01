@@ -109,29 +109,36 @@ describe('the follow-up survives a restart', () => {
     });
   });
 
-  it('a verdict stays handled across a restart — also one from when the host asked about it', () => {
+  it('a verdict stays handled across a restart — also one an older version asked about, whose question is kept to withdraw', () => {
     expect(restoreWith({ reason: 'r', at: 5, handledAt: 9 })?.followUp).toEqual({ reason: 'r', at: 5, handledAt: 9 });
     expect(restoreWith({ reason: 'r', at: 5, askedAt: 7, questionTurnId: 'host:k:1' })?.followUp).toEqual({
       reason: 'r',
       at: 5,
       handledAt: 7,
+      questionTurnId: 'host:k:1',
     });
   });
 
-  it('a run that waited to start still waits after a restart, for whoever’s turn left the work', () => {
-    expect(restoreWith({ reason: 'r', at: 5, by: 'U2', waits: true })?.followUp).toEqual({
-      reason: 'r',
-      at: 5,
-      by: 'U2',
-      waits: true,
-    });
-    expect(restoreWith({ reason: 'r', at: 5, by: 7, waits: 'x' })?.followUp).toEqual({ reason: 'r', at: 5 });
+  it('an open one stays open, for whoever’s turn left it', () => {
+    const open = { reason: 'r', at: 5, by: 'U2', refused: 1 };
+    expect(restoreWith(open)?.followUp).toEqual(open);
+    expect(restoreWith({ reason: 'r', at: 5, by: 7, refused: 'x' })?.followUp).toEqual({ reason: 'r', at: 5 });
+  });
+
+  it('names the turn’s user its writer gives, never the session’s current one', () => {
+    const reg = new SessionRegistry();
+    const s = reg.createSession('U1', 'Tester', 'C1', '171.001');
+    s.currentInitiatorId = 'U1';
+    reg.setExecutiveSummary('C1', '171.001', BLOCKED, undefined, 'U_GUEST');
+    expect(s.followUp?.by).toBe('U_GUEST');
+    reg.setExecutiveSummary('C1', '171.001', BLOCKED);
+    expect(s.followUp?.by).toBeUndefined();
   });
 
   it('the automatic runs keep their count, so a blocked task does not start over with every deploy', () => {
     const runs = { since: 3, runs: 2, reason: 'r', same: 1 };
     expect(restoreWith(undefined, runs)?.autoContinue).toEqual(runs);
-    expect(restoreWith(undefined, { ...runs, told: 'r' })?.autoContinue).toEqual({ ...runs, told: 'r' });
+    expect(restoreWith(undefined, { ...runs, told: ['r'] })?.autoContinue).toEqual({ ...runs, told: ['r'] });
     for (const junk of [undefined, 'x', {}, { since: 1 }, { since: 'a', runs: 1 }, { since: 1, runs: -1 }]) {
       expect(restoreWith(undefined, junk)?.autoContinue).toBeUndefined();
     }

@@ -299,8 +299,8 @@ export interface AutoContinue {
   /** The reason the last one was given (whitespace folded), and how many runs before it had come back with the same. */
   reason?: string;
   same?: number;
-  /** The reason the thread was told that they ended for. */
-  told?: string;
+  /** The reasons the thread was told that they ended for. */
+  told?: string[];
 }
 
 /** One message of a page that a command answered: its number, and who sent it. */
@@ -331,9 +331,17 @@ export interface ConversationSession {
    * line). Set and cleared by an Executive Summary only (SummaryService, or UPDATE_SESSION `executiveSummary` from
    * the model-run es) and by `/new`. The host goes on with the work by itself (`src/slack/follow-up-continue.ts`):
    * `by` is whose turn left it (the automatic run takes no more rights than that), `handledAt` marks that its run
-   * started or that another turn took the work over, `waits` that its run waits for a free slot.
+   * started or that nothing is to start for it any more, `refused` counts tries that never reached the model.
+   * `questionTurnId`: the question an older version asked for it, withdrawn at boot (`retireFollowUpQuestions`).
    */
-  followUp?: { reason: string; at: number; by?: string; handledAt?: number; waits?: true };
+  followUp?: {
+    reason: string;
+    at: number;
+    by?: string;
+    handledAt?: number;
+    refused?: number;
+    questionTurnId?: string;
+  };
   /** The automatic runs on unfinished work since the person last wrote (`src/slack/follow-up-continue.ts`). Saved. */
   autoContinue?: AutoContinue;
   ownerId: string; // User who started the session

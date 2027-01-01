@@ -1766,10 +1766,11 @@ describe('model-command integration', () => {
     await (executor as any).handleModelCommandToolResults(
       titleOnlyUpdateResult({ executiveSummary: { tldr } }),
       createSession(),
-      { channel: 'C1', threadTs: '171.100', sessionKey: 'C1-171.100', say },
+      { channel: 'C1', threadTs: '171.100', sessionKey: 'C1-171.100', say, turnUser: 'U_TURN' },
     );
 
-    expect(deps.claudeHandler.setExecutiveSummary).toHaveBeenCalledWith('C1', '171.100', tldr, undefined);
+    // … for the turn's own user: whoever the session names by then may be another (a context reset, the next message).
+    expect(deps.claudeHandler.setExecutiveSummary).toHaveBeenCalledWith('C1', '171.100', tldr, undefined, 'U_TURN');
     expect(deps.claudeHandler.updateSessionTitle).not.toHaveBeenCalled();
   });
 
@@ -3940,10 +3941,10 @@ describe('onSummaryTimerFire — render trigger after summary display', () => {
     const session = { isActive: true, actionPanel: {} } as any;
     const sessionKey = 'C123:t456';
 
-    await (executor as any).onSummaryTimerFire(session, sessionKey);
+    await (executor as any).onSummaryTimerFire(session, sessionKey, 'WorkflowComplete', 'U_TURN');
 
     expect(mockSummaryService.execute).toHaveBeenCalledWith(session, expect.any(AbortSignal));
-    expect(mockSummaryService.displayOnThread).toHaveBeenCalledWith(session, 'Executive summary text');
+    expect(mockSummaryService.displayOnThread).toHaveBeenCalledWith(session, 'Executive summary text', 'U_TURN');
     expect(mockThreadPanel.updatePanel).toHaveBeenCalledWith(session, sessionKey);
 
     // Verify ordering: displayOnThread before updatePanel
@@ -4018,7 +4019,24 @@ describe('onSummaryTimerFire — render trigger after summary display', () => {
 
     await (executor as any).onSummaryTimerFire(session, 'C123:t456');
 
-    expect(mockSummaryService.displayOnThread).toHaveBeenCalledWith(session, 'Summary without panel');
+    expect(mockSummaryService.displayOnThread).toHaveBeenCalledWith(session, 'Summary without panel', undefined);
+  });
+
+  it('drops a summary that lands while the next turn is being prepared: it is of the turn before', async () => {
+    const mockSummaryService = {
+      execute: vi.fn().mockResolvedValue('Late summary'),
+      displayOnThread: vi.fn(),
+      postInThread: vi.fn(),
+    };
+    const executor = new StreamExecutor({
+      summaryService: mockSummaryService,
+      requestCoordinator: { isRequestActive: () => true },
+    } as any);
+
+    await (executor as any).onSummaryTimerFire({ isActive: true, actionPanel: {} } as any, 'C123:t456');
+
+    expect(mockSummaryService.displayOnThread).not.toHaveBeenCalled();
+    expect(mockSummaryService.postInThread).not.toHaveBeenCalled();
   });
 
   it('catches updatePanel rejection without propagating', async () => {
@@ -8437,7 +8455,13 @@ describe('#846 — the turn-end summary in an es turn (execute e2e)', () => {
       steerPushedAt: { 'u-early': ES_AT - 60_000 },
     });
     expect((await done).success).toBe(true);
-    expect(deps.claudeHandler.setExecutiveSummary).toHaveBeenCalledWith('C7', 't7', ES.tldr, receiptAt(ES_AT));
+    expect(deps.claudeHandler.setExecutiveSummary).toHaveBeenCalledWith(
+      'C7',
+      't7',
+      ES.tldr,
+      receiptAt(ES_AT),
+      expect.stringMatching(/^U/),
+    );
     expect(deps.summaryTimer.start).not.toHaveBeenCalled();
     expect(deps.summaryService.displayEsTldrOnThread).toHaveBeenCalledWith(session);
     expect(session.executiveSummary?.source).toBe('es');

@@ -102,6 +102,18 @@ describe('server — the follow-up projects an idle card to NEEDS YOU', () => {
     expect(b.idle[0].waitingSince).toBeUndefined();
   });
 
+  it('goes on by itself as soon as its owner has a free slot → RUNNING meanwhile, not done', async () => {
+    dashboard.setDashboardFollowupHandler({ view: () => undefined, act: vi.fn(), goesOn: () => true });
+    try {
+      const b = await board(new Map([['C1:t1', session({ followUp: FOLLOW_UP })]]));
+      expect(b.working).toHaveLength(1);
+      expect(b.idle).toHaveLength(0);
+      expect(dashboard.cardGoesOn('C1:t1')).toBe(true);
+    } finally {
+      dashboard.setDashboardFollowupHandler(null);
+    }
+  });
+
   it('a follow-up with the model’s own question open → waiting, and the card carries the question (#917)', async () => {
     const question = {
       type: 'user_choices',

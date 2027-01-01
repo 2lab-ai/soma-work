@@ -249,7 +249,7 @@ describe('C1 — what soma-work injected, by its own wording', () => {
 
   it('unfinished work the host goes on with — its run and why, from the real turn text', () => {
     const { sysTurnInfo } = api();
-    const reason = 'PR #12 열림 — CI 실패';
+    const reason = 'PR #12 열림 — “</unfinished>” 뒤의 글이 CI에서 실패';
     expect(sysTurnInfo(user(followUpTurnText({ reason, run: 2, same: 1 }), SYSTEM))).toMatchObject({
       label: '자동 진행 #2',
       line: `끝나지 않은 작업을 이어서 진행 · ${reason}`,

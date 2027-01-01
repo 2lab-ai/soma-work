@@ -62,19 +62,6 @@ describe('boot recovery', () => {
     expect(noteHostBoot(DIR, LATER_BOOT)).toBe(false);
   });
 
-  it('unfinished work that waited for a slot goes on last, also when a pass before it failed', async () => {
-    const { h, calls } = handler({
-      drainRestartRequeuedFollowups: vi.fn(() => {
-        throw new Error('boom');
-      }),
-    } as any);
-    h.resumeWaitingUnfinishedWork = () => calls.push('unfinished');
-
-    await runBootRecovery(h, deps(false));
-
-    expect(calls).toEqual(['notify', 'goals', 'retries', 'unfinished']);
-  });
-
   it.each([
     ['crash recovery', { notifyCrashRecovery: vi.fn(async () => Promise.reject(new Error('slack down'))) }],
     [
