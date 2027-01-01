@@ -851,7 +851,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       turnId: channel.turnId,
     });
     channel.send({ type: 'stdin-end' });
-    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    await waitFor(() => turn.exit() && turn.closed(), 15_000, 'the turn to end');
     ended = true;
     expect(turn.exit()).toMatchObject({ cleared: true });
     await h.turn({ sessionKey: 'sess-unkept', turnId: 'unkept-4' });
