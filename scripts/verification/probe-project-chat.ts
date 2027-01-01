@@ -17,6 +17,7 @@ import * as path from 'node:path';
 import { runHostToolTurn } from '../../src/agent-runtime/host-tool-turn';
 import { assertLlmuxAnswers } from '../../src/auth/llmux-reachable';
 import { buildQueryEnv } from '../../src/auth/query-env-builder';
+import { upsertChannel } from '../../src/channel-registry';
 import { calculateTokenCost } from '../../src/metrics/model-registry';
 import type { ProjectTaskView } from '../../src/projects/board';
 import { ASK_EFFORT, type ChatHost, type TaskPermit, type TaskWait } from '../../src/projects/chat/port';
@@ -49,6 +50,8 @@ interface World {
 
 async function oneRun(run: number): Promise<void> {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-chat-'));
+  // A task whose channel is not known is a private one.
+  upsertChannel({ id: 'C0EXAMPLE', name: 'example', isPrivate: false });
   const vault = new ProjectVault(dataDir);
   setProjectVault(vault);
   const made = vault.create(OWNER, {
@@ -136,7 +139,7 @@ async function oneRun(run: number): Promise<void> {
         joinedAt: now,
         lastActivityAt: now,
         group: 'running',
-        channelId: '',
+        channelId: 'C0EXAMPLE',
         ownerId: order.userId,
         sessionKey: `work:C0EXAMPLE:${taskId}`,
       });

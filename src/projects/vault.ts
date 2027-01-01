@@ -96,6 +96,8 @@ export interface Project extends ProjectDefaults {
   share?: ProjectShare;
   /** Who may instruct all of its tasks and start new ones, beside its owner. */
   guests?: ProjectGuest[];
+  /** When the instructions became what they are; not there: nobody has changed them since this is kept. */
+  instructionsAt?: number;
   /** The goal and instructions before each change of them. Newest last. */
   earlier: { rev: number; at: number; goal: string; instructions: string }[];
 }
@@ -461,6 +463,7 @@ export class ProjectVault {
       ...next.project,
       rev: project.rev + 1,
       updatedAt: this.now(),
+      ...(next.project.instructions === project.instructions ? {} : { instructionsAt: this.now() }),
       earlier: changedText
         ? [
             ...project.earlier,

@@ -175,7 +175,10 @@ describe('a project', () => {
     const two = saved(vault.update(one.id, one.rev, { goal: null as never, channelId: null, model: ' ' }));
     expect(two).toMatchObject({ goal: '', instructions: 'i', repo: 'acme/a', effort: 'high' });
     expect('channelId' in two || 'model' in two).toBe(false);
+    // When the instructions became what they are is kept apart from every other change.
+    expect(two.instructionsAt).toBeUndefined();
     const three = saved(vault.update(one.id, two.rev, { repo: null, effort: null, instructions: null as never }));
+    expect(three.instructionsAt).toBe(three.updatedAt);
     expect(Object.keys(three)).not.toEqual(expect.arrayContaining(['repo']));
     expect(open().get(one.id)).toMatchObject({ name: 'Rocket', goal: '', instructions: '' });
   });
