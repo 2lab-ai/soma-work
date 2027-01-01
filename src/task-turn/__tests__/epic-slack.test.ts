@@ -406,6 +406,17 @@ describe('the Slack epic waker (#854)', () => {
     expect(refused.waker.waking('C1-1.0')).toBe(false);
   });
 
+  it('W0 — a wake whose ends could not be saved is tried once more; then the epic’s own work need not wait for it', async () => {
+    const consume = vi.fn(() => {
+      throw new Error('disk full');
+    });
+    const w = wakerWorld({ consume, retryMs: 1 });
+    w.waker.wake('C1-1.0');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(consume).toHaveBeenCalledTimes(2);
+    expect(w.waker.waking('C1-1.0')).toBe(false);
+  });
+
   it('W1 — an idle epic with pending ends wakes once: delivered first, then the fixed text into its thread', async () => {
     const w = wakerWorld();
     w.waker.wake('C1-1.0');

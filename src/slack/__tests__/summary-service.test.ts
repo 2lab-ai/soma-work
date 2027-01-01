@@ -299,6 +299,16 @@ describe('SummaryService', () => {
     });
 
     // Trace: S3, Section 3c
+    it('displayOnThread() keeps whose turn left work unfinished: without a name nothing goes on with it', () => {
+      const service = new SummaryService();
+      for (const by of ['U_OWNER', 'U_GUEST', undefined]) {
+        const session = makeSession();
+        service.displayOnThread(session, '<tldr>\ndone\n⚠️ **PR #1 open**\nnext\n</tldr>\nbody', by);
+        expect(session.followUp).toMatchObject({ reason: 'PR #1 open' });
+        expect(session.followUp?.by).toBe(by);
+      }
+    });
+
     it('displayOnThread() sets summaryBlocks on actionPanel', () => {
       const service = new SummaryService();
       const session = makeSession();

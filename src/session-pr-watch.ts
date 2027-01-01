@@ -596,6 +596,8 @@ export function createSettledDelivery(deps: SettledDeliveryDeps): {
     current?: () => boolean,
     as?: string,
   ) => Promise<boolean>;
+  /** A message waits to go into this session. */
+  waiting: (sessionKey: string) => boolean;
   stop: () => void;
 } {
   const now = deps.now ?? Date.now;
@@ -686,6 +688,7 @@ export function createSettledDelivery(deps: SettledDeliveryDeps): {
       ensureTimer();
       return true;
     },
+    waiting: (sessionKey) => pending.has(sessionKey),
     stop() {
       if (timer) clearInterval(timer);
       timer = undefined;

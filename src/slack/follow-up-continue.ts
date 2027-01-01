@@ -150,6 +150,13 @@ export function leftNotice(lang: DisplayLang, reason: string): string {
   )`ℹ️ 끝나지 않은 작업이 남아 있습니다. 이 스레드에 글을 쓰면 이어서 진행합니다.\n이유: ${quoted(reason)}`;
 }
 
+/** … when its thread cannot go on with it at all: the card runs on a node that is gone. */
+export function stuckNotice(lang: DisplayLang, reason: string): string {
+  return inLang(
+    lang,
+  )`ℹ️ 끝나지 않은 작업이 남아 있습니다. 이 카드의 노드가 삭제되어 이 스레드에서는 이어갈 수 없으니 새 작업으로 시작해 주세요.\n이유: ${quoted(reason)}`;
+}
+
 /** A required task the person has not done yet. */
 const isOpenTask = (a: { status?: string; optional?: boolean }): boolean => a.status === 'pending' && !a.optional;
 
@@ -282,20 +289,29 @@ interface TurnEvent {
   user?: string;
   saidBy?: string;
   synthetic?: boolean;
-  routeContext?: { hostTurn?: boolean; cronFire?: boolean; personsOrder?: boolean; goalOpeningId?: string };
+  routeContext?: {
+    hostTurn?: boolean;
+    cronFire?: boolean;
+    personsOrder?: boolean;
+    othersWords?: boolean;
+    goalOpeningId?: string;
+  };
 }
 
 /**
  * A turn is about to start for this message: whose work the session's is from here (the one who wrote it; a host turn
- * carries on what was there), and, for a person's word, the automatic runs count anew.
+ * carries on what was there, unless it brings another agent's words), and, for a person's word, the automatic runs count
+ * anew. What comes unsigned in the owner's name does not take the work back from someone else: a compaction may replay
+ * a guest's words so.
  */
 export function noteTurnFor(session: object, event: TurnEvent, now: number): void {
   const s = session as UnfinishedSession;
-  const { cronFire, hostTurn, goalOpeningId } = event.routeContext ?? {};
-  // The words of an emergency compaction's replay are their signer's, though it runs as the owner.
-  const by = cronFire || (!event.synthetic && !hostTurn) ? (event.saidBy ?? event.user) : undefined;
+  const { cronFire, hostTurn, personsOrder, othersWords, goalOpeningId } = event.routeContext ?? {};
   // A goal's first turn carries no signature of its own: the goal has it (`noteGoalSigner`).
   const personsGoal = !!goalOpeningId && goalOpeningId === s.goal?.goalId && !!s.goal.signedBy;
+  const signed = !!event.saidBy || cronFire || personsOrder || personsGoal;
+  const wrote = cronFire || (!event.synthetic && !hostTurn) ? (event.saidBy ?? event.user) : undefined;
+  const by = othersWords ? 'agent' : signed || wrote !== s.ownerId || !s.autoContinue?.by ? wrote : undefined;
   if (isWord(event) || personsGoal) noteUserWord(s, now);
   if (by) s.autoContinue = { since: 0, runs: 0, ...s.autoContinue, by };
 }

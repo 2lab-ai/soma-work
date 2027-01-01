@@ -31,6 +31,7 @@ import {
   questionSeen,
   turnOf,
 } from './dashboard';
+import { unfinishedRunOf } from './instruction-history';
 import { instructionStagesOf, undeliveredRefs } from './instruction-progress';
 import { type NextAction, nextActionsOfTurn } from './next-actions';
 import type { OnProject, RunOnProject } from './projects-routes';
@@ -59,6 +60,8 @@ export interface TaskPost {
   /** The project's chat sent it: `text` is the person's words, `added` what the project wrote with them. */
   fromChat?: true;
   added?: string;
+  /** The host's own turn on work that was left unfinished: its number; `text` is the reason. */
+  run?: number;
   /** Names of the files that came with it. */
   files?: string[];
   /** The number the page gave it when it sent it: for who sent it. */
@@ -182,7 +185,11 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean,
     const compact = turn.compact.endedAt !== undefined ? 'done' : runs ? 'running' : 'stopped';
     return { id, at, by: 'host', text: '', compact, ...refOf(turn, viewer) };
   }
-  if (turn.origin?.by === 'system') return { id, at, by: 'host', text: firstLineOf(turn.rawContent, HOST_LINE_MAX) };
+  if (turn.origin?.by === 'system') {
+    const work = unfinishedRunOf(turn.rawContent);
+    const text = firstLineOf(work?.reason || turn.rawContent, HOST_LINE_MAX);
+    return { id, at, by: 'host', text, ...(work ? { run: work.run } : {}) };
+  }
   const order = orderOf(turn.rawContent, turn.clientRef);
   return {
     id,

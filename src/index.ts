@@ -2619,6 +2619,8 @@ async function start() {
       },
       logger,
     });
+    // That result goes before the work the session left unfinished goes on by itself.
+    slackHandler.setHostResultProbe((sessionKey) => envSkillDelivery.waiting(sessionKey));
     // agent-mailbox — this instance reads its own inbox and hands each new mail to a session (src/mailbox/poller.ts).
     // A cheap long poll to the local mailbox server; a model runs only when mail arrives. Absent `mailbox` = off.
     const mailboxParsed = parseMailboxConfig(appConfig.mailbox);
@@ -2674,7 +2676,7 @@ async function start() {
                 synthetic: true,
                 skipDispatch: true,
                 // A mail body is another agent's words: never a command, never a skill call, never the user's answer.
-                routeContext: { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true },
+                routeContext: { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true, othersWords: true },
               })
                 .catch((error) => logger.warn('Mail turn failed', { error: (error as Error)?.message }))
                 .finally(() => {

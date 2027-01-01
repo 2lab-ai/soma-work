@@ -196,21 +196,36 @@ describe('it does not repeat for ever', () => {
     expect(runsAfter({ goalId: 'g1', signedBy: 'U1' })).toBe(0);
     expect(runsAfter({ goalId: 'g1' })).toBe(3);
     expect(runsAfter({ goalId: 'g2', signedBy: 'U1' })).toBe(3);
+    // … and the work is theirs again, whoever wrote before.
+    const s = idle({ goal: { goalId: 'g1', signedBy: 'U1' }, autoContinue: { since: WORD, runs: 3, by: 'U2' } });
+    noteTurnFor(s, { user: 'U1', routeContext: { goalOpeningId: 'g1' } }, NOW);
+    expect(s.autoContinue).toEqual({ since: NOW, runs: 0, by: 'U1' });
   });
 
   it('whose work it is: whoever wrote last, signed or not; a host turn carries on what was there', () => {
     const s = idle({ autoContinue: undefined });
     const count = { since: 0, runs: 3, reason: 'x', same: 1 };
-    const turnFor = (event: object) => {
-      s.autoContinue = { ...count, by: 'U1' };
+    const turnFor = (event: object, by: string | undefined = 'U1') => {
+      s.autoContinue = { ...count, by };
       noteTurnFor(s, event, NOW);
       return s.autoContinue;
     };
     expect(turnFor({ user: 'U2', saidBy: 'U2' })).toEqual({ since: NOW, runs: 0, by: 'U2' });
     // An instruction the project's chat gave by itself, for a guest: their work, no new count.
     expect(turnFor({ user: 'U2', routeContext: { userTaskSameWorkOk: true } })).toEqual({ ...count, by: 'U2' });
-    // An emergency compaction replays a guest's words as the owner.
+    // An emergency compaction replays a guest's words as the owner: signed, and — an order of the project's chat — not.
     expect(turnFor({ user: 'U1', saidBy: 'U2' })).toMatchObject({ by: 'U2' });
+    expect(turnFor({ user: 'U1' }, 'U2')).toMatchObject({ by: 'U2' });
+    expect(turnFor({ user: 'U1', routeContext: { personsOrder: true } }, 'U2')).toMatchObject({ by: 'U1' });
+    // Nobody wrote before: the project's chat started the task in the owner's name.
+    s.autoContinue = undefined;
+    noteTurnFor(s, { user: 'U1' }, NOW);
+    expect(s.autoContinue).toMatchObject({ by: 'U1' });
+    // Another agent's mail is its words, though it runs as the owner.
+    expect(turnFor({ user: 'U1', synthetic: true, routeContext: { hostTurn: true, othersWords: true } })).toEqual({
+      ...count,
+      by: 'agent',
+    });
     expect(turnFor({ user: 'U2', synthetic: true, routeContext: FOLLOW_UP_TURN_ROUTE })).toEqual({
       ...count,
       by: 'U1',

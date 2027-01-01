@@ -385,6 +385,11 @@ export interface MessageEvent {
      * on unfinished work count from it (`src/slack/follow-up-continue.ts` `isWord`). Host-only (`HOST_ONLY_ROUTE_FIELDS`).
      */
     personsOrder?: boolean;
+    /**
+     * With `hostTurn`: another agent's words (its mail), which are not the work of who the turn runs as. Nothing goes on
+     * by itself with what it leaves unfinished. Host-only (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    othersWords?: boolean;
   };
   files?: Array<{
     id: string;

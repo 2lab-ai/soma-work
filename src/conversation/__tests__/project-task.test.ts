@@ -128,6 +128,16 @@ describe('a task of a project, read beside its chat', () => {
     say(id, { role: 'user', userId: OWNER, userName: 'Kim', rawContent: `Words ${id}`, ...more });
   const ids = (body: { posts: { id: string }[] }) => body.posts.map(({ id }) => id);
 
+  it('a turn the host started on unfinished work is its number and the reason, not its English header', async () => {
+    const { followUpTurnText } = await import('../../slack/follow-up-continue');
+    const rawContent = followUpTurnText({ reason: 'PR #1 open — <review> pending\nCI red', run: 2, same: 0 });
+    ask('h', { rawContent, origin: { by: 'system' }, userId: undefined });
+    const { body } = await read();
+    expect(body.posts).toEqual([
+      expect.objectContaining({ id: 'h', by: 'host', run: 2, text: 'PR #1 open — <review> pending' }),
+    ]);
+  });
+
   it('what was said, whole: the person’s words apart from what the project added, and the bot’s own turns as a line', async () => {
     const { orderText } = await import('../../projects/chat/words');
     ask('a', { rawContent: orderText('Fix it\n\n---\nboth', 'Only the page.', 'ko'), clientRef: 'o-1' });

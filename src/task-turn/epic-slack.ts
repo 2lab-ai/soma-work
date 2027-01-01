@@ -584,6 +584,7 @@ export function createSlackEpicWaker(deps: SlackEpicWakerDeps): SlackEpicWaker {
           sessionKey,
           error: (error as Error)?.message ?? String(error),
         });
+        retryLater(sessionKey);
       });
     });
   }

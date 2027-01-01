@@ -393,6 +393,7 @@ export const HOST_ONLY_ROUTE_FIELDS = [
   'cronLetInBy',
   'projectLetInBy',
   'personsOrder',
+  'othersWords',
   'cronJobId',
   'cardWake',
 ] as const;

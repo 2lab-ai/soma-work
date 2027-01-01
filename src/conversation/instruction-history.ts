@@ -75,6 +75,13 @@ export function isHostTurn(t: TurnLike): boolean {
   return by === 'system';
 }
 
+/** The host's turn on unfinished work (`followUpTurnText`, src/slack/follow-up-continue.ts): its number and the reason. */
+export function unfinishedRunOf(rawContent: string): { run: number; reason: string } | undefined {
+  // To the last closing tag: the reason may hold one, the host's words after it do not.
+  const m = /^\s*\[unfinished-work (\d+)\][\s\S]*?<unfinished>([\s\S]*)<\/unfinished>/.exec(rawContent);
+  return m ? { run: Number(m[1]), reason: decodeSlackEntities(m[2]).trim() } : undefined;
+}
+
 /** A turn 대화 draws as a person's instruction. */
 export function isInstructionTurn(t: TurnLike): boolean {
   return !!t && t.role === 'user' && !t.rewoundAt && !isHostTurn(t);

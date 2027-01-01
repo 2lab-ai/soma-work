@@ -76,6 +76,8 @@ export interface SyntheticMessageEvent {
   routeContext?: {
     skipAutoBotThread?: boolean;
     /** Main parity — a cron fire: the job owner's own stored prompt (on a node card it is the owner's turn). */
+    /** With `hostTurn`: another agent's words (its mail) — `MessageEvent.routeContext.othersWords`. */
+    othersWords?: boolean;
     cronFire?: boolean;
     /**
      * #1665 — the job opted into the node (`runOn: 'node'`): a new card this fire opens follows the owner's default

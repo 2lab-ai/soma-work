@@ -5408,12 +5408,15 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
     expect(params.session.lastTurnError).toEqual({ text: message, at: expect.any(Number) });
   });
 
-  it('every turn of the model takes the verdict before it, a CONTINUE_SESSION leg too; compacting does not', async () => {
-    for (const [text, taken] of [
-      ['이어서 해줘', true],
-      ['/compact', false],
+  it('every turn of the model takes the verdict before it, a CONTINUE_SESSION leg too; an SDK command does not', async () => {
+    for (const [text, taken, over] of [
+      ['이어서 해줘', true, {}],
+      ['/compact', false, {}],
+      ['/cost', false, {}],
+      // The person's own words for something else: a turn of the model.
+      ['/compact is the label', true, { literalPrompt: true }],
     ] as const) {
-      const params = { ...createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' })), text };
+      const params = { ...createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' })), text, ...over };
       params.session.followUp = { reason: 'PR #1 open', at: 1, by: 'U1' };
       let atModel: unknown;
       async function* stream(): AsyncGenerator<any> {

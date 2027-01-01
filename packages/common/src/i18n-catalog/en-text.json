@@ -2029,6 +2029,7 @@
   "⏹️ 자동으로 {0}번 이어서 진행했지만 끝나지 않아 멈췄습니다. 이 스레드에 글을 쓰면 다시 진행합니다.\n이유: {1}": "⏹️ Went on automatically {0} times, but the work is not finished, so it stopped. Write in this thread to go on.\nReason: {1}",
   "⏹️ 자동으로 {0}번 이어서 진행했지만 끝나지 않아 멈췄습니다. 이 스레드에 글을 쓰면 다시 진행합니다.\n이유: {1}\n기다리는 사용자 작업: {2}": "⏹️ Went on automatically {0} times, but the work is not finished, so it stopped. Write in this thread to go on.\nReason: {1}\nWaiting for your task: {2}",
   "ℹ️ 끝나지 않은 작업이 남아 있습니다. 이 스레드에 글을 쓰면 이어서 진행합니다.\n이유: {0}": "ℹ️ Unfinished work is left here. Write in this thread to go on.\nReason: {0}",
+  "ℹ️ 끝나지 않은 작업이 남아 있습니다. 이 카드의 노드가 삭제되어 이 스레드에서는 이어갈 수 없으니 새 작업으로 시작해 주세요.\n이유: {0}": "ℹ️ Unfinished work is left here. This card's node was removed, so this thread cannot go on. Start it as a new task.\nReason: {0}",
   "✅ *{0}*\n직접 입력: _{1}_ _(대시보드)_": "✅ *{0}*\nCustom input: _{1}_ _(dashboard)_",
   "✅ *{0}*\n직접 입력: _{1}_ (대시보드)": "✅ *{0}*\nCustom input: _{1}_ (dashboard)",
   "세션": "Session",

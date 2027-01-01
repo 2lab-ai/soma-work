@@ -128,6 +128,7 @@ describe('SlackHandler — work a summary left unfinished', () => {
       startWithContinuation: async (text: string) => {
         // As the executor does where a turn starts.
         if (!String(text).startsWith('/compact')) voidFollowUp(session);
+        session.personStoppedWorkAt = undefined;
         await beforeModel(String(text));
         turns.push(String(text));
         users.push(session.currentInitiatorId);
@@ -248,7 +249,8 @@ describe('SlackHandler — work a summary left unfinished', () => {
       expect(ran()).toEqual(['이거 해줘', '/compact', '[unfinished-work 2]']);
     });
 
-    it('a person who stops the compaction stops the run behind it', async () => {
+    it('a person who stops the compaction stops the run behind it: that is the end who waits hears', async () => {
+      const ended = waits();
       compactsFirst(async (words) => {
         any.noteSessionStop(KEY, 'user-stop');
         await replay(words);
@@ -257,6 +259,7 @@ describe('SlackHandler — work a summary left unfinished', () => {
       await send();
       await wait();
       expect(ran()).toEqual(['이거 해줘', '/compact']);
+      expect(ended.mock.calls).toEqual([[KEY, { result: 'interrupted', reason: 'user-stop' }]]);
     });
   });
 
@@ -305,6 +308,28 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(ended).toHaveBeenCalledTimes(1);
   });
 
+  it('the board is drawn anew as the last run’s chain ends: until then its card stood in RUNNING', async () => {
+    const shown: boolean[] = [];
+    any.claudeHandler.broadcastSessionUpdate = () => void shown.push(handler.unfinishedWorkGoesOn(KEY));
+    onTurn = (n) => void summary(n === 1 ? REASON : undefined);
+    await send();
+    await settle();
+    expect(turns).toHaveLength(2);
+    expect(shown[shown.length - 1]).toBe(false);
+  });
+
+  it('the result of a hand-off on its way to the session goes first', async () => {
+    let waiting = true;
+    handler.setHostResultProbe((key) => key === KEY && waiting);
+    summary(REASON);
+    sweep();
+    await wait();
+    expect(handed).toHaveLength(0);
+    waiting = false;
+    await wait();
+    expect(handed).toHaveLength(1);
+  });
+
   describe('work that is not the owner’s own is left, and the thread told: no run has their rights for it', () => {
     const left = async () => {
       sweep();
@@ -351,6 +376,13 @@ describe('SlackHandler — work a summary left unfinished', () => {
       session.ownerId = 'env:acme-dev2';
       onTurn = () => void summary(REASON);
       await host('/deploy', { skipAutoBotThread: true, cronFire: true }, { user: 'env:acme-dev2' });
+      await left();
+    });
+
+    it('another agent’s mail into the owner’s thread', async () => {
+      onTurn = (n) => void (n === 2 && summary(REASON));
+      await send();
+      await host('mail', { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true, othersWords: true });
       await left();
     });
 
@@ -480,7 +512,8 @@ describe('SlackHandler — work a summary left unfinished', () => {
       expect(turns).toHaveLength(1);
     });
 
-    it('an SDK error that did not throw (max turns): the dispatcher calls it safe', async () => {
+    it('an SDK error that did not throw (max turns): the dispatcher calls it safe, who waits hears the error', async () => {
+      const ended = waits();
       onTurn = () => {
         summary(REASON);
         session.lastTurnError = { text: 'error_max_turns', at: 1 };
@@ -489,7 +522,18 @@ describe('SlackHandler — work a summary left unfinished', () => {
       await send();
       await wait();
       expect(turns).toHaveLength(1);
+      expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: 'error_max_turns' }]]);
     });
+  });
+
+  it('a message the restart had cut whose work goes on: its chain is told as over, with no end in it', async () => {
+    const heard: unknown[] = [];
+    handler.setChainSettledListener((_key, outcome) => void heard.push(chainEndOf(outcome)));
+    onTurn = (n) => void summary(n === 1 ? REASON : undefined);
+    any.followupQueue.enqueue(KEY, { user: 'U_OWNER', channel: 'C123', ts: '222.9', thread_ts: '111.222', text: 'x' });
+    expect(any.drainIdleRestartRequeued([KEY])).toBe(1);
+    await wait();
+    expect(heard).toEqual([undefined, { outcome: 'completed' }]);
   });
 
   it('a message the restart had cut whose work is left unfinished: who waits for it hears that', async () => {
@@ -612,11 +656,13 @@ describe('SlackHandler — work a summary left unfinished', () => {
       await send({ saidBy: undefined, routeContext: { personsOrder: true } });
       await settle();
       expect(session.autoContinue).toMatchObject({ runs: 0 });
-      // `/compact` typed by hand is no word on the work.
-      session.autoContinue = before;
-      await send({ text: '/compact', ts: '222.7' });
-      await settle();
-      expect(session.autoContinue).toBe(before);
+      // Typed by hand it is no word on the work, however it is spelled.
+      for (const [n, text] of ['/compact', 'compact', 'compact --yes'].entries()) {
+        session.autoContinue = before;
+        await send({ text, ts: `222.7${n}` });
+        await settle();
+        expect(session.autoContinue, text).toBe(before);
+      }
     });
   });
 
@@ -903,15 +949,45 @@ describe('SlackHandler — work a summary left unfinished', () => {
       expect(queue.hasFreeSlot('U_OWNER', 'C9:9')).toBe(true);
     });
 
-    it('a person who stops it while it waits for a slot: that is its end', async () => {
+    it.each([
+      ['a stop', () => any.noteSessionStop(KEY, 'user-stop')],
+      ['a reset of the conversation', () => void (session.followUp = undefined)],
+    ])('a person sets it aside while it waits for a slot, by %s: that is its end, told once', async (_how, act) => {
       const ended = waits();
       onTurn = () => void summary(REASON);
       await host('[work-queue] 차례가 왔습니다', { skipAutoBotThread: true, hostTurn: true });
-      await settle();
+      sweep();
+      await wait();
       expect(ended).not.toHaveBeenCalled();
-      any.noteSessionStop(KEY, 'user-stop');
-      any.noteSessionStop(KEY, 'user-stop');
+      act();
+      await wait();
       expect(ended.mock.calls).toEqual([[KEY, { result: 'interrupted', reason: 'user-stop' }]]);
+    });
+
+    it('a goal the person sets aside meanwhile: who waits hears that the work is unfinished, once', async () => {
+      const ended = waits();
+      onTurn = () => void summary(REASON);
+      await host('[work-queue] 차례가 왔습니다', { skipAutoBotThread: true, hostTurn: true });
+      session.goalPaused = [{ goalId: 'g1', status: 'paused', updatedAt: Date.now() }];
+      sweep();
+      await wait();
+      expect(ended.mock.calls).toEqual([[KEY, { result: 'error', reason: expect.stringContaining(REASON) }]]);
+    });
+
+    it('a look at the owed ends that fails is no crash either', async () => {
+      const ended = waits();
+      onTurn = () => void summary(REASON);
+      await host('[work-queue] 차례가 왔습니다', { skipAutoBotThread: true, hostTurn: true });
+      const broken = vi.spyOn(handler, 'sessionWaitsOnHost').mockImplementation(() => {
+        throw new Error('database is locked');
+      });
+      session.followUp = undefined;
+      sweep();
+      await wait();
+      expect(ended).not.toHaveBeenCalled();
+      broken.mockReturnValue(false);
+      await wait();
+      expect(ended).toHaveBeenCalledTimes(1);
     });
 
     it('lets what the person sent to this thread meanwhile go first', async () => {
@@ -1070,6 +1146,7 @@ describe('SlackHandler — work a summary left unfinished', () => {
         // Another question of the host's, and one of the model's.
         at('3', { pendingQuestion: { questions: [{ id: 'goal-stall' }], hostTurnId: 'host:k:4' } }),
         at('4', { pendingChoice: { turnId: 'model:7', question: { question: 'A or B?' } } }),
+        at('5', { pendingChoice: { turnId: 'model:8', question }, waitingForChoice: true }),
       ];
       expect(handler.tellLeftWork()).toBe(3);
       await settle();
@@ -1108,7 +1185,8 @@ describe('SlackHandler — work a summary left unfinished', () => {
       sweep();
       await wait();
       expect(turns).toHaveLength(0);
-      expect(notices).toEqual([expect.stringContaining('node')]);
+      // Not "write here": this card cannot run anywhere else.
+      expect(notices).toEqual([expect.stringMatching(/^ℹ️.*노드.*새 작업/)]);
       expect(handler.unfinishedWorkGoesOn(KEY)).toBe(false);
     } finally {
       setUserNodeDirectory(undefined);
@@ -1116,11 +1194,17 @@ describe('SlackHandler — work a summary left unfinished', () => {
     }
   });
 
-  it('while the bot shuts down nothing starts', async () => {
-    vi.spyOn(handler, 'isShuttingDown').mockReturnValue(true);
-    summary(REASON);
+  it('while the bot shuts down nothing starts, and the next start goes on with it: no end to tell', async () => {
+    const ended = waits();
+    onTurn = () => {
+      summary(REASON);
+      vi.spyOn(handler, 'isShuttingDown').mockReturnValue(true);
+    };
+    await send();
     sweep();
     await wait();
-    expect(turns).toHaveLength(0);
+    expect(turns).toHaveLength(1);
+    expect(ended).not.toHaveBeenCalled();
+    expect(hasOpenVerdict(session)).toBe(true);
   });
 });
