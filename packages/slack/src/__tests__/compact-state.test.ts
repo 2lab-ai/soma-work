@@ -267,6 +267,13 @@ describe('what does a cron job’s work stays apart from what does none', () => 
     expect(s.compactPendingDispatches?.map(({ text }) => text)).toEqual(['하나\n둘', '셋']);
   });
 
+  it('nor are words meant for two tasks: the thread’s task may have changed in between', () => {
+    const s: CompactStateSession = {};
+    stashUserMessageDuringCompaction(s, { ...nobodys, meantTask: 't1' }, '하나');
+    stashUserMessageDuringCompaction(s, { ...nobodys, meantTask: 't2' }, '둘');
+    expect(s.compactPendingDispatches?.map(({ text }) => text)).toEqual(['하나', '둘']);
+  });
+
   it('in the queue, and against the intercepted message', () => {
     const s: CompactStateSession = {};
     stashUserMessageDuringCompaction(s, own, '올려줘');
