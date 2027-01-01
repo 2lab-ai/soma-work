@@ -68,13 +68,11 @@ const UPLOADS = [{ source: '/tmp/report.pdf', target: 'uploads/report.pdf', size
 let online: boolean;
 /** In place of `online`, at each look. */
 let look: (() => boolean) | undefined;
-/** There when the turn that waits looks, gone when it comes to the gate. */
-const goneAtTheGate = () => {
-  const gate = new Error().stack?.includes('resolveNodeDispatch') === true;
-  if (gate) gates += 1;
-  return !gate;
-};
+/** How often the dispatch gate asked for the node. */
 let gates: number;
+const atTheGate = () => new Error().stack?.includes('resolveNodeDispatch') === true;
+/** There when the turn that waits looks, gone when it comes to the gate. */
+const goneAtTheGate = () => !atTheGate();
 let removed: boolean;
 let handler: ClaudeHandler;
 /** Per try: the words it was given, and its rollback. */
@@ -192,7 +190,10 @@ beforeEach(() => {
   setUserNodeDirectory({
     get: (id) => (removed ? undefined : { id, owner: OWNER, name: 'mac', workRoot: '/w' }),
     ownedBy: () => [],
-    isOnline: () => look?.() ?? online,
+    isOnline: () => {
+      if (atTheGate()) gates += 1;
+      return look?.() ?? online;
+    },
     setSandbox: () => {
       throw new Error('unused');
     },
@@ -246,8 +247,10 @@ describe('a turn that did not start on its node', () => {
     const turn = runTurn(card());
     await pass(100);
     online = false;
+    const before = gates;
     await pass(40 * 60_000);
     expect(asked).toHaveLength(1);
+    expect(gates).toBe(before); // nothing of a try is prepared for a node that is not there
     online = true;
     await pass(1_000);
     expect(asked).toHaveLength(2);
