@@ -104,13 +104,20 @@ describe('Dashboard — context rollback routes (#744)', () => {
   it('POST fork starts a task in the same channel with what the old one knew, for its own person only', async () => {
     const old = { ...liveSession({ model: 'm2', effort: 'high', title: 'Paint' }) };
     dashboard.setDashboardSessionAccessor(() => new Map([['C1:t1', old]]));
-    const start = vi.fn(async () => ({ channel: 'C1', threadTs: '9', sessionKey: 'C1:9', status: 'running' }));
+    const channels = [{ id: 'C1', name: 'work' }];
+    let stage: string | undefined;
+    let status = 'running';
+    const progress = await import('../instruction-progress');
+    const start = vi.fn(async (_who: string, { requestId }: { requestId: string }) => {
+      if (stage) progress.noteInstructionStage('C1:9', requestId, stage as never);
+      return { channel: 'C1', threadTs: '9', sessionKey: 'C1:9', status };
+    });
     const models = [
       { nickname: 'a', model: 'm1' },
       { nickname: 'b', model: 'm2' },
     ];
     dashboard.setDashboardNewTaskProvider({
-      context: async () => ({ models, defaultEffort: 'low', channels: [] }),
+      context: async () => ({ models, defaultEffort: 'low', channels }),
       start,
     });
     const fork = (who: string, body: object) =>
@@ -135,6 +142,24 @@ describe('Dashboard — context rollback routes (#744)', () => {
         fork: { from: { sessionId: 'sid1', uuid: 'u' }, title: 'Paint (복제)' },
       }),
     );
+    // No card came, and nothing says it stands in the line: that is no success yet.
+    status = 'starting';
+    expect((await fork('U1', { message: 'go' })).body).toMatchObject({ ok: true, unsure: true });
+    stage = 'queued';
+    expect((await fork('U1', { message: 'go' })).body.unsure).toBeUndefined();
+    stage = 'same-work';
+    expect(await fork('U1', { message: 'go' })).toMatchObject({
+      status: 409,
+      body: { error: expect.stringContaining('이미 진행 중') },
+    });
+    // Whoever has left the channel since starts nothing there; their own DM is on no list.
+    stage = undefined;
+    channels.pop();
+    const before = start.mock.calls.length;
+    expect((await fork('U1', { message: 'go' })).status).toBe(409);
+    expect(start).toHaveBeenCalledTimes(before);
+    old.channelId = 'D1';
+    expect((await fork('U1', { message: 'go' })).status).toBe(200);
   });
 
   it('POST rollback passes the point; a refusal answers its status and words', async () => {

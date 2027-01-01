@@ -657,6 +657,7 @@ export class TurnTools {
         items.map(({ taskId }) => taskId),
       ).filter(({ id }) => chat.moveAct(id, 'open', 'doing', { by: userId }));
       const did: typeof found = [];
+      let unsure = false;
       for (const item of items) {
         if (signal.aborted) break;
         const result = await this.doOne(args.act, item, given, () => !signal.aborted && stands());
@@ -664,6 +665,7 @@ export class TurnTools {
           did.push(item);
           went.add(item.taskId);
           last = result.body;
+          unsure ||= result.body.unsure === true;
           if (args.act === 'fork') this.showFork(result.body);
         } else failed.push({ task: item.title, why: result.message });
       }
@@ -672,7 +674,9 @@ export class TurnTools {
         const all = tasks.every(({ taskId }) => went.has(taskId));
         chat.moveAct(id, 'doing', all ? 'done' : 'open', all ? { by: userId } : {});
       }
-      const kept = did.length ? { ...note, tasks: named(did), state: 'done' as const } : undefined;
+      const kept = did.length
+        ? { ...note, tasks: named(did), state: 'done' as const, ...(unsure ? { error: NOT_SEEN } : {}) }
+        : undefined;
       this.underWay = undefined;
       chat.noteAct(turnId, note.id, kept);
       if (kept) this.acts.push(kept);
@@ -685,6 +689,7 @@ export class TurnTools {
       ...reply({
         ok: !failed.length,
         ...(done.length ? { done, ...(threadOf(last) ? { newTask: threadOf(last) } : {}) } : {}),
+        ...(last.unsure === true ? { unconfirmed: NOT_SEEN } : {}),
         ...(open.length
           ? { offered: open.map(({ title }) => title), note: unasked.length ? OFFERED : OFFERED_ANEW }
           : {}),
@@ -1895,6 +1900,7 @@ const OFFERED =
   'The person did not order this, so it is not done: under your post they can say yes or no. Do not ask them in words too.';
 const OFFERED_ANEW =
   'It is not what they were asked about any more, so it is not done: under your post they are asked about what it is now. Say so.';
+const NOT_SEEN = '시작했는지 아직 확인하지 못했습니다. 새 작업의 스레드에서 확인해 주세요';
 const PRESSED = 'They have pressed yes to it, and it is being done now.';
 const ASKED_ANEW = '그사이 달라져서 다시 물었습니다';
 const NO_OUTSIDE =

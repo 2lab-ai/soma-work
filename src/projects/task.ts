@@ -323,14 +323,7 @@ export function putIntoProject(
     );
   }
   if (!session.taskId) return refuse(409, '작업 번호가 없는 오래된 작업이라 넣을 수 없습니다');
-  // It may have been started outside the sandbox, by anyone who instructs it, and a turn, a process or words on their way
-  // may be left of that: it goes in only when there is none (ADR 0005 §6).
-  if (getSandboxOffAllowed() && !opts.atRest) {
-    return refuse(
-      409,
-      '이 서버에서는 멈춰 있는 작업만 프로젝트에 넣을 수 있습니다. 샌드박스 밖에서 실행하던 일이나 남은 프로세스가 있을 수 있습니다. 작업이 끝난 뒤 다시 넣거나, 프로젝트에서 새 작업으로 시작해 주세요',
-    );
-  }
+  if (getSandboxOffAllowed() && !opts.atRest) return refuse(409, NOT_AT_REST);
   // It could not go on in there.
   const held = projectSandboxRefusal(by);
   if (held) return refuse(409, held.text);
@@ -342,11 +335,19 @@ export function putIntoProject(
   return joined.ok ? { ok: true } : refuse(409, joined.message);
 }
 
+/**
+ * It may have been started outside the sandbox, by anyone who instructs it, and a turn, a process or words on their way may
+ * be left of that, of a closed one too: it goes in only when there is none (ADR 0005 §6).
+ */
+const NOT_AT_REST =
+  '이 서버에서는 멈춰 있는 작업만 프로젝트에 넣을 수 있습니다. 샌드박스 밖에서 실행하던 일이나 남은 프로세스가 있을 수 있습니다. 작업이 끝난 뒤 다시 넣거나, 프로젝트에서 새 작업으로 시작해 주세요';
+
 /** A closed task, as the archive has it: it is over in the project too, and is opened again from there. */
 export function putArchivedIntoProject(
   archived: ArchivedSession,
   projectId: string,
   by: string,
+  opts: { atRest?: boolean } = {},
 ): ReturnType<typeof putIntoProject> {
   const refuse = (status: 404 | 409, message: string) => ({ ok: false as const, status, message });
   const project = projectVault().get(projectId);
@@ -357,6 +358,7 @@ export function putArchivedIntoProject(
   if (archived.incidentRequest || archived.kind === 'epic' || archived.parentTaskId || archived.nodePlacement) {
     return refuse(409, '에픽, 장애 대응, 원격 노드의 작업은 프로젝트에 넣을 수 없습니다');
   }
+  if (getSandboxOffAllowed() && !opts.atRest) return refuse(409, NOT_AT_REST);
   const joined = projectVault().join(projectId, {
     // What is asked of a session here the archive has under the same names.
     ...taskRecordOf(archived as unknown as ConversationSession, archived.sessionKey),
@@ -416,6 +418,20 @@ export function projectOfCard(
     logger.error('The project vault cannot be read — the card does not go on elsewhere', error);
     return projectRefusal('unreadable');
   }
+}
+
+/**
+ * What a turn that ends leaves: in its project the task's own record, else what its person's memory is told (`capture`).
+ * Of a task that was taken out while the turn ran neither has it: it was the project's turn, and that hears no more.
+ */
+export function leaveOfTurn(
+  session: ConversationSession,
+  sessionKey: string,
+  result: string | undefined,
+  capture: () => void,
+): void {
+  if (projectMembershipOf(session.taskId)) recordProjectTask(session, sessionKey, { result });
+  else if (!session.turnOfProject) capture();
 }
 
 /** The refusal of a turn that may not run, or undefined (an ordinary task too). */

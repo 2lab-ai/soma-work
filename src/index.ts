@@ -1010,6 +1010,7 @@ async function start() {
         inspect: (input) => monitor.inspect(input),
         book: leftovers,
         scanNow: () => keeper.scanNow(),
+        strayOf: (since) => keeper.strayOf(since),
       });
     }
 

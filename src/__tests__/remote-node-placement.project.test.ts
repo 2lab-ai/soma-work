@@ -191,3 +191,8 @@ it('a message without a project says nothing about the thread’s owner to someo
   expect(mainOnlyMessage(message(), { sessionKey: THREAD, userId: OTHER })).toBe(false);
   expect(mainOnlyMessage(undefined, { sessionKey: THREAD, userId: OWNER })).toBe(false);
 });
+
+it('a copy of a task goes on with a conversation this host has: not on a node, whatever its person chose', () => {
+  const copy = { ...message(), forkFrom: { sessionId: 's' } };
+  expect(mainOnlyMessage(copy, { sessionKey: 'C1:1.1', userId: OTHER })).toBe(true);
+});

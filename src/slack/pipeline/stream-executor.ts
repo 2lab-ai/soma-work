@@ -33,8 +33,7 @@ import {
   stripOneMSuffix,
 } from '../../metrics/model-registry';
 import { interceptToolResults } from '../../metrics/tool-result-interceptor';
-import { recordProjectTask } from '../../projects/task';
-import { projectMembershipOf } from '../../projects/turn';
+import { leaveOfTurn, recordProjectTask } from '../../projects/task';
 import { checkAndSchedulePendingCompact } from '../../session/compact-threshold-checker';
 import { buildCompactionContext, snapshotFromSession } from '../../session/compaction-context-builder';
 import type { ConversationSession as RootSession } from '../../types';
@@ -76,8 +75,7 @@ setStreamExecutorProviders({
   // the turn ended on as its result.
   captureMemoryTurn: (userId, userText, assistantText, session, sessionKey, lastShownText) => {
     const task = session as unknown as RootSession;
-    if (projectMembershipOf(task.taskId)) recordProjectTask(task, sessionKey, { result: lastShownText });
-    else captureTurnEpisodic(userId, userText, assistantText);
+    leaveOfTurn(task, sessionKey, lastShownText, () => captureTurnEpisodic(userId, userText, assistantText));
   },
   scheduleLinkDerivedTitleRefresh,
   isMidThreadMention,

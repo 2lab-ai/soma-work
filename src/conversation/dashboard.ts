@@ -7320,8 +7320,14 @@ export async function registerDashboardRoutes(
         const context = await _newTaskProvider.context(userId, { fresh: true });
         const model = context.models.find((each) => each.model === source.model) ?? context.models[0];
         if (!model) return void reply.status(409).send({ error: '쓸 수 있는 모델이 없습니다. 잠시 뒤에 다시 시도해 주세요' });
+        // They may have left the channel since. Their own DM with the bot is on no list.
+        const mayPost = source.channelId.startsWith('D') || context.channels.some(({ id }) => id === source.channelId);
+        if (!mayPost) {
+          return void reply.status(409).send({ error: '이 작업의 Slack 채널에 더는 작업을 시작할 수 없습니다. 본인과 봇이 그 채널에 있는지 확인해 주세요' });
+        }
+        const requestId = randomUUID();
         const started = await _newTaskProvider.start(userId, {
-          requestId: randomUUID(),
+          requestId,
           prompt: message.trim(),
           nickname: model.nickname,
           model: model.model,
@@ -7335,8 +7341,14 @@ export async function registerDashboardRoutes(
           ...unsignedOf(request.body),
         });
         rememberDashboardLaunch(started.sessionKey);
+        const stage = instructionStagesOf(started.sessionKey).find(({ ref }) => ref === requestId)?.stage;
+        if (stage === 'same-work') {
+          return void reply.status(409).send({ error: '같은 작업이 이미 진행 중이거나 대기 중이라 시작하지 않았습니다. 그래도 시작하려면 새로 생긴 Slack 스레드에서 누르세요' });
+        }
         const taskId = liveSessionOf(started.sessionKey)?.taskId;
-        reply.send({ ok: true, threadKey: started.sessionKey, ...(taskId ? { taskId } : {}) });
+        // No card yet, and not in the line either: whether it starts shows in its thread.
+        const unsure = started.status !== 'running' && stage !== 'queued';
+        reply.send({ ok: true, threadKey: started.sessionKey, ...(taskId ? { taskId } : {}), ...(unsure ? { unsure } : {}) });
       } catch (error) {
         if (error instanceof NewTaskError) return void reply.status(error.statusCode).send({ error: error.message });
         logger.error('Error making a copy of a task', error);

@@ -284,7 +284,9 @@ export async function launchNewTask(
     ...(submission.epic === true ? { epicOverride: true as const } : {}),
     ...(submission.projectId ? { projectId: submission.projectId } : {}),
     ...(order ? { taskTitle: order.title, dashboardClientRef: order.id } : {}),
-    ...(submission.fork ? { taskTitle: submission.fork.title, forkFrom: submission.fork.from } : {}),
+    ...(submission.fork
+      ? { taskTitle: submission.fork.title, forkFrom: submission.fork.from, dashboardClientRef: submission.requestId }
+      : {}),
     ...(onHeader ? { botThreadRoot: true as const } : {}),
     routeContext: {
       skipAutoBotThread: true,

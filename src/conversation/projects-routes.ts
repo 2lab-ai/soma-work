@@ -60,7 +60,7 @@ import {
 } from '../projects/access';
 import { onProjectChat } from '../projects/chat/active';
 import { archiveProject, deleteProject } from '../projects/lifecycle';
-import { nothingLeftOf } from '../projects/outside';
+import { movedAt, nothingLeftOf } from '../projects/outside';
 import { reopenProjectTask } from '../projects/reopen';
 import { putIntoProject } from '../projects/task';
 import {
@@ -409,8 +409,12 @@ export function registerProjectsRoutes(
       if (!key || !live || live.session.ownerId !== userId) {
         return void reply.status(404).send({ error: NO_TASK_TEXT });
       }
-      const atRest = await nothingLeftOf(key);
-      const put = putIntoProject(live.session, key, project.id, userId, { atRest });
+      const atRest = await nothingLeftOf(key, movedAt(live.session));
+      // That took a moment: the thread may have another task by now.
+      const { session } = liveCardOf(key) ?? {};
+      if (!session || session.taskId !== live.session.taskId)
+        return void reply.status(404).send({ error: NO_TASK_TEXT });
+      const put = putIntoProject(session, key, project.id, userId, { atRest });
       if (!put.ok) return void reply.status(put.status).send({ error: put.message });
       broadcastSingleSessionUpdate(key);
       reply.send({ ok: true });

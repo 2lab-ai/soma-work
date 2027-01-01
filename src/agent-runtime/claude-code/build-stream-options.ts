@@ -338,6 +338,7 @@ export async function buildStreamOptions(
   // on this host — or not at all (`projects/turn.ts`): never as an ordinary task.
   const projectTurn = projectTurnOf(session, slackContext?.user);
   if (projectTurn && 'refused' in projectTurn) throw new ProjectTurnRefusedError(projectTurn);
+  if (session) session.turnOfProject = projectTurn ? true : undefined;
 
   // #1531 — a card placed on a node runs there or not at all: any placement present is checked (a damaged one is
   // refused), and a host without the node-turn port does not start the turn — never on the main host instead.

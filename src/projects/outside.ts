@@ -56,9 +56,13 @@ const described = (source: ConversationSession, key: string, closedAt?: number):
 export async function tasksOutside(userId: string): Promise<OutsideTask[]> {
   // The files first, one after the other: what lives is looked at when nothing is waited for any more.
   const closed = new Map<string, { task: OutsideTask; sessionKey: string }>();
+  const seen = new Set<string>();
   for await (const archived of getArchiveStore().newestFirst(Date.now() - CLOSED_MS)) {
     const { taskId, ownerId, sessionKey, archivedAt } = archived;
-    if (ownerId !== userId || !taskId || closed.has(taskId) || special(archived)) continue;
+    // An earlier card of a thread is not the thread's any more: what waits or runs there is the last one's.
+    const last = !seen.has(sessionKey);
+    seen.add(sessionKey);
+    if (!last || ownerId !== userId || !taskId || closed.has(taskId) || special(archived)) continue;
     const task = described(archived as unknown as ConversationSession, sessionKey, archivedAt);
     closed.set(taskId, { task, sessionKey });
   }
@@ -91,20 +95,28 @@ function restsNow(sessionKey: string): boolean {
 
 /**
  * Whether nothing of the task runs or is on its way: no turn, nothing that starts one, no message that waits, and no
- * process that its turns left behind. Not known is no.
+ * process that its turns left behind, in its tree or out of it. `since`: when it last did something. `closed`: it has no
+ * card any more. Not known is no.
  */
-export async function nothingLeftOf(sessionKey: string): Promise<boolean> {
-  if (!restsNow(sessionKey)) return false;
+export async function nothingLeftOf(sessionKey: string, since: number, closed = false): Promise<boolean> {
+  const rests = () => closed || restsNow(sessionKey);
+  if (!rests()) return false;
   const source = getNodeProcessSource();
   if (!source) return false;
   try {
-    const view = source.book.view(await source.fresh());
-    // The sample took a moment, and a turn may have started in it.
-    return restsNow(sessionKey) && !view.tasks.some((task) => task.sessionKey === sessionKey && task.processCount > 0);
+    const stray = await source.strayOf?.(since);
+    if (!stray || stray.has(sessionKey)) return false;
+    const view = source.book.view(await source.fresh(0));
+    // That took a moment, and a turn may have started in it.
+    return rests() && !view.tasks.some((task) => task.sessionKey === sessionKey && task.processCount > 0);
   } catch {
     return false;
   }
 }
+
+/** When the task last did something; where nobody knows, just now. */
+export const movedAt = (session: Pick<ConversationSession, 'lastActivity'> | undefined): number =>
+  (session?.lastActivity ? new Date(session.lastActivity) : new Date()).getTime();
 
 /** Into the project, whether it runs or is over; for the task's own person. */
 export async function takeIn(
@@ -114,15 +126,21 @@ export async function takeIn(
 ): Promise<ReturnType<typeof putIntoProject>> {
   const key = keyOf(taskId);
   if (key) {
-    const atRest = await nothingLeftOf(key);
+    const atRest = await nothingLeftOf(key, movedAt(new Map(sessions()).get(key)));
     // It is looked up again: that took a moment.
     const session = new Map(sessions()).get(key);
     if (session?.taskId === taskId) return putIntoProject(session, key, projectId, by, { atRest });
   }
   const archived = getArchiveStore().latestByTaskId(taskId);
-  return archived
-    ? putArchivedIntoProject(archived, projectId, by)
-    : { ok: false, status: 404, message: '작업을 찾을 수 없습니다' };
+  if (!archived) return { ok: false, status: 404, message: '작업을 찾을 수 없습니다' };
+  const { sessionKey, archivedAt } = archived;
+  const atRest = await nothingLeftOf(sessionKey, archivedAt, true);
+  // The queue and the archive of a project go by the thread: it is taken in by its last card only.
+  const goesOn = [...sessions()].some(([at, session]) => at === sessionKey && !session.terminated);
+  if (goesOn || getArchiveStore().latest(sessionKey)?.taskId !== taskId) {
+    return { ok: false, status: 409, message: '그 스레드에서 새 작업이 이어지고 있습니다. 그 작업을 넣어 주세요' };
+  }
+  return putArchivedIntoProject(archived, projectId, by, { atRest });
 }
 
 export const takeOut = (projectId: string, taskId: string, by: string): ReturnType<typeof takeOutOfProject> =>

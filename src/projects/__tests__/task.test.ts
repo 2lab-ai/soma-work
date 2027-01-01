@@ -10,6 +10,7 @@ import {
   carryProjectTask,
   firstLineOf,
   joinNewCard,
+  leaveOfTurn,
   ownTitle,
   putArchivedIntoProject,
   putIntoProject,
@@ -514,6 +515,22 @@ describe('takeOutOfProject', () => {
     reopen();
     // It can come back, or go to another project.
     expect(putIntoProject(live, KEY, make('Other').id, OWNER)).toEqual({ ok: true });
+  });
+
+  it('the turn that runs while it is taken out is the project’s to its end: its person’s memory hears nothing of it', () => {
+    join('task-1');
+    const live = session({ taskId: 'task-1', turnOfProject: true });
+    const kept: string[] = [];
+    const ends = (result: string) => leaveOfTurn(live, KEY, result, () => kept.push(result));
+    ends('in the project');
+    expect(vault.tasks(project.id)[0].result).toBe('in the project');
+    expect(takeOutOfProject(project.id, 'task-1', OWNER, () => live)).toMatchObject({ ok: true });
+    ends('taken out meanwhile');
+    expect(vault.tasks(project.id)).toEqual([]);
+    // Its next turn is an ordinary one (`build-stream-options.ts`).
+    live.turnOfProject = undefined;
+    ends('an ordinary one');
+    expect(kept).toEqual(['an ordinary one']);
   });
 
   it('by its owner or the project’s, and by nobody else', () => {

@@ -163,7 +163,11 @@ describe('what a person can do with a task, on the dashboard’s own routes', ()
       request: on('rollback', { ok: true }),
     });
     dashboard.setDashboardNewTaskProvider({
-      context: async () => ({ models: [{ nickname: 'a', model: 'm1' }], defaultEffort: 'low', channels: [] }),
+      context: async () => ({
+        models: [{ nickname: 'a', model: 'm1' }],
+        defaultEffort: 'low',
+        channels: [{ id: 'C1' }],
+      }),
       start: on('fork', { channel: 'C1', threadTs: '9', sessionKey: 'C1:9', status: 'running' }),
     } as never);
     dashboard.setDashboardGoalHandler(on('goal', { ok: true }));
