@@ -109,7 +109,14 @@ describe('a yes said in the chat (O26)', () => {
       stands: yes.stands,
     });
     expect(goal).toHaveBeenCalledWith('k', { goalId: 'g1', decisionId: 'd1', decision: 'continue' }, OWNER);
-    expect(plan).toHaveBeenCalledWith({ sessionKey: 'k', decision: 'start', revision: 2, actorUserId: OWNER });
+    // It may be taken back while the plan is on its way into the thread.
+    expect(plan).toHaveBeenCalledWith({
+      sessionKey: 'k',
+      decision: 'start',
+      revision: 2,
+      actorUserId: OWNER,
+      stands: yes.stands,
+    });
   });
 
   it('says why it was not taken', async () => {

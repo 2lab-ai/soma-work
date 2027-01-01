@@ -134,7 +134,13 @@ export const press: ChatHostDeps['press'] = {
     return undefined;
   },
   startPlan: async (sessionKey, revision, yes) => {
-    const said = await cardAnswers.plan({ sessionKey, decision: 'start', revision, actorUserId: yes.userId });
+    const said = await cardAnswers.plan({
+      sessionKey,
+      decision: 'start',
+      revision,
+      actorUserId: yes.userId,
+      stands: yes.stands,
+    });
     if (!said) return NOT_READY;
     if (said.status >= 400) return String(said.body.error ?? 'its plan did not start');
     note(sessionKey, '✅ 계획 시작', yes);

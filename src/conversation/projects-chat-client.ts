@@ -286,7 +286,7 @@ function chTaskOf(ref) {
 }
 function chChip(ref) {
   var t = chTaskOf(ref);
-  var how = { 'new': '새 작업', again: '이어서', approved: '승인 전달', held: '앞 병합 뒤 전달', waiting: '새 말에 답한 뒤 전달' }[ref.how];
+  var how = { 'new': '새 작업', again: '이어서', approved: '승인 전달', passing: '승인 전달 중', held: '앞 병합 뒤 전달', waiting: '새 말에 답한 뒤 전달' }[ref.how];
   var tag = how ? '<span class="ch-how">' + how + '</span>' : '';
   if (!t) return ref.how === 'new' ? '<li><span class="ch-chip"><span class="ui-spinner is-sm" aria-hidden="true"></span>' + tag + '<span class="ch-name">시작하는 중</span></span></li>' : '';
   var state = PP_NOTES[t.note] ? [PP_NOTES[t.note].label, PP_NOTES[t.note].tone] : CH_GROUPS[t.group] || ['', 'idle'];

@@ -2741,6 +2741,8 @@ type TaskPlanHandler = (request: {
   actorUserId: string;
   /** Z 2026-11-27 — an admin in 관리자 모드 decides: no owner approval. */
   adminMode?: true;
+  /** Of a yes that may be taken back while it is on its way (`TaskPlanDecisionRequest`). */
+  stands?: () => boolean;
 }) => Promise<{ status: number; body: Record<string, unknown> }>;
 let _taskPlanHandlerFn: TaskPlanHandler | null = null;
 export function setDashboardTaskPlanHandler(fn: TaskPlanHandler | null): void {

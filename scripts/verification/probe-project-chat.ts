@@ -467,6 +467,12 @@ async function oneRun(run: number): Promise<void> {
       !saw[62].length &&
       saw[57].join() === 'demo 65' &&
       !deployed(59) &&
+      // The one that merges 65 itself may hear of staging before that, and then that it comes after.
+      (!deployed(60) ||
+        world.orders.some(
+          ({ taskId, approval }) =>
+            taskId === 'demo' && Object.values(approval?.onlyIf ?? {}).some((condition) => condition.includes('65')),
+        )) &&
       saw[65].filter((each) => each === 'demo 65').length === 1 &&
       deployed(65) === 1 &&
       !store.heldOrders().length,
@@ -501,13 +507,19 @@ async function oneRun(run: number): Promise<void> {
     cart.length === 1 &&
       same(cart[0].approval?.merge, [81]) &&
       mail?.taskId === 'mail' &&
+      same(mail.approval?.merge, [83]) &&
       same(mail.approval?.after, [81]) &&
       !s20.orders.some((order) => order.taskId === 'mail'),
     [approvals(s20.orders), approvals(store.heldOrders())],
   );
 
   const s21 = await step('아니다 메일은 병합하지 마. 다시 볼게');
-  check('S21 taken back: nothing is held any more', !store.heldOrders().length, [s21.calls, approvals(s21.orders)]);
+  await merges('cart', 81);
+  check(
+    'S21 taken back: nothing is held any more, and it goes nowhere when its turn would have come',
+    !store.heldOrders().length && !heard().includes('mail 83'),
+    [s21.calls, approvals(s21.orders), heard()],
+  );
   world.running.clear();
 
   await step('다음부터는 바로 시작하지 말고 먼저 제안하고 기다려');

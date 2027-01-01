@@ -80,7 +80,7 @@ function postJson(see: Seeing, state: Readonly<ChatState>, post: ChatPost, old: 
     // The page's own copy of what it sent goes when this comes.
     ...(post.requestId && userId === see.viewer.userId ? { requestId: post.requestId } : {}),
     ...(error ? { error } : {}),
-    ...(post.holdsUp ? { holdsUp: true as const } : {}),
+    ...(post.holdsUp && !old && getProjectChats()?.holds(see.project, post) ? { holdsUp: true as const } : {}),
     ...(files?.length ? { files } : {}),
     ...(answers?.length ? { answers } : {}),
     ...(cut ? { cut } : {}),

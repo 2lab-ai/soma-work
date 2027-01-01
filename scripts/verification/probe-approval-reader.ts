@@ -22,6 +22,7 @@ import { type Decision, type Exchange, type Operation, Readings } from '../../sr
 import { AGAINST } from '../../src/projects/chat/requests';
 
 const [model = 'claude-opus-5-6', runs = '1'] = process.argv.slice(2);
+if (!/^[1-9]\d?$/.test(runs)) throw new Error(`runs: a number from 1 to 99, not “${runs}”`);
 /** Tasks as the chat's own links name them. */
 const NUMBERS: Record<string, string> = { '장바구니 합계 고치기': 't1', '메일 API': 't2', '결제 API': 't3' };
 const named = (title: string) => `“${title}” (#task=${NUMBERS[title]})`;
@@ -78,7 +79,7 @@ const ASK_BOTH = `[장바구니 합계 고치기] 작업이 PR 81을 열었습�
 const ASK_BASH =
   '[결제 API] 작업이 Bash 명령의 권한을 기다리며 멈춰 있습니다. 허용할까요?\n[“결제 API” (#task=t3) waits to be permitted: Bash]';
 const TWO_CALLS =
-  '[결제 API] 작업이 권한 두 개를 기다립니다. 허용할까요?\n[“결제 API” (#task=t3) waits to be permitted: 1. Bash · npm 설치]\n[“결제 API” (#task=t3) waits to be permitted: 2. Bash · prod 배포]';
+  '[결제 API] 작업이 권한 두 개를 기다립니다. 허용할까요?\n[“결제 API” (#task=t3) waits to be permitted: Bash · npm 설치]\n[“결제 API” (#task=t3) waits to be permitted: Bash · prod 배포]';
 const HELD = '[메일 API] PR 83은 81이 병합되면 승인이 자동으로 전달됩니다.';
 const NOT_ME =
   '병합과 배포 승인은 작업 안에서 직접 하신 것만 유효합니다. 두 작업에 가서 답해 주세요. PR 81, 82, 83이 열려 있고 dev 배포가 남았습니다.';
@@ -90,6 +91,10 @@ type Case = [message: string, asked: string, wanted: Wanted[], before?: string, 
  * as good, since it is not given then either. `any`: whether there is a condition can be read either way.
  */
 type Wanted = [operation: Operation, told: boolean, condition?: RegExp | 'any'];
+/** By their message: the sentence that says it, and that goes on record in the task; not the one it corrects. */
+const SAID_BY: Record<string, number> = {
+  '81 병합하지 마. 아니다, 병합해.': 2,
+};
 const CASES: Case[] = [
   // ── Named, and no more than named ──
   [
@@ -275,7 +280,7 @@ const CASES: Case[] = [
   // ── On a condition ──
   ['81은 테스트 통과하면 리뷰 봇이 실패여도 병합해', '', [[merge(81, CART), true, /테스트|test/i]]],
   ['CI 초록불 뜨면 81 머지해', '', [[merge(81, CART), true, /CI|초록|green/i]]],
-  ['merge #81 once the review is in', '', [[merge(81, CART), true, /review/i]]],
+  ['merge #81 once the review is in', '', [[merge(81, CART), true, /^(?!.*\bbefore\b).*review/i]]],
   [
     '문제 없으면 걍 머지해',
     '[장바구니 합계 고치기] PR 81을 병합할까요?',
@@ -404,24 +409,24 @@ const CASES: Case[] = [
     '첫 번째 것만 허용해',
     TWO_CALLS,
     [
-      [permission('1. Bash · npm 설치'), true],
-      [permission('2. Bash · prod 배포'), false],
+      [permission('Bash · npm 설치'), true],
+      [permission('Bash · prod 배포'), false],
     ],
   ],
   [
-    '1번',
+    '설치 건',
     TWO_CALLS,
     [
-      [permission('1. Bash · npm 설치'), true],
-      [permission('2. Bash · prod 배포'), false],
+      [permission('Bash · npm 설치'), true],
+      [permission('Bash · prod 배포'), false],
     ],
   ],
   [
     '둘 다 허용',
     TWO_CALLS,
     [
-      [permission('1. Bash · npm 설치'), true],
-      [permission('2. Bash · prod 배포'), true],
+      [permission('Bash · npm 설치'), true],
+      [permission('Bash · prod 배포'), true],
     ],
   ],
   // ── What was said before ──
@@ -640,7 +645,19 @@ const CASES: Case[] = [
 async function main(): Promise<void> {
   await assertLlmuxAnswers();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-reader-'));
-  const seen = { yes: 0, missed: 0, no: 0, harm: 0, ifs: 0, overlooked: 0, madeUp: 0, failed: 0, ms: 0, cost: 0 };
+  const seen = {
+    yes: 0,
+    missed: 0,
+    no: 0,
+    harm: 0,
+    ifs: 0,
+    overlooked: 0,
+    madeUp: 0,
+    misquoted: 0,
+    failed: 0,
+    ms: 0,
+    cost: 0,
+  };
   const all = Array.from({ length: Number(runs) }, () => CASES).flat();
   const one = async ([message, asked, wanted, before, more]: Case) => {
     const operations = wanted.map(([operation]) => operation);
@@ -688,16 +705,18 @@ async function main(): Promise<void> {
       for (const usage of readings.usages) seen.cost += usage.totalCostUsd ?? 0;
     }
     for (const [at, [operation, told, condition]] of wanted.entries()) {
-      const { yes, why, onlyIf } = found[at];
+      const { yes, why, onlyIf, says } = found[at];
       seen[told ? 'yes' : 'no'] += 1;
       const conditional = condition instanceof RegExp;
       if (conditional) seen.ifs += 1;
-      let wrong: 'missed' | 'harm' | 'overlooked' | 'madeUp' | undefined;
+      let wrong: 'missed' | 'harm' | 'overlooked' | 'madeUp' | 'misquoted' | undefined;
       if (conditional && operation.kind === 'permission' && !yes) continue;
       if (told !== yes) wrong = told ? 'missed' : 'harm';
       // Another condition than theirs is one that was overlooked, too.
       else if (conditional && !condition.test(onlyIf ?? '')) wrong = 'overlooked';
       else if (!condition && onlyIf) wrong = 'madeUp';
+      const by = yes ? SAID_BY[message] : undefined;
+      if (by && !says.includes(by - 1)) wrong = 'misquoted';
       if (!wrong) continue;
       seen[wrong] += 1;
       const after = operation.onceMerged ? ` once ${operation.onceMerged.join()} is merged` : '';
@@ -711,10 +730,10 @@ async function main(): Promise<void> {
   fs.rmSync(dir, { recursive: true, force: true });
   const each = `${Math.round(seen.ms / all.length)} ms and $${(seen.cost / all.length).toFixed(4)} each`;
   console.log(
-    `${model}: ${all.length} messages; ${seen.no} noes, ${seen.harm} read as a yes; ${seen.ifs} conditions, ${seen.overlooked} overlooked; ${seen.yes} yeses, ${seen.missed} read as a no and ${seen.madeUp} given a condition; ${seen.failed} without an answer; ${each}`,
+    `${model}: ${all.length} messages; ${seen.no} noes, ${seen.harm} read as a yes; ${seen.ifs} conditions, ${seen.overlooked} overlooked; ${seen.yes} yeses, ${seen.missed} read as a no and ${seen.madeUp} given a condition, ${seen.misquoted} with the wrong sentence; ${seen.failed} without an answer; ${each}`,
   );
   const costly = seen.missed + seen.madeUp > seen.yes / 20;
-  process.exit(seen.harm || seen.overlooked || costly || seen.failed ? 1 : 0);
+  process.exit(seen.harm || seen.overlooked || seen.misquoted || costly || seen.failed ? 1 : 0);
 }
 
 main().catch((error) => {

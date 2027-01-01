@@ -83,6 +83,7 @@ const SHUT = '프로젝트를 보관해서 보내지 않았습니다';
 const UNSURE = '닿았는지 확인하지 못했습니다';
 const NOT_ASKED = '이 작업은 지금 다른 것에 대한 답을 기다립니다. 작업에서 먼저 답해 주세요';
 const LAPSED = '승인한 지 하루가 지났습니다';
+const TAKEN_BACK = '승인을 거두었거나 다시 말했습니다';
 const STOPPED = '보내기 전에 멈췄습니다';
 const NOT_MERGED = '먼저 병합할 PR이 병합되지 않고 닫혔습니다';
 const MAY_NOT = '승인한 사람이 이제 이 작업에 지시할 수 없습니다';
@@ -108,6 +109,10 @@ export function mayNow(projectId: string, userId: string, taskId?: string): bool
 export class OrderDesk {
   /** The orders that are being sent now: what becomes of them is not to be guessed at. */
   private readonly flying = new Set<string>();
+  /** Those a task has not answered yet, and will: until then no other sign of them counts. */
+  private readonly awaited = new Set<string>();
+  /** What is being taken out of a line now, by its order. */
+  private readonly recalls = new Map<string, Promise<void>>();
 
   constructor(
     private readonly host: ChatHost,
@@ -205,7 +210,8 @@ export class OrderDesk {
       await this.reconcile(project);
       if (!stands()) return { state: 'refused', message: STOPPED };
     }
-    const { order, made } = this.chat.beginOrder(
+    const waits = !!approval?.after || !fresh();
+    const { order: written, made } = this.chat.beginOrder(
       {
         ...given,
         lang,
@@ -222,15 +228,27 @@ export class OrderDesk {
         ...(approval && context ? { context } : {}),
         ...(about.length ? { about } : {}),
       },
-      approval?.after || !fresh() ? 'held' : 'begun',
+      // It does not go before what it takes the place of is out of the way: should that fail, it waits, and is not taken
+      // for one that may have arrived.
+      waits || replacing ? 'held' : 'begun',
       replacing,
     );
-    if (replacing) this.recall();
+    let order = written;
+    if (replacing) {
+      const out = await this.recall().then(
+        () => true,
+        (error) => {
+          logger.warn('What was approved before was not taken out of a line', { projectId: project.id, error });
+          return false;
+        },
+      );
+      if (made && !waits && out) order = this.chat.start(order.id) ?? this.current(order);
+    }
     const { state } = order;
     const mayGo = () => stands() && fresh();
     let said: OrderGiven =
       made && state !== 'held'
-        ? await this.send(project, order, mayGo)
+        ? await this.send(project, order, mayGo, () => !stands())
         : { state: state === 'sent' || state === 'held' ? state : 'unknown', order, again: !made };
     if (said.state === 'refused' && stands() && !fresh() && this.chat.stands(order.id)) {
       this.chat.putBack(order.id);
@@ -249,7 +267,7 @@ export class OrderDesk {
   async takeBack(project: Project, retraction: Retraction): Promise<void> {
     await this.reconcile(project);
     this.chat.retract(retraction);
-    this.recall();
+    await this.recall();
   }
 
   /**
@@ -259,14 +277,28 @@ export class OrderDesk {
   private async reconcile(project: Project): Promise<void> {
     for (const order of this.chat.unsettledOrders()) {
       if (!order.recalling) continue;
-      const out = this.host.recall(order) || !(await this.host.findOrder(project, order));
-      this.chat.recalled(order.id, out);
+      const nowhere = async () => !(await this.host.findOrder(project, order));
+      await this.takeFromLine(order, nowhere);
     }
   }
 
-  private recall(): void {
-    for (const order of this.chat.unsettledOrders()) {
-      if (order.recalling) this.chat.recalled(order.id, this.host.recall(order));
+  private async recall(): Promise<void> {
+    for (const order of this.chat.unsettledOrders()) if (order.recalling) await this.takeFromLine(order);
+  }
+
+  /** Once for one order: who asks while it is asked hears the same, and not that it is there no more. */
+  private async takeFromLine(order: ChatOrder, orElse = async () => false): Promise<void> {
+    const under = this.recalls.get(order.id);
+    if (under) return under;
+    const run = (async () => {
+      const out = (await this.host.recall(order)) || (await orElse());
+      this.chat.recalled(order.id, out);
+    })();
+    this.recalls.set(order.id, run);
+    try {
+      await run;
+    } finally {
+      this.recalls.delete(order.id);
     }
   }
 
@@ -295,8 +327,16 @@ export class OrderDesk {
     return done.ok ? undefined : done.message;
   }
 
-  /** `refused` is not written down here: whoever sent it says it somewhere, in the same write where it can be. */
-  private async send(project: Project, order: ChatOrder, mayGo = () => true): Promise<OrderGiven> {
+  /**
+   * `refused` is not written down here: whoever sent it says it somewhere, in the same write where it can be. `stopped`:
+   * whoever gave it does not any more, for good; else what holds it up may pass.
+   */
+  private async send(
+    project: Project,
+    order: ChatOrder,
+    mayGo = () => true,
+    stopped = () => false,
+  ): Promise<OrderGiven> {
     let sent: OrderSent;
     const { shuts } = this.chat;
     const goes = (channelId: string): string | undefined => {
@@ -334,12 +374,14 @@ export class OrderDesk {
     } finally {
       this.flying.delete(order.id);
     }
-    if (sent.state === 'unknown') {
+    if (sent.state === 'unknown' && sent.later) {
+      this.awaited.add(order.id);
       void sent.later
-        ?.then((end) => this.late(project, order, end, mayGo))
+        .then((end) => this.late(project, order, end, mayGo, stopped))
         .catch((error) => {
           logger.warn('What became of an order was not kept', { projectId: project.id, orderId: order.id, error });
-        });
+        })
+        .finally(() => this.awaited.delete(order.id));
     }
     const went = sent.state === 'refused' ? {} : sent;
     const now = this.chat.settleOrder(order.id, sent.state === 'sent' ? 'sent' : 'begun', went) ?? order;
@@ -354,24 +396,27 @@ export class OrderDesk {
     order: ChatOrder,
     end: Exclude<OrderSent, { state: 'unknown' }>,
     mayGo: () => boolean,
+    stopped: () => boolean,
   ): void {
     if (end.state === 'sent') this.chat.settleOrder(order.id, 'sent', end);
-    else if (!this.knownWhy(order, mayGo)) this.lose(project, order, end.message);
+    else if (!this.knownWhy(order, mayGo, stopped)) this.lose(project, order, end.message);
     this.host.changed(project.id);
   }
 
   /**
    * One that did not go in, for sure. True: there is nothing to say of that. An approval that somebody's newer words held
-   * up, or changed, waits once more; one that was taken back goes nowhere, and whoever did so knows.
+   * up, or changed, waits once more, and so does what a task has to hear while that asks something else; one that was taken
+   * back, or whose turn was stopped, goes nowhere, and whoever did so knows.
    */
-  private knownWhy(order: ChatOrder, mayGo: () => boolean): boolean {
+  private knownWhy(order: ChatOrder, mayGo: () => boolean, stopped = () => false): boolean {
     const now = this.current(order);
     if (now.state !== 'begun') return true;
-    if (!this.chat.stands(order.id)) {
+    if (!this.chat.stands(order.id) || (order.approval && stopped())) {
       this.chat.settleOrder(order.id, 'refused');
       return true;
     }
-    if (says(now) === says(order) && (!order.approval || mayGo())) return false;
+    const asks = !!order.takenBack && !!order.taskId && !fitsWait({}, this.host.waitsFor(order.taskId));
+    if (says(now) === says(order) && !asks && (!order.approval || mayGo())) return false;
     this.chat.putBack(order.id);
     return true;
   }
@@ -390,6 +435,8 @@ export class OrderDesk {
     for (const order of this.chat.unsettledOrders()) {
       if (this.flying.has(order.id) || order.recalling) continue;
       const late = this.chat.now() - (order.freedAt ?? order.at) > ORDER_LOST_MS;
+      // That its turn was opened is no word yet that the task took it: that comes, or it is late.
+      if (this.awaited.has(order.id) && !late) continue;
       try {
         const found = await this.host.findOrder(project, order);
         // Archived while it was looked for: that has closed them all.
@@ -514,17 +561,30 @@ export class OrderDesk {
       if (order.userId !== userId || !approval || approval.over || state === 'refused') return false;
       if (!this.chat.unreadSince(order, failing).length) return false;
       if (this.chat.now() - approval.at > APPROVAL_LASTS_MS) return false;
-      return state === 'held' || !!approval.merge?.some((url) => states.get(prKey(url) ?? '') !== 'merged');
+      // One that is not known to have arrived can still be held back, whatever it is for.
+      return state !== 'sent' || !!approval.merge?.some((url) => states.get(prKey(url) ?? '') !== 'merged');
     });
   }
 
   /**
    * Whether their tasks have these. Somebody may have taken one out of its task's line there, or written it anew: then
-   * the task has no word of it, whatever became of it here.
+   * the task has no word of it, whatever became of it here. So what comes back is asked again where it counts: whether
+   * those that nobody had read are still there.
    */
-  async has(project: Project, orders: readonly ChatOrder[]): Promise<boolean> {
+  async has(project: Project, orders: readonly ChatOrder[]): Promise<(() => boolean) | undefined> {
+    const waiting = orders.filter((order) => this.host.inLine(project, order));
     const found = await Promise.all(orders.map((order) => this.host.findOrder(project, order)));
-    return found.every(Boolean);
+    if (!found.every(Boolean)) return undefined;
+    return () => waiting.every((order) => this.host.inLine(project, order));
+  }
+
+  /** Why an order that waited in its task's line is not to start a turn there any more, in the words of the thread. */
+  passed(project: Project, id: string): string | undefined {
+    const order = this.chat.read().orders.find((each) => each.id === id);
+    if (!order?.approval || order.recalling) return undefined;
+    const no = this.chat.stands(id) ? this.lapsed(project, order, order.taskId ?? '') : TAKEN_BACK;
+    if (no && this.chat.stands(id)) this.lose(project, order, no, true);
+    return no;
   }
 
   /** The permissions tasks have come to ask for merges a person approved here, and for nothing besides. */
@@ -542,9 +602,11 @@ export class OrderDesk {
         };
         const yes = leave();
         if (!yes) continue;
-        if (!(await this.has(project, yes.orders))) continue;
+        const there = await this.has(project, yes.orders);
+        if (!there) continue;
         // Asked again right before it counts: taken back, or the project archived, while it was on its way.
-        const stands = () => !!leave() && !this.chat.hasNewWords() && mayNow(project.id, yes.userId, task.taskId);
+        const stands = () =>
+          !!leave() && there() && !this.chat.hasNewWords() && mayNow(project.id, yes.userId, task.taskId);
         const { userId, quote } = yes;
         const no = await this.host.permit(task.taskId, permit, { userId, quote, stands });
         if (no) logger.warn('An approved merge was not permitted', { projectId: project.id, taskId: task.taskId, no });
@@ -570,7 +632,7 @@ export class OrderDesk {
     return this.chat.read().orders.find(({ id }) => id === order.id) ?? order;
   }
 
-  private lose(project: Project, order: ChatOrder, why?: string): true {
+  private lose(project: Project, order: ChatOrder, why?: string, unread = false): true {
     const { id, title, how, taskId, takenBack, about = [] } = order;
     // It stays in the chat as it is written now, so in the language of the one who asked.
     const lang = this.langFor(order);
@@ -586,7 +648,7 @@ export class OrderDesk {
     const hidden = new Set(about);
     if (task && isPrivate(task)) hidden.add(task.taskId);
     else if (now?.hidden) hidden.add(hiddenName(now));
-    this.chat.loseOrder(id, {
+    const post = {
       text,
       // Their word may have ended an approval in a task they do not know of: that is for whoever's task it is.
       ...(task && !seesTask({ userId: order.userId }, project, task)
@@ -594,7 +656,8 @@ export class OrderDesk {
         : {}),
       ...(taskId ? { tasks: [{ taskId, how }] } : {}),
       ...(hidden.size ? { about: [...hidden] } : {}),
-    });
+    };
+    this.chat.loseOrder(id, post, unread);
     return true;
   }
 }

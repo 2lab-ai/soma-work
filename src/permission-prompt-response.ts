@@ -158,16 +158,19 @@ function ruleScopeKey(pending: PendingApproval, sessions: DangerousRuleSessions)
 }
 
 /** Answers under way that may still let go of their claim (`stands`), by their prompt. */
-const provisional = new Map<string, Promise<unknown>>();
+const provisional = new Map<string, Set<Promise<unknown>>>();
 
 export async function answerPermissionPrompt(args: AnswerPermissionPromptArgs): Promise<PermissionPromptAnswer> {
   if (!args.stands) return answer(args);
   const run = answer(args);
-  provisional.set(args.approvalId, run);
+  // All of them: one that came second and lost must not hide the one that has the prompt.
+  const under = provisional.get(args.approvalId) ?? new Set();
+  provisional.set(args.approvalId, under.add(run));
   try {
     return await run;
   } finally {
-    if (provisional.get(args.approvalId) === run) provisional.delete(args.approvalId);
+    under.delete(run);
+    if (!under.size) provisional.delete(args.approvalId);
   }
 }
 
@@ -176,7 +179,7 @@ async function claim({ approvalId, stands }: AnswerPermissionPromptArgs): Promis
   if (await sharedStore.claimPermissionResponse(approvalId)) return true;
   const other = stands ? undefined : provisional.get(approvalId);
   if (!other) return false;
-  await other.catch(() => undefined);
+  await Promise.allSettled(other);
   return sharedStore.claimPermissionResponse(approvalId);
 }
 

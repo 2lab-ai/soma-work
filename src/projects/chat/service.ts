@@ -511,6 +511,21 @@ export class ProjectChats {
     this.look();
   }
 
+  /** Whether an approval of its writer waits because of this post now: not once they approved anew, or a day went by. */
+  holds(project: Project, { id, userId }: ChatPost): boolean {
+    const { chat, desk } = this.of(project.id);
+    return desk.suspended(project, userId).some((order) => chat.unreadSince(order).some((post) => post.id === id));
+  }
+
+  /** Why an order of a project's chat that waited in a task's line is not to start a turn there (`OrderDesk.passed`). */
+  passed(projectId: string, orderId: string): string | undefined {
+    const project = this.active(projectId);
+    const { chat, desk } = this.of(projectId);
+    const no = project && chat.exists() ? desk.passed(project, orderId) : undefined;
+    if (no) this.changed(projectId);
+    return no;
+  }
+
   private async findOrders(projectId: string, { chat, desk, settled }: Live): Promise<void> {
     try {
       const project = this.active(projectId);
@@ -870,7 +885,7 @@ export class ProjectChats {
       told: !mute || bare,
       ...(failed ? { error: result.error && /llmux/i.test(result.error) ? result.error : FAILED } : {}),
       // Cut short, it may not have come to what changes an approval.
-      ...(failed || result.end !== 'done' || tools.unsettled.size
+      ...(cut || tools.unsettled.size
         ? { holdsUp: live.desk.suspended(project, turn.userId, turn.postIds).length > 0 }
         : {}),
       about,

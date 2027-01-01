@@ -110,7 +110,7 @@ export interface ChatHostDeps {
   /** The thread's queue has the message with this number. */
   queuedSend(sessionKey: string, clientRef: string): boolean;
   /** Take the message with this number out of the thread's queue, or its person's line, when no turn has it yet. */
-  recallSend(sessionKey: string, clientRef: string): boolean;
+  recallSend(sessionKey: string, clientRef: string): boolean | Promise<boolean>;
   /** `ChatHost.pullState`. */
   pullState(url: string): string | undefined;
   /** A permission prompt that is still open, whole. */
@@ -177,13 +177,14 @@ function questionOf(session: LiveSession): TaskWait | undefined {
   // By the turn that asked, and what is still open of it: the same words asked again are another question.
   const turn = pendingChoice?.turnId ?? questionTurnId;
   const parts = pendingChoice?.formIds?.length ? pendingChoice.formIds : undefined;
+  const at = pendingChoice?.createdAt ?? questionAskedAt;
+  // One turn can ask twice, one after the other.
   const id =
     turn && !parts
-      ? turn
+      ? [turn, ...(at ? [at] : [])].join('@')
       : createHash('sha256')
           .update(JSON.stringify([turn, parts, text]))
           .digest('hex');
-  const at = pendingChoice?.createdAt ?? questionAskedAt;
   const choices = asked.flatMap((each) => each.choices.map(({ label }) => label));
   const reversible = asked.some((each) => each.reversible === false)
     ? { reversible: false }
@@ -271,6 +272,7 @@ const sendOf = (order: ChatOrder): ProjectOrderSend => ({
   id: order.id,
   title: order.title,
   ...(order.letInBy ? { letInBy: order.letInBy } : {}),
+  ...(order.answers ? { answers: true as const } : {}),
 });
 
 export function createChatHost(deps: ChatHostDeps): ChatHost {
@@ -446,6 +448,9 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     },
 
     recall: ({ id, taskId = '', threadKey = deps.live(taskId)?.key }) => !!threadKey && deps.recallSend(threadKey, id),
+    inLine: (project, { id, taskId = '', threadKey = deps.live(taskId)?.key }) =>
+      (!!threadKey && deps.queuedSend(threadKey, id)) ||
+      waitingInLine(project).some(({ message }) => message?.dashboardClientRef === id),
     pullState: deps.pullState,
 
     findOrder: async (project, order) => {

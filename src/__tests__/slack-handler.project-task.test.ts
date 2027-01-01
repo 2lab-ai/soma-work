@@ -16,6 +16,7 @@ import { instructionProgressOf, resetInstructionProgressForTests } from '../conv
 import * as turnsLeft from '../conversation/turns-left';
 import { InstructionApprovals } from '../instruction-approval';
 import { getMetricsEmitter } from '../metrics/event-emitter';
+import { setProjectChats } from '../projects/chat/active';
 import { archiveProject, setTaskSessions } from '../projects/lifecycle';
 import { putIntoProject } from '../projects/task';
 import { projectMembershipOf, projectRefusal } from '../projects/turn';
@@ -699,18 +700,54 @@ describe('SlackHandler — a project’s task', () => {
       expect([handler.queuedSend(KEY, 'o-1'), handler.queuedSend(KEY, 'panel-1')]).toEqual([false, true]);
     });
 
-    it('that waits in the thread’s queue is taken out of it again, and one a turn has is not', () => {
+    it('that waits in the thread’s queue is taken out of it again, and one a turn has is not', async () => {
       const queue = (handler as any).followupQueue;
       for (const ref of ['o-1', 'o-2']) queue.enqueue(KEY, message({ ts: `9.${ref}`, dashboardClientRef: ref }));
       const states = () => queue.list(KEY).map((item: any) => [item.message.dashboardClientRef, item.state]);
-      expect(handler.recallSend(KEY, 'o-3')).toBe(false);
-      expect(handler.recallSend(KEY, 'o-2')).toBe(true);
+      expect(await handler.recallSend(KEY, 'o-3')).toBe(false);
+      expect(await handler.recallSend(KEY, 'o-2')).toBe(true);
       expect(queue.claimNext(KEY).ok).toBe(true);
-      expect(handler.recallSend(KEY, 'o-1')).toBe(false);
+      expect(await handler.recallSend(KEY, 'o-1')).toBe(false);
       expect(states()).toEqual([
         ['o-1', 'claimed'],
         ['o-2', 'cancelled'],
       ]);
+    });
+
+    it.each([
+      ['withdrawn', true],
+      ['unreachable', true],
+      ['already-dequeued', false],
+    ] as const)('that went into the running turn is taken out while the model has not come to it: %s', async (verdict, out) => {
+      const { end } = await startTurn();
+      await handler.handleMessage(message({ ts: '9.1', text: 'Merge it', dashboardClientRef: 'o-1' }), say);
+      await tick();
+      expect(queued()[0].state).toBe('steered');
+      inner.claudeHandler.cancelSteeredMessage = vi.fn(async () => verdict);
+      expect(await handler.recallSend(KEY, 'o-1')).toBe(out);
+      expect(handler.queuedSend(KEY, 'o-1')).toBe(!out);
+      await end();
+    });
+
+    it('whose approval passed while it waited starts no turn, and the thread says so; any other does', async () => {
+      const passed = vi.fn((_project: string, ref: string) =>
+        ref === 'o-old' ? '승인한 지 하루가 지났습니다' : undefined,
+      );
+      setProjectChats({ passed } as never);
+      try {
+        for (const ref of ['o-old', 'o-new', 'panel-1']) {
+          await handler.handleMessage(message({ ts: `9.${ref}`, dashboardClientRef: ref }), say);
+          await tick();
+        }
+      } finally {
+        setProjectChats(undefined);
+      }
+      expect(passed.mock.calls).toEqual([
+        [project.id, 'o-old'],
+        [project.id, 'o-new'],
+      ]);
+      expect(turn).toHaveBeenCalledTimes(2);
+      expect(told()).toEqual([expect.stringContaining('하루가 지났습니다')]);
     });
   });
 

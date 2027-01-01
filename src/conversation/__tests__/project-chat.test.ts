@@ -108,6 +108,7 @@ describe('a project’s chat', () => {
       },
       sendToTask: async () => ({ state: 'sent' }),
       recall: () => false,
+      inLine: () => false,
       pullState: () => undefined,
       findOrder: async () => undefined,
       reopen: async () => ({ ok: false, message: 'no' }),

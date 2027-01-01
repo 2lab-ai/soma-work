@@ -289,6 +289,7 @@ import {
   type SessionPrWatch,
 } from './session-pr-watch';
 import { applySummaryTitle } from './session-title-policy';
+import { askedQuestionOf } from './slack/asked-question';
 import { runBootRecovery, settleRebootUnlessHeld } from './slack/boot-recovery';
 import { SkillForceHandler } from './slack/commands/skill-force-handler';
 import {
@@ -1258,6 +1259,10 @@ async function start() {
         );
         return undefined;
       }
+      // The answer of a project's chat closes its question where a press on the card would: who is first has it.
+      const question = extra.projectOrder?.answers
+        ? askedQuestionOf(claudeHandler.getSessionByKey(sessionKey))
+        : undefined;
       try {
         await slackHandler.handleMessage(
           {
@@ -1269,11 +1274,12 @@ async function start() {
             ts,
             ...(files ? { files } : {}),
             ...(clientRef ? { dashboardClientRef: clientRef } : {}),
-            ...(extra.task || extra.after
+            ...(extra.task || extra.after || question
               ? {
                   meantFor: {
                     ...(extra.task ? { task: extra.task } : {}),
                     ...(extra.after ? { after: extra.after } : {}),
+                    ...(question ? { question } : {}),
                   },
                 }
               : {}),
@@ -1904,6 +1910,7 @@ async function start() {
             onAccepted: () => resolve(true),
             verbatim: true,
             ...(opts?.adminMode ? { adminMode: true as const } : {}),
+            ...(opts?.stands ? { stillFits: opts.stands } : {}),
           }).then(
             () => resolve(false),
             (error) => {

@@ -79,6 +79,7 @@ import { TelegramChannel } from './notification-channels/telegram-channel';
 import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
 import { isOrderRef } from './projects/chat/order-route';
+import { orderPassed } from './projects/chat/passed';
 import { closeRecordedTurn, forgetCut, openRecordedTurn, startedTurn } from './projects/cut-turns';
 import { carryProjectTask, joinNewCard, projectTurnRefusalOf } from './projects/task';
 import { projectMembershipOf, projectRefusal } from './projects/turn';
@@ -4599,14 +4600,26 @@ export class SlackHandler {
   }
 
   /**
-   * Take a message a host sent under this ref out of the session's queue. False: it is not there, or a turn has it.
+   * Take a message a host sent under this ref out of the session's queue. False: it is not there, or a turn has read it.
    * Throws when it is there still.
    */
-  recallSend(sessionKey: string, clientRef: string): boolean {
+  async recallSend(sessionKey: string, clientRef: string): Promise<boolean> {
     const queue = this.followupQueue;
-    const item = queue
-      ?.list(sessionKey)
-      .find(({ state, message }) => ['queued', 'paused'].includes(state) && message.dashboardClientRef === clientRef);
+    const find = (...states: string[]) =>
+      queue
+        ?.list(sessionKey)
+        .find(({ state, message }) => states.includes(state) && message.dashboardClientRef === clientRef);
+    // Pushed into the running turn, and the model may not have come to it: only the SDK knows.
+    const steered = find('steered');
+    if (steered?.steerUuid) {
+      const came = await this.cancelSteeredFollowup(sessionKey, steered.id, steered.epoch, steered.steerUuid);
+      if (came === 'cancelled') {
+        noteInstructionStage(sessionKey, clientRef, 'refused');
+        void this.refreshFollowupSurface(sessionKey);
+        return true;
+      }
+    }
+    const item = find('queued', 'paused');
     // When the queue cannot be written it throws: the message is still there, and that is not for the sender to guess.
     if (!queue || !item || !queue.cancelItem(sessionKey, item.id, item.epoch, '보낸 사람이 거두었습니다').ok)
       return false;
@@ -8489,6 +8502,17 @@ export class SlackHandler {
     // The dispatcher hands over a JSON clone, so mutating it inside the
     // pipeline (inline directives, `/z` rewrite) cannot touch queue state.
     const event = request.message as MessageEvent;
+    const passed = orderPassed(this.taskIdOf(this.canonicalFollowupKey(request.sessionKey)), event.dashboardClientRef);
+    if (passed) {
+      noteInstructionStage(request.sessionKey, event.dashboardClientRef, 'refused');
+      await this.slackApi
+        .postSystemMessage(event.channel, `_${passed}. 그래서 위의 승인은 이 작업에 전하지 않았습니다._`, {
+          threadTs: event.thread_ts,
+        })
+        .catch((error) => this.logger.warn('An approval that passed was not said to be dropped', { error }));
+      // What waits behind it goes on.
+      return { result: 'safe' };
+    }
     const resumeRun = this.claimFollowupResume(request);
     // No `await` since the message came in (`handleMessage`), or since the slot opened for a queued one.
     const timing = new TurnTiming();

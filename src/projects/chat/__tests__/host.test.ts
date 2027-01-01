@@ -518,6 +518,11 @@ describe('what is known of a task', () => {
     expect(of({ ...asks, actionPanel: { pendingChoice: { turnId: 'q1', question } } })?.id).toBe('q1');
     // Its form never came up: by the turn that asked, so that the same words asked again are another question.
     expect(of({ ...asks, actionPanel: { pendingQuestion: question, questionTurnId: 'q2' } })?.id).toBe('q2');
+    // One turn asked twice, and the second has taken the place of the first.
+    const [first, second] = [5, 6].map((createdAt) =>
+      of({ ...asks, actionPanel: { pendingChoice: { turnId: 'q1', createdAt, question } } }),
+    );
+    expect(first?.id).not.toBe(second?.id);
     // Answered: the work goes on.
     expect(of({ ...asks, activityState: 'working' })).toBeUndefined();
   });

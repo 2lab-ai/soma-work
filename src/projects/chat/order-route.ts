@@ -6,6 +6,8 @@ export interface ProjectOrderSend {
   title: string;
   /** Who let its person's words into the project, when they may not instruct it. */
   letInBy?: string;
+  /** It answers the question the task asks: that closes as it goes in, and a second answer finds none open. */
+  answers?: true;
 }
 
 /** The chat chose the task itself, so that the person has the same pull request open elsewhere is no reason to ask. */

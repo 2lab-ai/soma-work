@@ -3010,6 +3010,8 @@
   "닿았는지 확인하지 못했습니다": "Couldn't confirm that it arrived",
   "이 작업은 지금 다른 것에 대한 답을 기다립니다. 작업에서 먼저 답해 주세요": "This task is waiting for the answer to something else. Answer that in the task first",
   "승인한 지 하루가 지났습니다": "the approval is more than a day old",
+  "승인을 거두었거나 다시 말했습니다": "the approval was taken back or given anew",
+  "_{0}. 그래서 위의 승인은 이 작업에 전하지 않았습니다._": "_The approval above did not go to this task: {0}._",
   "보내기 전에 멈췄습니다": "Stopped before it was sent",
   "보낸 사람이 거두었습니다": "taken back by the one who sent it",
   "먼저 병합할 PR이 병합되지 않고 닫혔습니다": "the pull request that was to be merged first was closed without a merge",
