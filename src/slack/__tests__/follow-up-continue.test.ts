@@ -211,7 +211,10 @@ describe('it does not repeat for ever', () => {
     expect(turnFor({ user: 'U2', routeContext: { userTaskSameWorkOk: true } })).toEqual({ ...count, by: 'U2' });
     // An emergency compaction replays a guest's words as the owner.
     expect(turnFor({ user: 'U1', saidBy: 'U2' })).toMatchObject({ by: 'U2' });
-    expect(turnFor({ user: 'U2', synthetic: true, routeContext: FOLLOW_UP_TURN_ROUTE })).toEqual({ ...count, by: 'U1' });
+    expect(turnFor({ user: 'U2', synthetic: true, routeContext: FOLLOW_UP_TURN_ROUTE })).toEqual({
+      ...count,
+      by: 'U1',
+    });
   });
 
   it('the second run for one reason is told that the first came back with it', () => {
