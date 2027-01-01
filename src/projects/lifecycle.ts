@@ -79,6 +79,12 @@ export function archiveProject(projectId: string): { result: ProjectResult; notS
   return { result, notStopped: result.ok ? haltWork(projectId, openWorkOf(projectId)) : 0 };
 }
 
+/** Bring it back. Nothing of before goes on: had that not been written when it was archived, it is now, or it stays away. */
+export function restoreProject(projectId: string): ProjectResult {
+  if (projectVault().get(projectId)?.status === 'archived') getProjectChats()?.close(projectId);
+  return projectVault().setArchived(projectId, false);
+}
+
 export function deleteProject(projectId: string): { deleted: boolean; notStopped: number } {
   const work = openWorkOf(projectId);
   // First of all: its chat writes in the folder that goes.

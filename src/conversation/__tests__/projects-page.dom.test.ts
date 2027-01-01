@@ -555,6 +555,7 @@ describe('the project’s chat', () => {
           { taskId: 'gone', how: 'report' },
           { taskId: '1', how: 'approved' },
           { taskId: '2', how: 'held' },
+          { taskId: '2', how: 'waiting' },
         ],
       }),
     ]);
@@ -564,6 +565,7 @@ describe('the project’s chat', () => {
       '새 작업시작하는 중',
       '승인 전달Task 1진행 중',
       '앞 병합 뒤 전달Task 2쉬는 중',
+      '새 말에 답한 뒤 전달Task 2쉬는 중',
     ]);
     await newView(viewOf([task('1', 'answer', { note: 'question' }), task('2', 'resting')]));
     expect(texts('#ch-posts .ch-chip')[0]).toBe('새 작업Task 1질문');
@@ -600,6 +602,11 @@ describe('the project’s chat', () => {
     expect(lines()[0]).toBe('앞의 말에 답한 뒤 이어서 답합니다');
     await chat([mine('u1', { state: 'failed', error: 'llmux가 답하지 않습니다' })]);
     expect(lines()).toEqual(['llmux가 답하지 않습니다 다시 묻기']);
+    await chat([mine('u1', { state: 'failed', holdsUp: true })]);
+    expect(lines()[1]).toContain('다시 승인할 때까지');
+    // Cut short it was answered, and can be asked again all the same.
+    await chat([mine('u1', { state: 'answered', holdsUp: true })]);
+    expect(lines()).toEqual([expect.stringMatching(/다시 승인할 때까지.*다시 묻기$/)]);
     // Someone else's is theirs to ask again: it is answered on their account.
     await chat([mine('u1', { state: 'failed', mine: undefined })]);
     expect(all('[data-act="chAgain"]')).toEqual([]);

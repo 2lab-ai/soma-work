@@ -687,6 +687,31 @@ describe('SlackHandler — a project’s task', () => {
       items[0].state = 'cancelled';
       expect(handler.queuedSend(KEY, 'o-1')).toBe(false);
     });
+
+    it('that somebody has written anew in the thread’s queue is that order no more', async () => {
+      const queue = (handler as any).followupQueue;
+      for (const ref of ['o-1', 'panel-1']) {
+        queue.enqueue(KEY, message({ ts: `9.${ref}`, dashboardClientRef: ref }));
+        const { id: itemId, epoch } = queue.list(KEY).find((item: any) => item.message.ts === `9.${ref}`);
+        const edit = { sessionKey: KEY, itemId, op: 'edit' as const, epoch, turnEpoch: 0, text: 'Do not.' };
+        expect(await handler.handleDashboardFollowupAction({ ...edit, actorUserId: OWNER })).toEqual({ ok: true });
+      }
+      expect([handler.queuedSend(KEY, 'o-1'), handler.queuedSend(KEY, 'panel-1')]).toEqual([false, true]);
+    });
+
+    it('that waits in the thread’s queue is taken out of it again, and one a turn has is not', () => {
+      const queue = (handler as any).followupQueue;
+      for (const ref of ['o-1', 'o-2']) queue.enqueue(KEY, message({ ts: `9.${ref}`, dashboardClientRef: ref }));
+      const states = () => queue.list(KEY).map((item: any) => [item.message.dashboardClientRef, item.state]);
+      expect(handler.recallSend(KEY, 'o-3')).toBe(false);
+      expect(handler.recallSend(KEY, 'o-2')).toBe(true);
+      expect(queue.claimNext(KEY).ok).toBe(true);
+      expect(handler.recallSend(KEY, 'o-1')).toBe(false);
+      expect(states()).toEqual([
+        ['o-1', 'claimed'],
+        ['o-2', 'cancelled'],
+      ]);
+    });
   });
 
   describe('a new card that may not start', () => {

@@ -24844,7 +24844,7 @@ function wlEntryOf(st, e) {
   var x = { id: String(seq) };
   if (typeof e.ts === 'number' && isFinite(e.ts)) x.at = e.ts;
   var rewound = st && st.rewinds ? rewoundBy(st.rewinds, Number(e.ts)) : null;
-  var text = String(e.text || '');
+  var text = String(e.text || '') + (e.chatQuote ? ' · 프로젝트 채팅에서 “' + e.chatQuote + '”' : '');
   var tool = e.tool ? String(e.tool) : '';
   if (kind === 'permission') {
     // SSOT 2026-11-02 T1 — a person's answer to a permission prompt: a badge naming the

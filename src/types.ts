@@ -189,6 +189,8 @@ export interface ActionPanelState {
   pendingQuestion?: UserChoice | UserChoices;
   /** The turn that asked it, also when its form never came up and there is no `pendingChoice`. */
   questionTurnId?: string;
+  /** When it was asked: without a form there is no `pendingChoice.createdAt`. */
+  questionAskedAt?: number;
   renderKey?: string;
   lastRenderedAt?: number;
   prStatus?: ActionPanelPRStatus;

@@ -64,7 +64,8 @@ reviews: [`.prd/51-project-chat-architecture.md`](../../.prd/51-project-chat-arc
    conversations until the person asks about them.
    One thing goes on into a task others read: what the person wrote in this very turn, in whole sentences and checked
    against their message by the host. They know who reads that task, and nothing the model has read is in it. A report has
-   no such words, and a new task has none either: the model writes its title.
+   no such words, and a new task has none either: the model writes its title. Of an approval (decision 5) go the sentences
+   that the second reading went by, and no others of the message.
 9. **A task is on the account of whoever's words it comes from**, also when the project gives the next step by itself. An
    answer to a task's question is no such words: the work stays that of the person who asked for it. A suggestion is on the
    account of the person who presses it. The turns that write reports are the project owner's.
@@ -91,7 +92,7 @@ reviews: [`.prd/51-project-chat-architecture.md`](../../.prd/51-project-chat-arc
 - What a reply cost is counted when it ends, and for one that is stopped by its calls to the model so far. Of one the bot
   was killed in only the second try is counted.
 - A new way for a task to end must go through `tellProjectChat`, and a new way for a task to wait must be known to
-  `waitOf` (`src/projects/chat/host.ts`). What is known to neither is not told.
+  `waitsOf` (`src/projects/chat/host.ts`). What is known to neither is not told.
 - A field added to what a page shows of the chat needs the question whose task it is about (`about`).
 - Which messages go to which task is a model's judgement. It is measured with a real model
   (`scripts/verification/probe-project-chat.ts`), not proven by the tests.
@@ -113,7 +114,9 @@ reviews: [`.prd/51-project-chat-architecture.md`](../../.prd/51-project-chat-arc
 > (`src/projects/chat/approvals.ts`, `tools.ts`), and what the words mean is read once more by a turn that is given only
 > those words, what was said in the chat before them, and each thing that would be done (`reader.ts`, `.prd/51` D9). Only
 > what both find is an approval; when the second reading cannot be had, nothing is. A merge approved on a condition goes
-> into the task with it, and its permission is asked for, since the host cannot see whether the condition holds.
+> into the task with it, and its permission is asked for, since the host cannot see whether the condition holds. An
+> approval ends in the same write that puts down what its task has to hear, and that is delivered like any other order: a
+> bot that dies in between leaves no task acting on a yes that was taken back.
 >
 > Tried and dropped: telling a yes from a no with patterns in the host. It let “merge 83 after 81” through without the order
 > and turned “걍 해” away, and every fix for one made the other worse. Not chosen: letting the chat's model decide alone; an

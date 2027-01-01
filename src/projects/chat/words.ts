@@ -4,7 +4,8 @@
  */
 
 import { DISPLAY_LANGS, type DisplayLang } from '@soma/common/i18n';
-import type { ChatAct, ChatApproval, ChatOrder, ChatPost } from './store';
+import { isOrderRef } from './order-route';
+import { approvedThings, type ChatAct, type ChatApproval, type ChatOrder, type ChatPost } from './store';
 
 /**
  * What the host writes around the words, in the language of whoever they are from. `nothing` stands in place of a part
@@ -229,7 +230,7 @@ export function orderParts(
  * no order of the chat, is a person's own message, whatever they copied into it. One of before has none.
  */
 export const orderOf = (text: string, ref: string | undefined): ReturnType<typeof orderParts> =>
-  ref === undefined || ref.startsWith('o-') ? orderParts(text) : undefined;
+  ref === undefined || isOrderRef(ref) ? orderParts(text) : undefined;
 
 /** What the person said in an order; any other text is all of it. */
 export const saidIn = (text: string, ref?: string): string => orderOf(text, ref)?.words ?? text;
@@ -494,8 +495,8 @@ const givenText = (given: readonly ChatOrder[]): string =>
   [
     'You were interrupted while you answered this. What you had already given to tasks for it, and must not give again:',
     ...given.map(
-      ({ how, approval, title }) =>
-        `- ${how === 'new' ? 'started' : approval ? 'approved in' : 'instructed'} “${title}”`,
+      ({ how, approval, takenBack, title }) =>
+        `- ${how === 'new' ? 'started' : approval ? 'approved in' : takenBack ? 'took an approval back in' : 'instructed'} “${title}”`,
     ),
   ].join('\n');
 
@@ -507,6 +508,21 @@ const heldText = (orders: readonly ChatOrder[]): string =>
       const stands = state === 'held' ? `held until ${approval?.after?.join(', ')} are merged` : 'passed on';
       return `- “${title}”: ${stands}`;
     }),
+  ].join('\n');
+
+/**
+ * What the one who writes had approved, and does not go on for something else they wrote that nobody could read. None: it
+ * is of a private task.
+ */
+const suspendedText = (orders: readonly (ChatOrder | undefined)[]): string =>
+  [
+    'After these approvals of theirs they wrote something that could not be answered and was not sent again. So the host',
+    'lets none of them go on until they send it again or approve anew. Say so in one line, and ask whether they still stand.',
+    ...orders.map((order) =>
+      order
+        ? `- “${order.title}”: ${approvedThings(order.approval as ChatApproval).join(', ')}`
+        : '- one in a private task: no more is to be said of it here',
+    ),
   ].join('\n');
 
 export const reportText = (
@@ -553,6 +569,7 @@ export function messageText(
   now: number,
   /** What waits for the one who writes: they may mean it without naming it. */
   requests: readonly object[] = [],
+  suspended: readonly (ChatOrder | undefined)[] = [],
 ): string {
   const said = posts.map(({ post, name }) => `<message from=${JSON.stringify(name)}>\n${post.text}\n</message>`);
   const open = requests.length
@@ -560,5 +577,11 @@ export function messageText(
         `What tasks ask them now. \`shownToThem\`: it stood under the conversation with its buttons when they wrote, so they have been asked it as if you had:\n<open-requests>\n${JSON.stringify(requests, null, 1)}\n</open-requests>`,
       ]
     : [];
-  return [`It is ${clock(now)}.`, ...open, ...said, ...(given.length ? [givenText(given)] : [])].join('\n\n');
+  return [
+    `It is ${clock(now)}.`,
+    ...open,
+    ...said,
+    ...(given.length ? [givenText(given)] : []),
+    ...(suspended.length ? [suspendedText(suspended)] : []),
+  ].join('\n\n');
 }

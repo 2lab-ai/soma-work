@@ -78,6 +78,7 @@ import { SlackDmChannel } from './notification-channels/slack-dm-channel';
 import { TelegramChannel } from './notification-channels/telegram-channel';
 import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
+import { isOrderRef } from './projects/chat/order-route';
 import { closeRecordedTurn, forgetCut, openRecordedTurn, startedTurn } from './projects/cut-turns';
 import { carryProjectTask, joinNewCard, projectTurnRefusalOf } from './projects/task';
 import { projectMembershipOf, projectRefusal } from './projects/turn';
@@ -4598,6 +4599,24 @@ export class SlackHandler {
   }
 
   /**
+   * Take a message a host sent under this ref out of the session's queue. False: it is not there, or a turn has it.
+   * Throws when it is there still.
+   */
+  recallSend(sessionKey: string, clientRef: string): boolean {
+    const queue = this.followupQueue;
+    const item = queue
+      ?.list(sessionKey)
+      .find(({ state, message }) => ['queued', 'paused'].includes(state) && message.dashboardClientRef === clientRef);
+    // When the queue cannot be written it throws: the message is still there, and that is not for the sender to guess.
+    if (!queue || !item || !queue.cancelItem(sessionKey, item.id, item.epoch, '보낸 사람이 거두었습니다').ok)
+      return false;
+    noteInstructionStage(sessionKey, clientRef, 'refused');
+    void this.syncFollowupReactionsFor([item]).catch(() => undefined);
+    void this.refreshFollowupSurface(sessionKey);
+    return true;
+  }
+
+  /**
    * Does a turn hold this session right now — dispatched and not yet settled?
    * A message sent now waits in the queue (or is pushed into that turn); it does
    * not start a turn of its own. Resolved like the ingress fence: after a
@@ -7743,8 +7762,11 @@ export class SlackHandler {
     }
 
     if (item.state === 'queued') {
-      // Slack lets only its author edit a message.
-      const result = queue.editQueued(sessionKey, item.id, item.epoch, edit.text, { saidBy: item.message?.saidBy });
+      const result = queue.editQueued(sessionKey, item.id, item.epoch, edit.text, {
+        // Slack lets only its author edit a message.
+        saidBy: item.message?.saidBy,
+        dropRef: isOrderRef(item.message?.dashboardClientRef),
+      });
       if (!result.ok) {
         this.logger.debug('Queued item edit refused', { sessionKey, itemId: item.id, reason: result.reason });
         return;
@@ -8113,6 +8135,7 @@ export class SlackHandler {
     }
     // Z 2026-11-27 — the new words carry 관리자 모드 only when this edit was made in it.
     const result = queue.editQueued(request.sessionKey, request.itemId, request.epoch, text, {
+      dropRef: isOrderRef(item.message.dashboardClientRef),
       adminModeInstruction: request.adminMode === true,
       // #1584 — and they are signed only when their writer signed in (a viewer token edits as the owner).
       saidBy: request.unsigned ? undefined : request.actorUserId,

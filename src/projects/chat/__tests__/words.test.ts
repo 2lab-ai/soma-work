@@ -69,6 +69,7 @@ describe('an approval in an order', () => {
   const APPROVAL = {
     quote: 'merge\n them, then dev',
     at: 1,
+    asOf: 'u-1',
     merge: ['https://github.com/example/shop/pull/12'],
     onlyIf: { 'https://github.com/example/shop/pull/12': 'the tests\n pass' },
     deploy: ['dev'],

@@ -12,11 +12,12 @@ import type { Ask, TaskNow } from './acts';
 import type { PermissionCall } from './grades';
 import type { ChatFile, ChatOrder, ChatPost, ChatResult } from './store';
 
-/** What became of an order. `unknown`: no answer in time; it may still arrive, so it is not given again. */
-export type OrderSent =
-  | { state: 'sent'; taskId?: string; threadKey?: string }
-  | { state: 'refused'; message: string }
-  | { state: 'unknown'; threadKey?: string };
+type OrderEnd = { state: 'sent'; taskId?: string; threadKey?: string } | { state: 'refused'; message: string };
+/**
+ * What became of an order. `unknown`: no answer in time; it may still arrive, so it is not given again. `later`: the
+ * answer, once there is one.
+ */
+export type OrderSent = OrderEnd | { state: 'unknown'; threadKey?: string; later?: Promise<OrderEnd> };
 
 /** What a task waits for a person with. */
 export interface TaskWait {
@@ -28,20 +29,20 @@ export interface TaskWait {
   all?: string;
   /** When it was asked, where that is known. */
   at?: number;
-  /** Who is asked: whose words the turn works on, where that is known. */
-  by?: string;
-  /** Its person has a Slack DM of it already, from whoever asked. */
-  told?: true;
   /** A question whose answer the task itself says can, or cannot, be taken back. */
   reversible?: boolean;
   /** What hangs on the answer to a question, as the task says it: what it holds up, what is at stake, why there is a way back. */
   weighs?: string;
   /** The answers a question offers. */
   choices?: string[];
+  /** Of a form that is answered in parts: the number of the whole of it, which stays as they are answered. */
+  form?: string;
   /** A permission for no call of its: that its goal goes on, or that its plan starts. */
   card?: 'goal' | 'plan';
-  /** Other permissions it waits for as well. */
-  more?: { id: string; text: string }[];
+  /** Who is asked: whose words the turn works on, where that is known. */
+  by?: string;
+  /** Its person has a Slack DM of it already, from whoever asked. */
+  told?: true;
 }
 
 /** What came of the project's answer to a permission. */
@@ -59,7 +60,7 @@ export const REMIND_AFTER_MS = 60_000;
 /** A task that waits for a person, as they are told of it. A permission's own words are read where it is given. */
 export interface Reminder {
   taskId: string;
-  /** The number of what it waits with. */
+  /** The number of what it waits with; of a form, that of the whole. */
   wait: string;
   title: string;
   kind: TaskWait['kind'];
@@ -157,7 +158,14 @@ export interface ChatHost {
     files: readonly ChatFileData[],
     stands: () => boolean,
   ): Promise<OrderSent>;
-  /** Whether an order the bot died over arrived. */
+  /**
+   * Take an order back that nobody has read in its task yet. False: it is not waiting there, or not any more. Throws when
+   * it still is.
+   */
+  recall(order: ChatOrder): boolean;
+  /** How a pull request stands, as far as the bot has seen: also of one that no card shows any more. */
+  pullState(url: string): string | undefined;
+  /** Whether an order arrived: it waits in a line, or a turn took it. */
   findOrder(project: Project, order: ChatOrder): Promise<{ taskId?: string; threadKey?: string } | undefined>;
   /** Bring a closed task back, with its conversation. */
   reopen(

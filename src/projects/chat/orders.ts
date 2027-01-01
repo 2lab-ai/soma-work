@@ -9,7 +9,8 @@
  *
  * An order may carry a person's approval (`ChatApproval`). One for a merge that comes after another task's is held here
  * and sent once that one is merged (`release`); a permission a task asks later for the very merge that was approved is
- * given here as well (`permitMerges`). Both are asked again, then, whether the person still may.
+ * given here as well (`permitMerges`). Both are asked again, then, whether the person still may. A task that goes by an
+ * approval that stands no more is told so in the same way: that is an order too, and is held until the task takes it.
  */
 
 import { createHash } from 'node:crypto';
@@ -17,10 +18,11 @@ import { type DisplayLang, runWithDisplayLang, translateText, trIn } from '@soma
 import { Logger } from '../../logger';
 import { byNumber, type ProjectTaskView } from '../board';
 import { type Project, projectVault } from '../vault';
-import { isPrivate, type Room, readersSee } from './access';
-import { APPROVAL_LASTS_MS, leaveToMerge, prKey } from './approvals';
+import { isPrivate, type Room, readersSee, seesTask } from './access';
+import { APPROVAL_LASTS_MS, leaveToMerge } from './approvals';
 import { type ChatFileData, type ChatHost, fitsWait, type OrderSent } from './port';
-import { type ChatApproval, type ChatOrder, type ChatStore, isOrderOf } from './store';
+import { prKey } from './pull-requests';
+import { type ChatApproval, type ChatOrder, type ChatStore, isOrderOf, type Retraction } from './store';
 import { answerText, decidedText, earlierTaskText, orderText, sameWords, takenBackText } from './words';
 
 const logger = new Logger('ProjectChatOrders');
@@ -60,12 +62,10 @@ export interface OrderInput {
   decided?: true;
   /** What the person approved with their words, already looked up. */
   approval?: ChatApproval;
-  /** What of earlier approvals does not stand any more, for a task that was told of them. */
-  takenBack?: { things: readonly string[]; after: readonly string[] };
-  /** Whether whoever gives it still does: asked right before it is written down. */
+  /** What was approved before and does not stand beside it. */
+  replacing?: Retraction;
+  /** Whether whoever gives it still does: asked right before it is written down, and before it goes in. */
   stands?: () => boolean;
-  /** Of an approval: whether nothing has been written since it was read. Otherwise that comes first, and it waits. */
-  fresh?: () => boolean;
   own?: true;
 }
 
@@ -73,6 +73,9 @@ export type OrderGiven =
   /** `about`: the task's name, when not everyone may know of the task. */
   | { state: 'sent' | 'unknown' | 'held'; order: ChatOrder; again: boolean; note?: string; about?: string }
   | { state: 'refused'; message: string; limited?: true; about?: string };
+
+/** What became of one that waited; none of `pass`: it waits on, or is over by now. */
+type Passed = Extract<OrderGiven, { order: ChatOrder }> | { state: 'refused'; order: ChatOrder; message: string };
 
 const OTHERS_READ =
   '비공개 작업에서 읽은 내용이 들어 있어, 다른 사람도 읽는 대화에는 보내지 않았습니다. 필요한 말은 그 작업에 직접 써 주세요';
@@ -128,10 +131,9 @@ export class OrderDesk {
     const { shuts } = this.chat;
     const back = await this.host.reopen(project, task.taskId, input.userId);
     if (this.chat.shuts !== shuts) return { state: 'refused', message: SHUT };
-    if (input.stands && !input.stands()) return { state: 'refused', message: STOPPED };
     if (back.ok) return this.once(project, { ...input, task: { ...task, taskId: back.taskId } });
-    // Neither an answer nor an approval is for another task. And a new one would get what is on record of the old one,
-    // and be somewhere else: that is not these words alone.
+    // Neither an answer nor an approval is for another task. A new task would also get what is on record of the old one,
+    // and be somewhere else: that is not a person's words alone.
     if (answers || approval || input.part) return { state: 'refused', message: back.message };
     const { task: _closed, ...rest } = input;
     const told = (lang: DisplayLang) => [earlierTaskText(task, lang), context].filter(Boolean).join('\n\n');
@@ -180,37 +182,29 @@ export class OrderDesk {
   }
 
   private async once(project: Project, input: OrderInput, known = input.context): Promise<OrderGiven> {
-    const {
-      task,
-      context: _context,
-      answers,
-      about: read,
-      part,
-      leave,
-      stands: _stands,
-      fresh,
-      takenBack,
-      ...given
-    } = input;
+    const { task, context, answers, about: read, part, leave, stands = () => true, replacing, ...given } = input;
     const lang = this.langFor(input);
-    const context = takenBack ? takenBackText(takenBack.things, takenBack.after, lang) : input.context;
     const target = task ? task.taskId : `new:${sameWords(input.title)}`;
     const { approval } = input;
-    const ofPart = part === 'some' && !answers ? [input.words.replace(/\s+/g, ' ')] : [];
     // An approval is the same one by what it is for, however the words for it are cut.
     const { merge, deploy, other, after } = approval ?? {};
     const keys = (urls: readonly string[] = []) => urls.map((url) => prKey(url) ?? url).sort();
+    const ofPart = part === 'some' && !answers ? [input.words.replace(/\s+/g, ' ')] : [];
     const same = approval
       ? [input.rootPostId, target, answers, 'approved', keys(merge), deploy, other, keys(after)]
-      : takenBack
-        ? [input.rootPostId, target, 'taken back', keys(takenBack.things)]
-        : [input.rootPostId, target, answers ?? sameWords(known ?? ''), ...ofPart];
+      : [input.rootPostId, target, answers ?? sameWords(known ?? ''), ...ofPart];
     const key = createHash('sha256').update(JSON.stringify(same)).digest('hex');
     if (!task && this.startedIn(input.runId) >= NEW_TASKS_PER_TURN) {
       const message = `${NEW_TASKS_PER_TURN} new tasks are the most for one turn. Say what is left.`;
       return { state: 'refused', message, limited: true };
     }
     const about = [...read];
+    // Else what they have written since comes first, and it waits.
+    const fresh = () => !approval || !this.chat.unanswered({ ...input, asOf: approval.asOf }).length;
+    if (replacing) {
+      await this.reconcile(project);
+      if (!stands()) return { state: 'refused', message: STOPPED };
+    }
     const { order, made } = this.chat.beginOrder(
       {
         ...given,
@@ -228,21 +222,52 @@ export class OrderDesk {
         ...(approval && context ? { context } : {}),
         ...(about.length ? { about } : {}),
       },
-      approval?.after || fresh?.() === false ? 'held' : 'begun',
+      approval?.after || !fresh() ? 'held' : 'begun',
+      replacing,
     );
+    if (replacing) this.recall();
     const { state } = order;
+    const mayGo = () => stands() && fresh();
     let said: OrderGiven =
       made && state !== 'held'
-        ? await this.send(project, order, fresh)
+        ? await this.send(project, order, mayGo)
         : { state: state === 'sent' || state === 'held' ? state : 'unknown', order, again: !made };
-    if (said.state === 'refused' && fresh?.() === false && this.chat.stands(order.id)) {
+    if (said.state === 'refused' && stands() && !fresh() && this.chat.stands(order.id)) {
       this.chat.putBack(order.id);
       said = { state: 'held', order: this.current(order), again: false };
     }
-    if (said.state === 'refused') this.chat.settleOrder(order.id, 'refused');
+    if (said.state === 'refused') {
+      this.chat.settleOrder(order.id, 'refused');
+      if (!stands()) return { ...said, message: STOPPED };
+    }
     if (said.state === 'refused' || said.about) return said;
     const room = byNumber(this.host.board(project)).get(said.order.taskId ?? said.order.threadKey ?? '');
     return room && isPrivate(room) ? { ...said, about: room.taskId } : said;
+  }
+
+  /** What is approved no more leaves the lines of its tasks, where nobody has read it there, and the others hear of it. */
+  async takeBack(project: Project, retraction: Retraction): Promise<void> {
+    await this.reconcile(project);
+    this.chat.retract(retraction);
+    this.recall();
+  }
+
+  /**
+   * What an earlier one began to take out of a line and did not write to its end: the task has it when a turn took it, and
+   * when it is nowhere it was taken out.
+   */
+  private async reconcile(project: Project): Promise<void> {
+    for (const order of this.chat.unsettledOrders()) {
+      if (!order.recalling) continue;
+      const out = this.host.recall(order) || !(await this.host.findOrder(project, order));
+      this.chat.recalled(order.id, out);
+    }
+  }
+
+  private recall(): void {
+    for (const order of this.chat.unsettledOrders()) {
+      if (order.recalling) this.chat.recalled(order.id, this.host.recall(order));
+    }
   }
 
   /** How many new tasks a turn started, over all of its runs. */
@@ -282,12 +307,12 @@ export class OrderDesk {
       if (isPrivate(room)) this.chat.settleOrder(order.id, 'begun', { hidden: true, channelId });
       return undefined;
     };
-    const approved = JSON.stringify(order.approval);
+    const whole = says(order);
     const stands = () =>
       mayGo() &&
       this.chat.shuts === shuts &&
       this.chat.stands(order.id) &&
-      JSON.stringify(this.current(order).approval) === approved &&
+      says(this.current(order)) === whole &&
       !(order.taskId && this.lapsed(project, order, order.taskId));
     this.flying.add(order.id);
     try {
@@ -309,11 +334,46 @@ export class OrderDesk {
     } finally {
       this.flying.delete(order.id);
     }
+    if (sent.state === 'unknown') {
+      void sent.later
+        ?.then((end) => this.late(project, order, end, mayGo))
+        .catch((error) => {
+          logger.warn('What became of an order was not kept', { projectId: project.id, orderId: order.id, error });
+        });
+    }
     const went = sent.state === 'refused' ? {} : sent;
     const now = this.chat.settleOrder(order.id, sent.state === 'sent' ? 'sent' : 'begun', went) ?? order;
     const about = now.hidden ? { about: hiddenName(now) } : {};
     if (sent.state === 'refused') return { state: 'refused', message: sent.message, ...about };
     return { state: sent.state, order: now, again: false, ...about };
+  }
+
+  /** A task answered after all, when nobody waited for that any more. */
+  private late(
+    project: Project,
+    order: ChatOrder,
+    end: Exclude<OrderSent, { state: 'unknown' }>,
+    mayGo: () => boolean,
+  ): void {
+    if (end.state === 'sent') this.chat.settleOrder(order.id, 'sent', end);
+    else if (!this.knownWhy(order, mayGo)) this.lose(project, order, end.message);
+    this.host.changed(project.id);
+  }
+
+  /**
+   * One that did not go in, for sure. True: there is nothing to say of that. An approval that somebody's newer words held
+   * up, or changed, waits once more; one that was taken back goes nowhere, and whoever did so knows.
+   */
+  private knownWhy(order: ChatOrder, mayGo: () => boolean): boolean {
+    const now = this.current(order);
+    if (now.state !== 'begun') return true;
+    if (!this.chat.stands(order.id)) {
+      this.chat.settleOrder(order.id, 'refused');
+      return true;
+    }
+    if (says(now) === says(order) && (!order.approval || mayGo())) return false;
+    this.chat.putBack(order.id);
+    return true;
   }
 
   /**
@@ -324,8 +384,11 @@ export class OrderDesk {
   async finish(project: Project, boot: boolean): Promise<boolean> {
     let said = false;
     const { shuts } = this.chat;
+    await this.reconcile(project).catch((error) => {
+      logger.warn('What was taken out of a line was not settled', { projectId: project.id, error });
+    });
     for (const order of this.chat.unsettledOrders()) {
-      if (this.flying.has(order.id)) continue;
+      if (this.flying.has(order.id) || order.recalling) continue;
       const late = this.chat.now() - (order.freedAt ?? order.at) > ORDER_LOST_MS;
       try {
         const found = await this.host.findOrder(project, order);
@@ -333,7 +396,12 @@ export class OrderDesk {
         if (this.chat.shuts !== shuts) return said;
         if (found) this.chat.settleOrder(order.id, 'sent', found);
         else if (!this.chat.stands(order.id)) this.chat.settleOrder(order.id, 'refused');
-        else if (boot) said = (await this.sendNow(project, order)) || said;
+        else if (boot && (order.approval || order.takenBack)) {
+          // It goes like any that waits: as its approval stands by now.
+          const no = this.never(project, order);
+          if (no) said = this.lose(project, order, no);
+          else this.chat.putBack(order.id);
+        } else if (boot) said = (await this.sendNow(project, order)) || said;
         else if (late) said = this.lose(project, order);
       } catch (error) {
         const { id: orderId } = order;
@@ -344,36 +412,124 @@ export class OrderDesk {
     return said;
   }
 
-  /** Approvals whose turn has come go into their tasks; one that will not come is said in the chat. True: one moved. */
+  /**
+   * Those that wait and whose turn has come go into their tasks; an approval that will not come is said in the chat.
+   * True: one moved.
+   */
   async release(project: Project): Promise<boolean> {
     let moved = false;
-    for (const order of this.chat.heldOrders()) {
-      const { tasks } = this.host.board(project);
-      const task = tasks.find((each) => isOrderOf(order, each));
-      const states = pullRequestStates(tasks);
-      const before = (order.approval?.after ?? []).map((url) => states.get(prKey(url) ?? ''));
-      const why = task
-        ? (this.lapsed(project, order, task.taskId) ?? (before.includes('closed') ? NOT_MERGED : undefined))
-        : NO_TASK_LEFT;
-      if (why) moved = this.lose(project, order, why);
-      if (why || !task || !before.every((state) => state === 'merged')) continue;
-      const wait = this.host.waitsFor(task.taskId);
-      const answers = wait?.kind === 'question' && wait.id === order.answers ? order.answers : undefined;
-      // It asks something else now: that is answered first.
-      if (!fitsWait({ answers }, wait)) continue;
-      // Its question was answered by someone meanwhile. What else was approved is work now.
-      if (!answers) this.chat.retract(({ id, approval }, thing) => id === order.id && thing === approval?.answer);
-      const free = this.chat.letGo(order.id, answers);
-      if (!free) continue;
-      moved = true;
-      await this.sendNow(project, free);
+    for (const { id } of this.chat.heldOrders()) {
+      const { shuts } = this.chat;
+      const given = await this.pass(project, id);
+      if (given?.state === 'refused' && this.chat.shuts === shuts) this.lose(project, given.order, given.message);
+      if (!this.chat.heldOrders().some((order) => order.id === id)) moved = true;
     }
     return moved;
   }
 
+  /**
+   * The tasks a run found to go by something that stands no more hear of it now. What is not known yet, or cannot be, is
+   * for whoever asked to say; one that cannot hear it now does so later (`release`).
+   */
+  async tell(project: Project, runId: string): Promise<{ state: OrderGiven['state']; message?: string }[]> {
+    const ends: { state: OrderGiven['state']; message?: string }[] = [];
+    for (const { id } of this.chat.heldOrders().filter((order) => order.takenBack && order.runId === runId)) {
+      const given = (await this.pass(project, id)) ?? { state: 'held' as const };
+      // The reply may never come: that somebody has to tell the task stands in the chat at once.
+      if (given.state === 'refused') this.lose(project, given.order, given.message);
+      ends.push(given);
+    }
+    return ends;
+  }
+
+  /** How the pull requests stand that come before it. */
+  private before(project: Project, { approval }: ChatOrder): (string | undefined)[] {
+    const states = pullRequestStates(this.host.board(project).tasks);
+    // One that has left its card's links is still the one it waits for.
+    return (approval?.after ?? []).map((url) => states.get(prKey(url) ?? '') ?? this.host.pullState(url));
+  }
+
+  /** Why one that waits will not go any more. */
+  private never(project: Project, order: ChatOrder): string | undefined {
+    const task = this.host.board(project).tasks.find((each) => isOrderOf(order, each));
+    if (!task) return NO_TASK_LEFT;
+    const lapsed = this.lapsed(project, order, task.taskId);
+    if (lapsed) return lapsed;
+    if (this.before(project, order).includes('closed')) return NOT_MERGED;
+    return this.mayRead(project, order.about, task) ? undefined : OTHERS_READ;
+  }
+
+  /** One that waits goes into its task, if its turn has come. Undefined: it waits on, or is over by now. */
+  private async pass(project: Project, id: string): Promise<Passed | undefined> {
+    // As it is now: what went before it took its time.
+    const order = this.chat.heldOrders().find((each) => each.id === id);
+    if (!order) return undefined;
+    const { takenBack } = order;
+    if (takenBack && this.chat.now() - order.at > APPROVAL_LASTS_MS) {
+      return { state: 'refused', order, message: LAPSED };
+    }
+    const task = this.host.board(project).tasks.find((each) => isOrderOf(order, each));
+    const no = this.never(project, order);
+    if (no || !task) return { state: 'refused', order, message: no ?? NO_TASK_LEFT };
+    if (!this.before(project, order).every((state) => state === 'merged')) return undefined;
+    if (this.chat.unreadSince(order).length) return undefined;
+    const wait = this.host.waitsFor(task.taskId);
+    const answers = wait?.kind === 'question' && wait.id === order.answers ? order.answers : undefined;
+    // It asks something else now: that is answered first.
+    if (!fitsWait({ answers }, wait)) return undefined;
+    let { taskId } = task;
+    if (!task.sessionKey || task.over) {
+      // Nobody works there. It hears of it when it is opened again.
+      if (takenBack) return undefined;
+      const back = await this.host.reopen(project, taskId, order.userId);
+      if (!back.ok) return { state: 'refused', order, message: back.message };
+      taskId = back.taskId;
+    }
+    const mayGo = () => !!takenBack || !(this.chat.hasNewWords() || this.chat.unreadSince(order).length);
+    // Not ahead of what someone has just written.
+    if (!mayGo()) return undefined;
+    const free = this.chat.letGo(id, { task, taskId, answers }, (now) => this.textOf(now));
+    if (!free) return undefined;
+    const given = await this.send(project, free, mayGo);
+    if (given.state !== 'refused') return given;
+    return this.knownWhy(free, mayGo) ? undefined : { state: 'refused', order: free, message: given.message };
+  }
+
+  /** What goes into the task later than it was said, by what of it stands then. */
+  private textOf(order: ChatOrder): string {
+    const { words, context, approval, takenBack } = order;
+    const lang = this.langFor(order);
+    const added = takenBack ? takenBackText(takenBack.things, takenBack.after ?? [], lang) : context;
+    return orderText(words, added, lang, approval);
+  }
+
+  /**
+   * What this person has approved here that waits for them: they wrote something since that nobody could read
+   * (`ChatStore.unreadSince`).
+   */
+  suspended(project: Project, userId: string, failing: readonly string[] = []): ChatOrder[] {
+    const states = pullRequestStates(this.host.board(project).tasks);
+    return this.chat.read().orders.filter((order) => {
+      const { approval, state } = order;
+      if (order.userId !== userId || !approval || approval.over || state === 'refused') return false;
+      if (!this.chat.unreadSince(order, failing).length) return false;
+      if (this.chat.now() - approval.at > APPROVAL_LASTS_MS) return false;
+      return state === 'held' || !!approval.merge?.some((url) => states.get(prKey(url) ?? '') !== 'merged');
+    });
+  }
+
+  /**
+   * Whether their tasks have these. Somebody may have taken one out of its task's line there, or written it anew: then
+   * the task has no word of it, whatever became of it here.
+   */
+  async has(project: Project, orders: readonly ChatOrder[]): Promise<boolean> {
+    const found = await Promise.all(orders.map((order) => this.host.findOrder(project, order)));
+    return found.every(Boolean);
+  }
+
   /** The permissions tasks have come to ask for merges a person approved here, and for nothing besides. */
   async permitMerges(project: Project): Promise<void> {
-    const orders = () => this.chat.read().orders;
+    const orders = () => this.chat.read().orders.filter((order) => !this.chat.unreadSince(order).length);
     const approved = orders().filter(({ approval }) => approval?.merge);
     const tasks = this.host.board(project).tasks.filter((task) => approved.some((order) => isOrderOf(order, task)));
     for (const task of tasks) {
@@ -386,92 +542,65 @@ export class OrderDesk {
         };
         const yes = leave();
         if (!yes) continue;
+        if (!(await this.has(project, yes.orders))) continue;
         // Asked again right before it counts: taken back, or the project archived, while it was on its way.
         const stands = () => !!leave() && !this.chat.hasNewWords() && mayNow(project.id, yes.userId, task.taskId);
-        const no = await this.host.permit(task.taskId, permit, { ...yes, stands });
+        const { userId, quote } = yes;
+        const no = await this.host.permit(task.taskId, permit, { userId, quote, stands });
         if (no) logger.warn('An approved merge was not permitted', { projectId: project.id, taskId: task.taskId, no });
       }
     }
   }
 
-  /** What the last process did not live to send, into the task as it is now. True: it went nowhere, and that is said. */
+  /** Work the last process did not live to send, into the task as it is now. True: it went nowhere, and that is said. */
   private async sendNow(project: Project, order: ChatOrder): Promise<boolean> {
     const task = this.host.board(project).tasks.find((each) => isOrderOf(order, each));
-    if (!task && order.approval) return this.lose(project, order, NO_TASK_LEFT);
-    const no = task && (this.lapsed(project, order, task.taskId) ?? this.refusal(project, order, task));
+    const no = task && this.refusal(project, order, task);
     if (no) return this.lose(project, order, no);
-    const closed = !!task && !!order.approval && (!task.sessionKey || task.over);
-    const goes = closed ? await this.opened(project, order, task) : this.addressed(order, task);
-    if (typeof goes === 'string') return this.lose(project, order, goes);
-    if (!order.approval) {
-      const given = await this.send(project, goes);
-      return given.state === 'refused' ? this.lose(project, goes, given.message) : false;
-    }
-    // As it stands now, and not ahead of what someone has just written: then it waits once more, and is written anew.
-    const mayGo = () => !this.chat.hasNewWords();
-    const now = this.written(goes);
-    const given = mayGo() && this.chat.stands(order.id) ? await this.send(project, now, mayGo) : undefined;
-    if (given && given.state !== 'refused') return false;
-    const { approval } = this.current(order);
-    // Taken back on its way it goes nowhere: whoever did so knows.
-    if (!this.chat.stands(order.id)) this.chat.settleOrder(order.id, 'refused');
-    else if (given && mayGo() && JSON.stringify(approval) === JSON.stringify(now.approval)) {
-      return this.lose(project, goes, given.message);
-    } else this.chat.putBack(order.id);
-    return false;
+    // By the number the task has now: it has another one since it was closed and opened again.
+    const goes =
+      task && order.taskId && order.taskId !== task.taskId
+        ? (this.chat.settleOrder(order.id, 'begun', { taskId: task.taskId }) ?? order)
+        : order;
+    const given = await this.send(project, goes);
+    return given.state === 'refused' ? this.lose(project, goes, given.message) : false;
   }
 
   private current(order: ChatOrder): ChatOrder {
     return this.chat.read().orders.find(({ id }) => id === order.id) ?? order;
   }
 
-  /** An approval that goes later than it was given is written by what of it still stands. */
-  private written(order: ChatOrder): ChatOrder {
-    const { words, context, approval } = this.current(order);
-    if (!approval) return order;
-    const text = orderText(words, context, this.langFor(order), approval);
-    return this.chat.settleOrder(order.id, 'begun', { text }) ?? order;
-  }
-
-  /** The order to its task by the number that has now: it has another one since it was closed and opened again. */
-  private addressed(order: ChatOrder, task: ProjectTaskView | undefined): ChatOrder {
-    if (!task || !order.taskId || order.taskId === task.taskId) return order;
-    return this.chat.settleOrder(order.id, 'begun', { taskId: task.taskId }) ?? order;
-  }
-
-  /** An approval may find its task closed by the time it goes. The order as it is then, or why it cannot. */
-  private async opened(project: Project, order: ChatOrder, { taskId }: ProjectTaskView): Promise<ChatOrder | string> {
-    this.flying.add(order.id);
-    try {
-      const back = await this.host.reopen(project, taskId, order.userId);
-      if (!back.ok) return back.message;
-      return this.chat.settleOrder(order.id, 'begun', { taskId: back.taskId }) ?? order;
-    } finally {
-      this.flying.delete(order.id);
-    }
-  }
-
   private lose(project: Project, order: ChatOrder, why?: string): true {
-    const { id, title, how, taskId, about = [] } = order;
+    const { id, title, how, taskId, takenBack, about = [] } = order;
     // It stays in the chat as it is written now, so in the language of the one who asked.
     const lang = this.langFor(order);
     const inLang = (strings: TemplateStringsArray, ...values: unknown[]) => trIn(lang, strings, ...values);
     const what =
       how === 'new' ? inLang`“${title}” 작업을 시작하지 못했습니다` : inLang`“${title}” 작업에 지시가 닿지 않았습니다`;
     const because = why ? `: ${translateText(why, lang)}` : '';
+    const text = takenBack
+      ? inLang`앞의 승인이 이제 유효하지 않다는 말이 “${title}” 작업에 닿지 않았습니다${because}. 작업에 직접 말해 주세요.`
+      : inLang`${what}${because}. 다시 시키려면 말해 주세요.`;
     const task = this.host.board(project).tasks.find((each) => isOrderOf(order, each));
     const now = [...this.chat.unsettledOrders(), ...this.chat.heldOrders()].find((each) => each.id === id);
     const hidden = new Set(about);
     if (task && isPrivate(task)) hidden.add(task.taskId);
     else if (now?.hidden) hidden.add(hiddenName(now));
     this.chat.loseOrder(id, {
-      text: inLang`${what}${because}. 다시 시키려면 말해 주세요.`,
+      text,
+      // Their word may have ended an approval in a task they do not know of: that is for whoever's task it is.
+      ...(task && !seesTask({ userId: order.userId }, project, task)
+        ? { userId: task.ownerId ?? project.ownerId }
+        : {}),
       ...(taskId ? { tasks: [{ taskId, how }] } : {}),
       ...(hidden.size ? { about: [...hidden] } : {}),
     });
     return true;
   }
 }
+
+/** What an order has to say by now: some of it may be over since it was sent on its way. */
+const says = ({ approval, takenBack }: ChatOrder): string => JSON.stringify([approval, takenBack]);
 
 /** What names a task not everyone may know of, as well as it is known. By an order's number alone only its people see it. */
 const hiddenName = ({ id, taskId, threadKey }: ChatOrder): string => taskId ?? threadKey ?? id;

@@ -111,6 +111,25 @@ describe('what a person writes', () => {
     expect([...chat.older().reverse(), ...posts].map((post) => post.text)).toEqual(texts);
     expect(chat.post(chat.older()[0].id)?.text).toBe(chat.older()[0].text);
   });
+
+  it('one that holds an approval up stays where it is looked for, as long as an approval lasts', () => {
+    chat = new ChatStore(dataDir, PROJECT, () => clock, 4);
+    const approved = say('13 병합해');
+    const failed = say('13 취소해');
+    const turn = chat.startTurn({ kind: 'person', postIds: [failed.id], eventIds: [], userId: OWNER });
+    chat.endTurn(turn.id, { posts: 'failed', holdsUp: true });
+    chat.movePost(approved.id, ['queued'], 'answered');
+    const more = () => {
+      for (let n = 0; n < 6; n += 1) chat.movePost(say(`post ${n}`).id, ['queued'], 'answered');
+    };
+    const order = { userId: OWNER, approval: { quote: '13 병합해', at: 1, asOf: approved.id } } as ChatOrder;
+    more();
+    expect(chat.read().rolled).toBeGreaterThan(0);
+    expect(chat.unreadSince(order).map(({ id }) => id)).toEqual([failed.id]);
+    clock += 25 * 60 * 60_000;
+    more();
+    expect(chat.read().posts.some(({ id }) => id === failed.id)).toBe(false);
+  });
 });
 
 describe('a report is told exactly once', () => {

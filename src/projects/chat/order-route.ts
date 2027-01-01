@@ -13,3 +13,6 @@ export const projectOrderRoute = ({ letInBy }: ProjectOrderSend) => ({
   userTaskSameWorkOk: true as const,
   ...(letInBy ? { projectLetInBy: letInBy } : {}),
 });
+
+/** Whether a message's ref is an order's number, and so its words the host's (`newChatId('o')`). */
+export const isOrderRef = (ref: string | undefined): boolean => !!ref?.startsWith('o-');

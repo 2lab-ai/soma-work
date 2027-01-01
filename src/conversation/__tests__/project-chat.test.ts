@@ -55,7 +55,7 @@ describe('a project’s chat', () => {
   let think: Host['think'];
   let leave: ReturnType<Host['leaveFor']>;
   let started: import('../../projects/chat/store').ChatOrder[];
-  let waits: Map<string, NonNullable<ReturnType<Host['waitsFor']>>>;
+  let waits: Map<string, ReturnType<Host['waitsOf']>>;
   let id = 0;
   const env = { ...process.env };
 
@@ -87,7 +87,7 @@ describe('a project’s chat', () => {
     const host: Host = {
       board: (at) => boardsOnce()(at),
       goesOn: () => false,
-      waitsFor: (taskId) => waits.get(taskId),
+      waitsFor: (taskId) => waits.get(taskId)?.[0],
       callOf: async () => undefined,
       answerCall: async () => ({ ok: true }),
       now: (task) => taskNowOf(task, undefined),
@@ -96,7 +96,7 @@ describe('a project’s chat', () => {
       takeIn: async () => ({ ok: true, body: {} }),
       takeOut: () => ({ ok: true, body: {} }),
       madeBy: () => [],
-      waitsOf: (taskId) => [waits.get(taskId) ?? []].flat(),
+      waitsOf: (taskId) => waits.get(taskId) ?? [],
       permitsOf: async () => [],
       permit: async () => undefined,
       lastAnswer: async () => undefined,
@@ -107,6 +107,8 @@ describe('a project’s chat', () => {
         return { state: 'sent', threadKey: 'C0WORK-1' };
       },
       sendToTask: async () => ({ state: 'sent' }),
+      recall: () => false,
+      pullState: () => undefined,
       findOrder: async () => undefined,
       reopen: async () => ({ ok: false, message: 'no' }),
       leaveFor: () => leave,
@@ -114,9 +116,9 @@ describe('a project’s chat', () => {
       langOf: () => 'ko',
       account: async () => ({ env: {}, model: 'm' }),
       think: (input) => think(input),
+      ask: async () => ({ end: 'failed', text: '' }),
       remind: async () => {},
       reads: () => true,
-      ask: async () => ({ end: 'failed', text: '' }),
       changed: (projectId) => active.projectChatChanged(projectId, false),
       growing: (projectId) => active.projectChatChanged(projectId, true),
     };
@@ -575,7 +577,7 @@ describe('a project’s chat', () => {
     (await import('../dashboard')).setDashboardSessionAccessor(() => new Map([[key, session]]) as never);
     const { setTaskSessions } = await import('../../projects/lifecycle');
     setTaskSessions({ keyOf: (task) => (task === 'task_1' ? key : undefined), halt: () => undefined });
-    waits.set('task_1', { kind: 'question', id: 'q1', text: 'Merge it?' });
+    waits.set('task_1', [{ kind: 'question', id: 'q1', text: 'Merge it?' }]);
     think = async () => ({ end: 'done', text: 'NOTHING_NEW' });
     chats.open(project.id);
     const requests = async (who: string) => (await call(who, 'GET')).body.requests;

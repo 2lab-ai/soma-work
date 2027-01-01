@@ -46,7 +46,9 @@ import { recordSessionNotice } from '../../slack/session-notice';
 import type { chainEndOf } from '../../task-turn/thread-handover';
 import type { ConversationSession } from '../../types';
 import { userSettingsStore } from '../../user-settings-store';
+import { getActiveUserTaskQueue } from '../../user-task-queue/active';
 import { seenProject } from '../access';
+import { pullStateOf } from '../board';
 import { sessionKeyOfTask } from '../lifecycle';
 import { takeIn, takeOut, tasksOutside } from '../outside';
 import { reopenProjectTask } from '../reopen';
@@ -142,12 +144,12 @@ export const press: ChatHostDeps['press'] = {
 
 /** The task's work log keeps in whose words the yes was given; for a call `answerPermissionPrompt` does. */
 function note(sessionKey: string, what: string, { userId, quote }: SpokenYes): void {
-  const text = `${what} · ${ownerNameOf(userId)} · 프로젝트 채팅에서 “${quote}”`;
-  recordSessionNotice(liveCardOf(sessionKey)?.session, text, { sessionKey });
+  const text = `${what} · ${ownerNameOf(userId)}`;
+  recordSessionNotice(liveCardOf(sessionKey)?.session, text, { sessionKey, chatQuote: quote });
 }
 
 /** What only the bot's entry has. */
-export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend' | 'tell'> & {
+export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend' | 'recallSend' | 'tell'> & {
   answerPermission(args: Omit<AnswerPermissionPromptArgs, 'sessions'>): Promise<PermissionPromptAnswer>;
 };
 
@@ -214,6 +216,18 @@ function moved(taskId: string, done: { ok: true } | { ok: false; message: string
   return { ok: true, body: {} };
 }
 
+/** Out of its person's line, where one waits that has no thread's queue yet. */
+export function outOfLine(sessionKey: string, clientRef: string): boolean {
+  const line = getActiveUserTaskQueue()?.queue;
+  const entry = line
+    ?.snapshot()
+    .entries.find(
+      ({ state, sessionKey: key, message }) =>
+        state === 'waiting' && key === sessionKey && message?.dashboardClientRef === clientRef,
+    );
+  return !!line && !!entry && line.cancel(entry.id, entry.userId).ok;
+}
+
 export function startProjectChats(wiring: ChatWiring): ProjectChats {
   const cwd = path.join(DATA_DIR, 'project-chat-cwd');
   const { answerPermission, ...parts } = wiring;
@@ -222,6 +236,8 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
     callOf,
     answerCall: permitBy(answerPermission),
     sentFrom: (conversationId) => getArtifactStore().list(conversationId),
+    recallSend: (sessionKey, clientRef) => outOfLine(sessionKey, clientRef) || parts.recallSend(sessionKey, clientRef),
+    pullState: pullStateOf,
     board: (project) => boardsOnce()(project),
     live: (taskId) => {
       const key = sessionKeyOfTask(taskId);

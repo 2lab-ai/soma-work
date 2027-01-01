@@ -165,6 +165,8 @@ export interface WorkLogInput {
   anchor?: string;
   /** A `permission` entry's answer (SSOT 2026-11-02 T1). */
   permission?: WorkLogPermission;
+  /** The person said yes in the project's chat, in these words: the page writes what stands around them. */
+  chatQuote?: string;
 }
 /** An entry as pages and the broadcast carry it: its raw is described, never included. */
 export interface WorkLogEntry extends Omit<WorkLogInput, 'raw' | 'rawBytes'> {
@@ -1259,6 +1261,7 @@ export function appendWorkLog(conversationId: string, input: WorkLogInput): Prom
   if (typeof input.anchor === 'string' && input.anchor.length <= WORK_LOG_FIELD_MAX) fields.anchor = input.anchor;
   if (input.by === 'user' || input.by === 'system') fields.by = input.by;
   if (input.compactTurn === true) fields.compactTurn = true;
+  if (input.chatQuote !== undefined) fields.chatQuote = clampChars(String(input.chatQuote), WORK_LOG_TEXT_MAX);
   const permission = permissionFields(input.permission);
   if (permission) fields.permission = permission;
   const raw =

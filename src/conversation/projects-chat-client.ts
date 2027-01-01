@@ -29,7 +29,8 @@ function chTake(chat) {
   var at = -1;
   for (var i = 0; first && i < _ch.posts.length; i++) if (_ch.posts[i].id === first.id) at = i;
   // Older pages that were read stay above; after a gap they would read as if nothing were missing.
-  if (at > 0) next = _ch.posts.slice(0, at).concat(next);
+  // What a post waits for is told of the newest ones only: of these nobody would say that it is over.
+  if (at > 0) next = _ch.posts.slice(0, at).map(function (p) { return Object.assign({}, p, { waits: null }); }).concat(next);
   else _ch.reached = false;
   if (!_ch.reached) _ch.more = chat.more === true;
   _ch.posts = next;
@@ -285,7 +286,7 @@ function chTaskOf(ref) {
 }
 function chChip(ref) {
   var t = chTaskOf(ref);
-  var how = { 'new': '새 작업', again: '이어서', approved: '승인 전달', held: '앞 병합 뒤 전달' }[ref.how];
+  var how = { 'new': '새 작업', again: '이어서', approved: '승인 전달', held: '앞 병합 뒤 전달', waiting: '새 말에 답한 뒤 전달' }[ref.how];
   var tag = how ? '<span class="ch-how">' + how + '</span>' : '';
   if (!t) return ref.how === 'new' ? '<li><span class="ch-chip"><span class="ui-spinner is-sm" aria-hidden="true"></span>' + tag + '<span class="ch-name">시작하는 중</span></span></li>' : '';
   var state = PP_NOTES[t.note] ? [PP_NOTES[t.note].label, PP_NOTES[t.note].tone] : CH_GROUPS[t.group] || ['', 'idle'];
@@ -338,9 +339,11 @@ var CH_STATES = {
 };
 function chPerson(p) {
   var state = '';
+  var again = p.mine && !ppArchived() && !p.old ? ' <button type="button" class="ui-btn is-sm" data-act="chAgain" data-id="' + escAttr(p.id) + '" data-fk="' + escAttr('again:' + p.id) + '">다시 묻기</button>' : '';
   if (p.state === 'held') state = chLine('wait', p.mine ? ppOwnerName() + '님의 허락을 기다립니다. 허락하면 답합니다' : '허락을 기다리는 말입니다') + chAsk(p);
-  else if (p.state === 'failed') state = chLine('fail', p.error || '답하지 못했습니다', p.mine && !ppArchived() && !p.old ? ' <button type="button" class="ui-btn is-sm" data-act="chAgain" data-id="' + escAttr(p.id) + '" data-fk="' + escAttr('again:' + p.id) + '">다시 묻기</button>' : '');
+  else if (p.state === 'failed') state = chLine('fail', p.error || '답하지 못했습니다', again);
   else if (CH_STATES[p.state] && (p.state !== 'queued' || _ch.busy)) state = chLine(CH_STATES[p.state][0], CH_STATES[p.state][1]);
+  if (p.holdsUp) state += chLine('wait', '이 말이 앞의 승인을 바꿀 수 있습니다. 다시 묻거나 다시 승인할 때까지 그 승인으로는 아무것도 하지 않습니다', p.state === 'failed' ? '' : again);
   return '<div class="ch-who"><strong>' + esc(p.name || '') + '</strong><span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-say">' + esc(p.text) + '</div>' : '') + chFiles(p.files) + state;
 }
 // What the project answered for them. Several in a row, with nothing said between them, are one line that opens.

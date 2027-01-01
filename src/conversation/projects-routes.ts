@@ -59,7 +59,7 @@ import {
   seenProjects,
 } from '../projects/access';
 import { onProjectChat } from '../projects/chat/active';
-import { archiveProject, deleteProject } from '../projects/lifecycle';
+import { archiveProject, deleteProject, restoreProject } from '../projects/lifecycle';
 import { movedAt, nothingLeftOf } from '../projects/outside';
 import { reopenProjectTask } from '../projects/reopen';
 import { putIntoProject } from '../projects/task';
@@ -379,7 +379,7 @@ export function registerProjectsRoutes(
       }
       const { result, notStopped } = request.body.archived
         ? archiveProject(project.id)
-        : { result: projectVault().setArchived(project.id, false), notStopped: 0 };
+        : { result: restoreProject(project.id), notStopped: 0 };
       if (!result.ok) return refuseProject(reply, result);
       reply.send({ ok: true, project: projectJson(result.project), notStopped });
     }),
@@ -668,6 +668,11 @@ export function registerProjectsRoutes(
     watcher.send({ type: key, [key]: now ?? null });
   }
 
+  function tellChat(watcher: Watcher, seen: SeenProject, boardOf: BoardOf, whole = true): void {
+    if (whole) tell(watcher, 'chat', () => chatView(watcher.viewer, seen, boardOf));
+    tell(watcher, 'reply', () => replyView(watcher.viewer, seen));
+  }
+
   /** The chat of the projects that are looked at. A reply that has ended goes with the post it became. */
   function pushChat(projectId: string, whole: boolean): void {
     const boardOf = boardsOnce();
@@ -675,9 +680,7 @@ export function registerProjectsRoutes(
       if (watcher.projectId !== projectId) continue;
       try {
         const seen = seenProject(watcher.viewer, projectId);
-        if (!seen) continue;
-        if (whole) tell(watcher, 'chat', () => chatView(watcher.viewer, seen, boardOf));
-        tell(watcher, 'reply', () => replyView(watcher.viewer, seen));
+        if (seen) runWithDisplayLang(watcher.lang, () => tellChat(watcher, seen, boardOf, whole));
       } catch (error) {
         logger.error('A project page was not told of its chat', { projectId, error });
       }
@@ -749,16 +752,14 @@ export function registerProjectsRoutes(
       return;
     }
     tellStanding(watcher);
-    if (isDeepStrictEqual(view, watcher.last)) return;
-    watcher.last = view;
-    watcher.send({ type: 'view', view });
-    // Who may see a task has changed with it, or a file of the chat's own.
-    if (projectId !== undefined) {
-      const seen = seenProject(viewer, projectId);
-      if (!seen) return;
-      tell(watcher, 'chat', () => chatView(viewer, seen, boardOf));
-      tell(watcher, 'reply', () => replyView(viewer, seen));
+    if (!isDeepStrictEqual(view, watcher.last)) {
+      watcher.last = view;
+      watcher.send({ type: 'view', view });
     }
+    // Who may see a task may have changed, a file of the chat's own, or what a task waits to be permitted: of several
+    // prompts one can go while the board stays as it is.
+    const seen = projectId === undefined ? undefined : seenProject(viewer, projectId);
+    if (seen) tellChat(watcher, seen, boardOf);
   }
 
   function changed(): void {
@@ -768,7 +769,7 @@ export function registerProjectsRoutes(
       const boardOf = boardsOnce();
       for (const watcher of watchers) {
         try {
-          push(watcher, boardOf);
+          runWithDisplayLang(watcher.lang, () => push(watcher, boardOf));
         } catch (error) {
           logger.error('A project page was not told of a change', { projectId: watcher.projectId, error });
         }

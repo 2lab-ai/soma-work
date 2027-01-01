@@ -921,6 +921,8 @@ export class FollowupQueue {
      */
     opts: {
       adminModeInstruction?: boolean;
+      /** A host wrote it, and looks for it by its ref: with other words it is that message no more. */
+      dropRef?: boolean;
       /** #1584 — who signed the new words (`MessageEvent.saidBy`); nobody when absent, whoever signed the old ones. */
       saidBy?: string;
     } = {},
@@ -930,6 +932,7 @@ export class FollowupQueue {
       const { saidBy: _old, ...message } = item.message;
       const edited = { ...message, text, ...(opts.saidBy ? { saidBy: opts.saidBy } : {}) };
       item.message = withoutAdmittedReplay(withEditAdminMode(edited, opts.adminModeInstruction === true));
+      if (opts.dropRef) delete item.message.dashboardClientRef;
       this.enter(item, 'queued', '편집됨');
       return undefined;
     });

@@ -157,7 +157,30 @@ function ruleScopeKey(pending: PendingApproval, sessions: DangerousRuleSessions)
   return pending.channel ? sessions.getSessionKey(pending.channel, pending.thread_ts) : undefined;
 }
 
+/** Answers under way that may still let go of their claim (`stands`), by their prompt. */
+const provisional = new Map<string, Promise<unknown>>();
+
 export async function answerPermissionPrompt(args: AnswerPermissionPromptArgs): Promise<PermissionPromptAnswer> {
+  if (!args.stands) return answer(args);
+  const run = answer(args);
+  provisional.set(args.approvalId, run);
+  try {
+    return await run;
+  } finally {
+    if (provisional.get(args.approvalId) === run) provisional.delete(args.approvalId);
+  }
+}
+
+/** One answer has the prompt. Whoever meets one that may still be taken back waits for what becomes of it. */
+async function claim({ approvalId, stands }: AnswerPermissionPromptArgs): Promise<boolean> {
+  if (await sharedStore.claimPermissionResponse(approvalId)) return true;
+  const other = stands ? undefined : provisional.get(approvalId);
+  if (!other) return false;
+  await other.catch(() => undefined);
+  return sharedStore.claimPermissionResponse(approvalId);
+}
+
+async function answer(args: AnswerPermissionPromptArgs): Promise<PermissionPromptAnswer> {
   const { approvalId, actor, decision, sessions, thread } = args;
 
   const pending = await loadPermissionPrompt(approvalId);
@@ -182,7 +205,7 @@ export async function answerPermissionPrompt(args: AnswerPermissionPromptArgs): 
     return { ok: false, reason: 'confirm_required', advice: pending.advice };
   }
 
-  if (!(await sharedStore.claimPermissionResponse(approvalId))) return { ok: false, reason: 'already_answered' };
+  if (!(await claim(args))) return { ok: false, reason: 'already_answered' };
   // Claimed: this prompt gets no further answer, so its first ask is spent.
   forgetFirstAsks(approvalId);
   // The MCP server may have timed out between the load and the claim. The
@@ -275,7 +298,7 @@ function recordAnswer(
     const tool = String(pending.tool_name ?? '');
     const ai = pending.advice?.recommendation;
     const call = callSummary(pending.input);
-    const chat = said ? `프로젝트 채팅에서 “${said}”` : byProject ? '프로젝트가 대신 답함' : '';
+    const chat = !said && byProject ? '프로젝트가 대신 답함' : '';
     const text = [line.head, tool, call, ai ? ADVICE_WORDS[ai] : '', chat].filter(Boolean).join(' · ');
     recordConversationWorkLog(
       conversationId,
@@ -285,6 +308,7 @@ function recordAnswer(
         tool,
         ok: line.ok,
         permission: { decision, by: actor, ...(ai ? { ai } : {}) },
+        ...(said ? { chatQuote: said } : {}),
       },
       { sessionKey: sessions?.getSessionKey(pending.channel ?? '', pending.thread_ts) },
     );

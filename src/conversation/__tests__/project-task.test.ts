@@ -132,7 +132,7 @@ describe('a task of a project, read beside its chat', () => {
     const { orderText } = await import('../../projects/chat/words');
     ask('a', { rawContent: orderText('Fix it\n\n---\nboth', 'Only the page.', 'ko'), clientRef: 'o-1' });
     say('b', { rawContent: 'Done.\n\nTwo files.' });
-    const approval = { quote: 'Merge it', at: 1, merge: ['https://github.com/example/shop/pull/12'] };
+    const approval = { quote: 'Merge it', at: 1, asOf: 'u-1', merge: ['https://github.com/example/shop/pull/12'] };
     ask('y', { rawContent: orderText('Merge it', undefined, 'en', approval), clientRef: 'o-2' });
     // A request that a person copied into the task is what they wrote there.
     ask('p', { rawContent: `${orderText('Old', 'x', 'en')}\nDoes this still apply?`, clientRef: 'pj-1' });

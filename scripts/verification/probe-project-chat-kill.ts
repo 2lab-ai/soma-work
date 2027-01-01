@@ -113,6 +113,8 @@ async function child(dir: string, epoch: number, messages: number): Promise<void
     outside: async () => [],
     takeIn: async () => ({ ok: false, message: 'no' }),
     takeOut: () => ({ ok: false, message: 'no' }),
+    recallSend: () => false,
+    pullState: () => undefined,
     prompt: async () => null,
     press: { allow: async () => 'no', goOn: async () => 'no', startPlan: async () => 'no' },
     reopen: async () => ({ ok: false, message: 'not here' }),
