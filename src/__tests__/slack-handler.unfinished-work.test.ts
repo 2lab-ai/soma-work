@@ -529,8 +529,12 @@ describe('SlackHandler — work a summary left unfinished', () => {
 
   it('a stop on an idle session ends what waits there, saved at once', async () => {
     session.followUp = { reason: REASON, at: 1, by: 'U_OWNER' };
+    const board = any.claudeHandler.broadcastSessionUpdate;
+    board.mockClear();
     any.noteSessionStop(KEY, 'user-stop');
     expect(saved.followUp.handledAt).toBeDefined();
+    // The board moves its card out of RUNNING.
+    expect(board).toHaveBeenCalled();
     sweep();
     await wait();
     expect(turns).toHaveLength(0);
@@ -885,6 +889,17 @@ describe('SlackHandler — work a summary left unfinished', () => {
       expect(turns).toHaveLength(1);
       // Taken, not left behind.
       running = [];
+      expect(queue.hasFreeSlot('U_OWNER', 'C9:9')).toBe(true);
+    });
+
+    it('a run that is dropped on its way gives its slot back, and is tried again within the limits', async () => {
+      running = [];
+      handler.handleMessage = async (event: any) => void handed.push(event);
+      summary(REASON);
+      sweep();
+      await wait();
+      expect(handed).toHaveLength(2);
+      expect(notices.map((n) => n.slice(0, 2))).toEqual(['▶️', '▶️', '⏹️']);
       expect(queue.hasFreeSlot('U_OWNER', 'C9:9')).toBe(true);
     });
 

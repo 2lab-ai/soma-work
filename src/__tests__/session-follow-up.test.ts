@@ -76,12 +76,19 @@ describe('setExecutiveSummary — the TL;DR and the follow-up on the card', () =
 
 describe('the follow-up survives a restart', () => {
   /** `clean`: the bot stopped gracefully (`notifyShutdown` stamps every session). */
-  function restoreWith(followUp: unknown, autoContinue?: unknown, clean = true) {
+  function restoreWith(
+    followUp: unknown,
+    autoContinue?: unknown,
+    clean = true,
+    onDisk: (rows: unknown[]) => unknown[] = (rows) => rows,
+  ) {
     const writer = new SessionRegistry();
     const session = writer.createSession('U1', 'Tester', 'C1', '171.001');
     session.sessionId = 'sess-1';
     Object.assign(session, { followUp, autoContinue, ...(clean ? { shutdownNotificationSent: true } : {}) });
     writer.saveSessions();
+    const file = `${TEST_DIR}/sessions.json`;
+    fs.writeFileSync(file, JSON.stringify(onDisk(JSON.parse(fs.readFileSync(file, 'utf8')))));
     const reader = new SessionRegistry();
     reader.loadSessions();
     return reader.getSession('C1', '171.001');
@@ -134,6 +141,8 @@ describe('the follow-up survives a restart', () => {
     for (const clean of [true, false]) {
       expect(restoreWith({ ...open, handledAt: 9, cut: true }, undefined, clean)?.followUp).toEqual(cut);
     }
+    // … nor from a file that lost a record: what it says of the others may be old.
+    expect(restoreWith(open, undefined, true, (rows) => [...rows, 'junk'])?.followUp).toEqual(cut);
     // One that was handled already is nobody's news.
     expect(restoreWith({ ...open, handledAt: 9 }, undefined, false)?.followUp).toEqual({ ...open, handledAt: 9 });
   });
