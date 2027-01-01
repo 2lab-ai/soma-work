@@ -423,7 +423,9 @@ what the conversation keeps.
   권한 프롬프트 응답(2026-11-02)은 `answerPermissionPrompt`가 저장한 뒤 `permission` 항목(결정·도구·호출·AI 권고·응답자)으로 같은 provider에 넣는다 — 슬랙 프롬프트는 대화 단위, 태스크 프롬프트는 물어본 턴의 `turnId`로.
 - 권한 프롬프트의 AI 권고(2026-11-02): 정책 훅이 `classify → ask`로 사람에게 넘길 때 가디언 판정의 권고(`recommendation`·`summary`·`risk`)를
   `permissionAdviceBoard`(`src/agent-runtime/policy/permission-advice.ts`)에 세션 키·도구·입력으로 남기고, 권한 프롬프트 도구가
-  `McpConfigBuilder.setPermissionAdvisor`(ClaudeHandler가 연결)로 가져간다. 남은 게 없으면(legacy 모드) 가디언에게 직접 묻는다(최대 30초).
+  `McpConfigBuilder.setPermissionSettler`(ClaudeHandler가 `settlePermissionPrompt`를 연결)로 가져간다. 남은 게 없으면 가디언에게 직접 묻는다(최대 30초).
+  같은 길이 사람에게 물을지도 정한다(2026-12-31): 훅은 통과시킨 Bash 호출을 `tool_use_id`와 입력 다이제스트로 기록하고, CLI가 그 호출에 스스로 프롬프트를 띄우면
+  (`rm -f *` 같은 삭제 검사는 `bypassPermissions`에서도 멈춘다) `bypass`는 바로, `auto`는 가디언이 승인하면 바로 허용한다 — 카드도 기록 파일도 만들지 않는다.
   권고는 `PendingApproval.advice`로 저장돼 슬랙 카드(초록/빨강 막대)와 대시보드 카드가 같은 권고를 보이고, `deny` 권고면
   `answerPermissionPrompt`가 첫 승인을 `confirm_required`로 돌려보내 `approve_confirmed`(2차 확인)만 실행한다.
 - 에이전트 귀속 (spec 12, `.prd/12-dashboard-agent-tree-spec.md`): SDK 프레임의 `parent_tool_use_id`를 매퍼가 중립 이벤트의

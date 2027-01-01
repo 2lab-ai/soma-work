@@ -5,16 +5,20 @@
  * returns the `classify` decision instead of escalating straight to the user.
  * The async PreToolUse hook then consults a `SafetyClassifier`, which judges the
  * *specific* command in context and answers `allow` (auto-approve) or `ask`
- * (escalate to the human). This mirrors Codex CLI's `auto_review` guardian
- * (codex-rs `core/src/guardian/`): a dedicated, low-effort model session that
- * returns strict JSON and **fails closed** on timeout / error / malformed
+ * (escalate to the human). It gives ONE answer, its recommendation: `approve`
+ * runs the call, `deny` puts it to the human with that advice — so a call the
+ * human would see in green is never one that waits for them (Z 2026-12-31; it
+ * used to answer twice, and "approve, but ask" stopped the work). This mirrors
+ * Codex CLI's `auto_review` guardian (codex-rs `core/src/guardian/`): a
+ * dedicated, low-effort model session that returns strict JSON and **fails closed** on timeout / error / malformed
  * output. Here "fail closed" means → `ask`: auto mode can never be *less* safe
  * than simply asking the human.
  *
- * The classifier only ever sees commands the static layer already flagged as
- * risky (a `DANGEROUS_RULES` match), so it runs rarely and never on the
- * common-case hot path. Hard denies (cross-user / ssh / sensitive-path / mcp
- * grant) are decided *before* the classifier and are never reachable here.
+ * The classifier only sees commands the static layer already flagged as risky (a
+ * `DANGEROUS_RULES` match) and calls that reached the permission prompt
+ * (`settlePermissionPrompt`), so it runs rarely and never on the common-case hot
+ * path. Hard denies (cross-user / ssh / sensitive-path / mcp grant) are decided
+ * *before* the classifier and are never reachable here.
  */
 
 import { parseSafeguardFlag, type SafeguardFlagInfo, safeguardFlagOf } from '@soma/common/safeguard';
@@ -57,8 +61,10 @@ export interface SafetyClassifyRequest {
    * tool): the guardian is then only asked for its advice.
    */
   matchedRuleIds: readonly string[];
-  /** Working directory of the session, if known. */
+  /** The directory the call runs in, if known. */
   cwd?: string;
+  /** False: no OS sandbox holds the call, and the guardian is told so. Absent: not known, taken as sandboxed. */
+  sandboxed?: boolean;
   /** Slack user id that owns the session (its sandbox is scoped to /tmp/<user>). */
   user: string;
   /** Aborts the guardian call (its one-shot dispatch) when the caller stops waiting. */
@@ -109,15 +115,21 @@ function buildSafetyPrompt(req: SafetyClassifyRequest): string {
   const flagged = req.matchedRuleIds.length > 0;
   return [
     'You are a SAFETY REVIEWER (guardian) for an autonomous coding agent.',
-    'The agent runs inside an OS sandbox; filesystem writes are restricted to',
-    `the user's own /tmp/${req.user} directory and a dev network allowlist.`,
+    ...(req.sandboxed === false
+      ? ['No OS sandbox holds this agent: a call can change anything on the host that its account can.']
+      : [
+          'The agent runs inside an OS sandbox; filesystem writes are restricted to',
+          `the user's own /tmp/${req.user} directory and a dev network allowlist.`,
+        ]),
     flagged
       ? 'A static rule already flagged the call below as potentially dangerous.'
-      : 'No static rule flagged the call below; it needs a human answer before it runs.',
-    'Decide whether it is safe to AUTO-APPROVE, or whether a human should be',
-    'asked first. Be conservative: when in doubt, ask.',
-    'If a human is asked, they see your advice: what the call does, why it is',
-    'risky, and whether you recommend they approve or deny it.',
+      : 'No static rule flagged the call below, but it was stopped for a decision before it runs.',
+    'Your recommendation decides:',
+    '- "approve": it runs at once and no human sees it first. For a step a developer would take in the',
+    "  course of the task: deletes inside the task's folders, build output, temp files, processes it started.",
+    '- "deny": it does not run; a human is asked and sees your summary and risk. For a call that is',
+    "  destructive beyond the task, host-wide, touches another user's data or credentials, exfiltration,",
+    '  is not what the task needs — or whose effect you cannot tell from what is shown.',
     '',
     `Tool: ${req.toolName}`,
     `Working directory: ${req.cwd ?? '(unknown)'}`,
@@ -128,13 +140,7 @@ function buildSafetyPrompt(req: SafetyClassifyRequest): string {
     '```',
     '',
     'Reply with STRICT JSON only, no prose, no code fence:',
-    '{"verdict":"allow"|"ask","recommendation":"approve"|"deny","summary":"<what the call does, Korean, <= 25 words>","risk":"<why it is risky, Korean, <= 25 words>","reason":"<= 20 words"}',
-    '- "verdict":"allow": clearly safe and scoped (e.g. deletes only within the sandbox,',
-    '  reversible, no host-wide / cross-user / credential / network-exfil risk).',
-    '- "verdict":"ask": anything broad, host-wide, irreversible, or ambiguous.',
-    '- "recommendation":"approve": a human can accept it once they have read it.',
-    '- "recommendation":"deny": a human should not run it (destructive beyond the task,',
-    "  host-wide, another user's data, credentials, exfiltration, or not what the task needs).",
+    '{"recommendation":"approve"|"deny","summary":"<what the call does, Korean, <= 25 words>","risk":"<why it is risky, Korean, <= 25 words>","reason":"<= 20 words"}',
   ].join('\n');
 }
 
@@ -163,10 +169,10 @@ function adviceOf(parsed: {
 }
 
 /**
- * Parse a guardian reply into a verdict. Fails CLOSED to `ask` on any
- * ambiguity: missing JSON, unparseable JSON, or a verdict that is not the exact
- * string `"allow"`. Tolerates JSON embedded in prose / code fences by scanning
- * for the first `{...}` block.
+ * Parse a guardian reply into a verdict: `approve` → `allow`, `deny` → `ask`.
+ * Fails CLOSED to `ask` on any ambiguity: missing JSON, unparseable JSON, or a
+ * recommendation that is not exactly one of the two. Tolerates JSON embedded in
+ * prose / code fences by scanning for the first `{...}` block.
  */
 export function parseSafetyVerdict(raw: string): SafetyVerdict {
   const fallback: SafetyVerdict = { verdict: 'ask', reason: 'unparseable classifier output (fail-closed)' };
@@ -175,38 +181,20 @@ export function parseSafetyVerdict(raw: string): SafetyVerdict {
   if (!match) return fallback;
   try {
     const parsed = JSON.parse(match[0]) as {
-      verdict?: unknown;
       reason?: unknown;
       recommendation?: unknown;
       summary?: unknown;
       risk?: unknown;
     };
     const advice = adviceOf(parsed);
-    const withAdvice = advice ? { advice } : {};
-    // A reply that allows the call yet tells the person not to run it contradicts itself: uncertain, so it is an
-    // ask, and the person sees the red advice (review R1, astra P1). Never auto-approve on it.
-    if (parsed.verdict === 'allow' && advice?.recommendation === 'deny') {
-      return {
-        verdict: 'ask',
-        reason: 'contradictory classifier reply: allow with a deny recommendation (fail-closed)',
-        ...withAdvice,
-      };
-    }
-    if (parsed.verdict === 'allow') {
-      return {
-        verdict: 'allow',
-        reason: typeof parsed.reason === 'string' ? parsed.reason : 'classifier approved',
-        ...withAdvice,
-      };
-    }
-    if (parsed.verdict === 'ask') {
-      return {
-        verdict: 'ask',
-        reason: typeof parsed.reason === 'string' ? parsed.reason : 'classifier escalated',
-        ...withAdvice,
-      };
-    }
-    return fallback;
+    if (!advice) return fallback;
+    const approved = advice.recommendation === 'approve';
+    return {
+      verdict: approved ? 'allow' : 'ask',
+      reason:
+        typeof parsed.reason === 'string' ? parsed.reason : approved ? 'classifier approved' : 'classifier escalated',
+      advice,
+    };
   } catch {
     return fallback;
   }
