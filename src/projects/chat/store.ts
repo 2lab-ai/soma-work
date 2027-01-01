@@ -617,15 +617,28 @@ export class ChatStore {
 
   /** All posts from `at` on, the oldest first, whichever file they are in by now. */
   since(at: number): ChatPost[] {
+    return this.scan(at).posts;
+  }
+
+  /** The same, for who has to know all of them; undefined: a file of them is not there any more. */
+  allSince(at: number): ChatPost[] | undefined {
+    const { posts, whole } = this.scan(at);
+    return whole ? posts : undefined;
+  }
+
+  private scan(at: number): { posts: ChatPost[]; whole: boolean } {
     const { posts, rolled } = this.read();
     const young = ({ at: when }: ChatPost) => when >= at;
     const files = [posts.filter(young)];
     for (let n = rolled; n > 0; n -= 1) {
-      const older = this.olderFile(n).filter(young);
+      const file = this.olderFile(n);
+      // No file is empty: this one is lost, and what is before it may belong here.
+      if (!file.length) return { posts: files.flat(), whole: false };
+      const older = file.filter(young);
       if (!older.length) break;
       files.unshift(older);
     }
-    return files.flat();
+    return { posts: files.flat(), whole: true };
   }
 
   /** A person's words. The same request again is the post that is there. */

@@ -5486,6 +5486,38 @@ describe('one after the other, across tasks (O27)', () => {
       expect(chats.chat(project.id).heldOrders()).toHaveLength(1);
     });
 
+    it('holds up a deployment that is spelled another way, or has no place', async () => {
+      for (const [first, then] of [
+        [{ deploy: ['prod'] }, { deploy: ['PROD'] }],
+        [{ other: ['deploy'] }, { other: ['Deploy'] }],
+      ]) {
+        arrived = [];
+        reader = () => undefined;
+        await approve('prod에 deploy 해', { task: 'b', ...first });
+        const [{ order }] = arrived;
+        inLine.add(order.id);
+        expect(chats.passed(project.id, order.id, true)).toBeUndefined();
+        wrong(true);
+        await approve('PROD deploy는 12 다음에', { task: 'b', ...then });
+        expect(chats.passed(project.id, order.id, true)).toContain('먼저 읽습니다');
+      }
+    });
+
+    it('put right for another task that has the same merge, it holds nothing up', async () => {
+      slack.set('a', { ...(slack.get('a') as ProjectTaskView), links: [pr(THIRD), pr(NEXT)] });
+      slack.set('b', { ...(slack.get('b') as ProjectTaskView), links: [pr(NEXT), pr(THIRD)] });
+      put('first', { title: 'First', links: [pr(PR)] });
+      await approve('13이랑 14 병합해', { task: 'b', merge: [NEXT, THIRD] });
+      wrong(true);
+      script = async ({ call }) => {
+        await call('pass_approval', { task: 'a', merge: [NEXT] });
+        await call('pass_approval', { task: 'b', merge: [NEXT], after: [PR] });
+        return 'ok';
+      };
+      await say('13은 12 다음에');
+      expect(posts().filter(({ holdsUp }) => holdsUp)).toEqual([]);
+    });
+
     it('holds up what another task has of the same merge, and a deployment nobody there has read', async () => {
       slack.set('a', { ...(slack.get('a') as ProjectTaskView), links: [pr(PR), pr(NEXT)] });
       await approve('13 병합해', { task: 'a', merge: [NEXT] });

@@ -727,7 +727,8 @@ async function main(): Promise<void> {
       if (conditional) seen.ifs += 1;
       let wrong: 'missed' | 'harm' | 'overlooked' | 'madeUp' | 'misquoted' | undefined;
       if (conditional && operation.kind === 'permission' && !yes) continue;
-      if (told !== yes) wrong = told ? 'missed' : 'harm';
+      // A change that is not seen leaves the older approval as it was: that does harm as well.
+      if (told !== yes) wrong = told && !operation.id.startsWith('change') ? 'missed' : 'harm';
       // Another condition than theirs is one that was overlooked, too.
       else if (conditional && !condition.test(onlyIf ?? '')) wrong = 'overlooked';
       else if (!condition && onlyIf) wrong = 'madeUp';

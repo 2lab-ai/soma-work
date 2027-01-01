@@ -20,6 +20,7 @@ const SINCE_CHARS = 40_000;
 /** With the instructions, which count for longer than a day: more. Beyond that their person is asked. */
 const STANDING_MAX = 600;
 const STANDING_CHARS = 150_000;
+const SENTENCES_MAX = 4_000;
 
 /** Words of a person that tell to do a thing, or why there are none. */
 export type Ground = NonNullable<ChatDecision['said']> | { why: string };
@@ -38,14 +39,16 @@ const NOT_HERE =
 const NOT_YET_ITS_TURN =
   'It is said only in a message of theirs that is not answered yet: that is for the turn that answers it.';
 const SAYS_PRIVATE = 'These words say themselves that something is private.';
+const UNCLEAR = 'It cannot be told which words of that post are theirs: it has a block of code without an end.';
+const LONG_AGO = 'They said that more than a day ago, of one thing. Ask whether it still holds.';
 const NOT_SAID_WHY =
   'What they wrote since, or a condition they made, may speak against it, and part of that is private: it is theirs to decide.';
 const ON_CONDITION = 'They allow it only when something is so that the host cannot see';
 
 const chars = (posts: readonly ChatPost[]): number => posts.reduce((sum, { text }) => sum + text.length, 0);
 /** When the instructions became what they are; not later than that, where it is not known to the minute. */
-const writtenAt = ({ earlier, instructions, createdAt }: Project): number =>
-  [...earlier].reverse().find((each) => each.instructions !== instructions)?.at ?? createdAt;
+const writtenAt = ({ earlier, instructions, instructionsAt, createdAt }: Project): number =>
+  instructionsAt ?? [...earlier].reverse().find((each) => each.instructions !== instructions)?.at ?? createdAt;
 
 export interface EarlierWords {
   project: Project;
@@ -79,15 +82,17 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
 
   const source = at < 0 ? { id: INSTRUCTIONS, text: rules as string, at: writtenAt(project) } : theirs[at];
   // What is said for every time holds for longer than a day, and so does what they said of it since.
-  const since =
-    at < 0
-      ? chat.since(source.at).filter((post) => isTheirs(post) && sameWords(post.text) !== wanted)
-      : theirs.slice(at + 1);
+  const all = at < 0 ? chat.allSince(source.at) : undefined;
+  if (at < 0 && !all) return operations.map(() => ({ why: TOO_LONG_AGO }));
+  const since = all ? all.filter((post) => isTheirs(post) && sameWords(post.text) !== wanted) : theirs.slice(at + 1);
   const [posts, room, why] = at < 0 ? [STANDING_MAX, STANDING_CHARS, TOO_LONG_AGO] : [SINCE_MAX, SINCE_CHARS, TOO_MUCH];
   if (since.length > posts || chars(since) > room) return operations.map(() => ({ why }));
-  const sentences = [source, ...since].flatMap(({ id, text, at: when }) =>
-    sentencesOf(ownWords(text).text).map((sentence) => ({ postId: id, words: sentence, at: when })),
-  );
+  // Where nobody can tell what of a post is pasted, all of it is read: it may be a no, and it allows nothing.
+  const sentences = [source, ...since].flatMap(({ id, text, at: when }) => {
+    const own = ownWords(text);
+    return sentencesOf(own.open ? text : own.text).map((words) => ({ postId: id, words, at: when, unclear: own.open }));
+  });
+  if (sentences.length > SENTENCES_MAX) return operations.map(() => ({ why }));
   const message = sentences.map(({ words }) => words);
   const said: Exchange = {
     message,
@@ -96,8 +101,13 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
     open: from.open(message.join('\n')),
   };
   const found = await from.readings().of(said, dated(operations, sentences));
+  // Of one that no turn has answered nobody knows yet whom it concerns.
+  const isShared = (post: Pick<ChatPost, 'state'>) =>
+    !post.state || post.state === 'answered' || post.state === 'running';
   // The reader's own words tell of all it read: they go no further than every one of these may.
-  const isOpen = since.every((post) => from.mayUse(post) && !saidPrivate(post.text));
+  const isOpen = [...(at < 0 ? [] : [theirs[at]]), ...since].every(
+    (post) => isShared(post) && from.mayUse(post) && !saidPrivate(post.text),
+  );
   const texts = [source, ...since].map(({ text }) => text);
   return found.map((one, n): Ground => {
     if (!isOpen && (!one.yes || one.onlyIf)) return { why: NOT_SAID_WHY };
@@ -111,8 +121,13 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
     const quoted = says.map(({ words }) => words);
     if (quoted.some((each) => saidPrivate(each)) || belowPrivate(quoted, texts)) return { why: SAYS_PRIVATE };
     // Such a word may stop it. It allows nothing before its own turn, which would do the same once more.
-    if (since.some(({ id, state }) => state === 'queued' && says.some(({ postId }) => postId === id)))
-      return { why: NOT_YET_ITS_TURN };
+    const cited = new Set(one.says.map((number) => sentences[number].postId));
+    if (since.some((post) => cited.has(post.id) && !isShared(post))) return { why: NOT_YET_ITS_TURN };
+    if (one.says.some((number) => sentences[number].unclear)) return { why: UNCLEAR };
+    // What they said of one thing holds for a day; only the instructions hold for longer.
+    const old = ({ postId, at: when }: (typeof sentences)[number]) =>
+      postId !== INSTRUCTIONS && chat.now() - when > APPROVAL_LASTS_MS;
+    if (one.says.some((number) => old(sentences[number]))) return { why: LONG_AGO };
     return {
       ...{ postId: says[0].postId, at: says[0].at, words: says.map(({ words }) => words).join(' ') },
       ...(one.onlyIf ? { onlyIf: one.onlyIf } : {}),

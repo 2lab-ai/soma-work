@@ -22,6 +22,8 @@ async function ground(
     kind?: Operation['kind'];
     says?: number[];
     project?: Partial<Project>;
+    /** A file of older posts is not there. */
+    lost?: true;
     /** Why it is a no, by what is read with the words. */
     no?: (message: string[]) => string | undefined;
   } = {},
@@ -39,6 +41,7 @@ async function ground(
       } as Project,
       chat: {
         since: (at: number) => posts.filter((each) => each.at >= at),
+        allSince: (at: number) => (over.lost ? undefined : posts.filter((each) => each.at >= at)),
         now: () => NOW,
       } as unknown as ChatStore,
       speaker: 'U1',
@@ -148,6 +151,37 @@ describe('words said before', () => {
     // More than can be read: nothing is left out, its person is asked.
     const endless = await ground([...posts, ...many(700)], 'Publish without asking.', over);
     expect([endless.found, endless.read]).toEqual([{ why: expect.stringContaining('theirs to decide') }, undefined]);
+    const lost = await ground(posts, 'Publish without asking.', { ...over, lost: true });
+    expect([lost.found, lost.read]).toEqual([endless.found, undefined]);
+    // … unless they have written the instructions anew since then.
+    const anew = { instructions, project: { earlier, instructionsAt: NOW - HOUR } };
+    expect((await ground([...posts, ...many(700)], 'Publish without asking.', anew)).found).toMatchObject({
+      why: expect.stringContaining('theirs to decide'),
+    });
+    expect(
+      (
+        await ground([...posts, ...many(700)], 'Publish without asking.', {
+          ...anew,
+          project: { ...anew.project, instructionsAt: NOW },
+        })
+      ).found,
+    ).toMatchObject({ postId: INSTRUCTIONS });
+  });
+
+  it('a word on one thing is no standing leave a day later, and neither is one nobody can tell from a paste', async () => {
+    const instructions = 'Publish only what I name.';
+    const over = { instructions, project: { createdAt: 1 } };
+    const named = (ago: number) => [post('a', 'publish version 3', ago)];
+    const says = [2];
+    expect((await ground(named(HOUR), instructions, { ...over, says })).found).toMatchObject({ postId: 'a' });
+    expect((await ground(named(2 * APPROVAL_LASTS_MS), instructions, { ...over, says })).found).toEqual({
+      why: expect.stringContaining('a day ago'),
+    });
+    // All of an unclear post is read, for it may be a no; it allows nothing.
+    const pasted = [post('a', 'publish version 3\n```\nlog\n``\nno, do not publish it', HOUR)];
+    const { read, found } = await ground(pasted, instructions, { ...over, says });
+    expect(Object.values(read?.message ?? {})).toContain('no, do not publish it');
+    expect(found).toEqual({ why: expect.stringContaining('block of code') });
   });
 
   it('on a condition are leave for no permission; an answer takes the condition along', async () => {
@@ -171,6 +205,13 @@ describe('words said before', () => {
     const signs = { if: 'Acme signs', kind: 'answer' as const };
     const acme = await ground([...posts, hushed], 'merge it when the tests pass', signs);
     expect(JSON.stringify(acme.found)).not.toContain('Acme');
+    // Nor of its own post, or of one nobody has answered: whom that concerns is not known.
+    const under = [post('a', 'merge it\nConfidential:\nonly after Acme signs', HOUR)];
+    expect(JSON.stringify((await ground(under, 'merge it', signs)).found)).not.toContain('Acme');
+    const failed = post('b', 'only after Acme signs', 1, { state: 'failed' });
+    expect(
+      JSON.stringify((await ground([...posts, failed], 'merge it when the tests pass', signs)).found),
+    ).not.toContain('Acme');
     const cited = await ground([...posts, hushed], 'merge it when the tests pass', { kind: 'answer', says: [3] });
     expect(cited.found).toHaveProperty('why');
   });
