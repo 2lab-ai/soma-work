@@ -411,6 +411,9 @@ function dialStatus(channelId: string, headers: Record<string, string>, query = 
 }
 
 describe('channel tokens (C2 · C3)', () => {
+  /** A turn of a card that ran there before: on an agent that lets it, it waits for that earlier one. */
+  const AGAIN = { ...TURN, afterEarlierTurn: true };
+
   async function asked(peer: Peer, node: Node, turn = TURN) {
     const promise = main.services.hub.openChannel(node.id, turn);
     promise.catch(() => undefined);
@@ -468,13 +471,13 @@ describe('channel tokens (C2 · C3)', () => {
     const node = addNode();
     const peer = await login(node, { agentVersion: '0.7.1' });
     await peer.next('pong');
-    const { promise, frame } = await asked(peer, node);
+    const { promise, frame } = await asked(peer, node, AGAIN);
     const closed = new Promise((resolve) => deferredChannel(promise).onClose(resolve));
     let settledEarly = false;
     promise.catch(() => {
       settledEarly = true;
     });
-    const late = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'late' });
+    const late = main.services.hub.openChannel(node.id, { ...AGAIN, turnId: 'late' });
     const { channelId, token } = (await peer.next('open-channel')) as OpenChannelFrame;
     await new Promise((r) => setTimeout(r, 600));
     expect(settledEarly).toBe(false);
@@ -487,6 +490,12 @@ describe('channel tokens (C2 · C3)', () => {
     });
     expect(await closed).not.toHaveProperty('lost');
     expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
+    // A card's first turn there has no earlier one to wait for: a node that does not come is lost, as soon as ever.
+    await expect(main.services.hub.openChannel(node.id, { ...TURN, turnId: 'first' })).rejects.toMatchObject({
+      lost: true,
+      earlierTurn: false,
+      message: expect.stringContaining('expired'),
+    });
   });
 
   it('is given up at once when the node says that it will not open the turn', async () => {
@@ -586,6 +595,23 @@ describe('channel tokens (C2 · C3)', () => {
     expect(await closed).toMatchObject({ neverOpened: true, lost: true });
   });
 
+  // Bot review of #1768 at d774c3ff: the word that opens the link, still on its way, would send the spawn to nobody.
+  it('… nor does its turn wait for that first message once the node has said that it is over', async () => {
+    const node = addNode();
+    const peer = await login(node, { agentVersion: '0.7.1' });
+    await peer.next('pong');
+    const { data, closed } = await silentData(peer, node);
+    const heard: string[] = [];
+    data.on('message', (text) => heard.push(String(text)));
+    const gone = once(data, 'close');
+    peer.send({ type: 'turn-ended', sessionKey: TURN.sessionKey, turnId: TURN.turnId, cleared: true });
+    expect(await closed).toMatchObject({ neverOpened: true, lost: true });
+    data.send(JSON.stringify({ type: 'resume', lastSeenSeq: 0 }));
+    await gone;
+    expect(heard.filter((text) => text.includes('spawn'))).toEqual([]);
+    expect(main.services.hub.liveTurnsOf(node.id)).toEqual([]);
+  });
+
   /** The turn's data connection is there, and its node has not sent the first message of it. */
   async function silentData(peer: Peer, node: Node) {
     const { promise, frame } = await asked(peer, node);
@@ -606,14 +632,15 @@ describe('channel tokens (C2 · C3)', () => {
       [{ pingIntervalMs: 60_000 }, 600_000],
     ] as const) {
       main = await startRoutesServer({ dataDir, hub: timing });
-      for (const [agentVersion, told] of [
-        ['0.7.1', waitMs],
-        ['0.7.0', undefined],
+      for (const [agentVersion, turn, told] of [
+        ['0.7.1', AGAIN, waitMs],
+        ['0.7.1', TURN, undefined], // the card's first turn there: it dials at once
+        ['0.7.0', AGAIN, undefined],
       ] as const) {
         const node = addNode();
         const peer = await login(node, { agentVersion });
         await peer.next('pong');
-        const { frame } = await asked(peer, node);
+        const { frame } = await asked(peer, node, turn);
         expect(frame.waitMs).toBe(told);
       }
       await main.close();
@@ -709,7 +736,7 @@ describe('channel tokens (C2 · C3)', () => {
       const peer = await login(node, { agentVersion });
       await peer.next('pong');
       const stop = new AbortController();
-      const { promise, frame } = await asked(peer, node, { ...TURN, unwanted: stop.signal } as typeof TURN);
+      const { promise, frame } = await asked(peer, node, { ...AGAIN, unwanted: stop.signal } as typeof TURN);
       stop.abort();
       await expect(promise).rejects.toThrow(/stopped/);
       await new Promise((r) => setTimeout(r, 100));
@@ -1618,7 +1645,8 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     const claim = main.services.hub.claimChannel(first.channelId, `Bearer ${first.token}`);
     if ('refused' in claim) throw new Error(`refused: ${claim.refused}`);
     main.services.hub.abandonClaim(claim, 'the connection closed during the upgrade');
-    const tooLate = main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'late' });
+    const again = { ...TURN, sessionKey: SESSION, afterEarlierTurn: true };
+    const tooLate = main.services.hub.openChannel(node.id, { ...again, turnId: 'late' });
     // Bot review of #1768 at 5576013b: what the turn hears is what it would have heard from the timer.
     const heard = expect(tooLate).rejects.toMatchObject(late);
     const second = lastOpen();

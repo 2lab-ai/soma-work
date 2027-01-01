@@ -119,7 +119,7 @@ export const CLOCK_MAX_AGE_MS = 120_000;
 /** How long a channel token is good for (ms): the node dials its data connection as soon as it is asked. */
 export const CHANNEL_TOKEN_TTL_MS = 30_000;
 /**
- * … and one for a new turn on an agent that lets it wait for an earlier turn of its session ({@link
+ * … and one for a turn of a card that ran there before, on an agent that lets it wait for that earlier turn ({@link
  * NODE_WAITS_AGENT_VERSION}): a little longer than the agent waits (`earlierTurnWaitMs`, 10 minutes), and shorter than
  * the SDK gives a CLI to start (11 minutes). A stop voids it at once, a control connection that goes too.
  */
@@ -275,6 +275,8 @@ export interface ChannelRequest {
   readonly turnId: string;
   readonly sdkVersion: string;
   readonly cliVersion: string;
+  /** The session ran on this node before: the turn may wait there for its earlier one to end. */
+  readonly afterEarlierTurn?: boolean;
   /** Aborted once nobody waits for the channel any more (the turn was stopped): an unused token of it is void then. */
   readonly unwanted?: AbortSignal;
 }
@@ -1289,7 +1291,8 @@ export class RemoteNodeHub {
     const resume = agentAtLeast(control.hello.agentVersion, NODE_RESUME_AGENT_VERSION)
       ? randomBytes(32).toString('base64url')
       : undefined;
-    const waits = agentAtLeast(control.hello.agentVersion, NODE_WAITS_AGENT_VERSION);
+    const waits =
+      request.afterEarlierTurn === true && agentAtLeast(control.hello.agentVersion, NODE_WAITS_AGENT_VERSION);
     const ttlMs = waits ? this.timing.waitingChannelTokenTtlMs : this.timing.channelTokenTtlMs;
     const expired = waits
       ? { reason: EARLIER_TURN_REASON, cause: { earlierTurn: true } }
@@ -1691,9 +1694,12 @@ export class RemoteNodeHub {
     const state = this.stateOf(nodeId);
     const key = turnKey(frame.sessionKey, frame.turnId);
     // RN-10b — the node says the turn is over while its link waits for a connection no one is bringing back (no
-    // re-attach in flight — an agent keeps its own report until its link is done): it ends now, not at the window.
+    // re-attach in flight — an agent keeps its own report until its link is done): it ends now, not at the window. So does
+    // one that has not had the node's first word (#1768), its connection there or not: that word, still on its way, would
+    // send the spawn to a turn that is over.
     const resumable = state.resumables.get(key);
-    if (resumable && resumable.current === undefined && resumable.resuming === undefined) {
+    const waitsInVain = resumable && resumable.current === undefined && resumable.resuming === undefined;
+    if (resumable && (waitsInVain || resumable.link.neverOpened)) {
       resumable.link.abandon(TURN_LEFT_BEHIND_REASON, { lost: true });
     }
     const turn = state.turns.get(key);

@@ -30,16 +30,17 @@ vi.mock('../auth/query-env-builder', async (original) => ({
   })),
 }));
 type Deps = { nodeTurns?: typeof PORT; nodeTurnWanted?: () => boolean };
+type Input = { session: ConversationSession; nodeUploads?: ConversationSession['nodeUploads'] };
 /** What each try was built with. As the real builder: the uploads are the node's from then on, the session has none. */
 const built: Array<{ uploads: unknown }> = [];
-/** What happens while a try is prepared. */
-let whilePrepared: (() => void) | undefined;
+/** What happens while a try is prepared: its MCP setup may take its time. */
+let whilePrepared: (() => void | Promise<void>) | undefined;
 vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({
-  buildStreamOptions: vi.fn(async ({ session }: { session: ConversationSession }, deps: Deps) => {
+  buildStreamOptions: vi.fn(async ({ session, nodeUploads }: Input, deps: Deps) => {
+    await whilePrepared?.();
     deps.nodeTurns?.prepare({ stillWanted: deps.nodeTurnWanted });
-    built.push({ uploads: session.nodeUploads });
-    delete session.nodeUploads;
-    whilePrepared?.();
+    built.push({ uploads: nodeUploads });
+    if (session.nodeUploads === nodeUploads) delete session.nodeUploads;
     return { options: { model: 'claude-test', resume: session.sessionId }, getStderrBuffer: () => '' };
   }),
 }));
@@ -120,6 +121,7 @@ function tries(
       if (step === 'offline') {
         online = false;
         noteNodeOfflineBeforeSpawn(KEY); // the hub: it is not there, though it was at the gate
+        noteNodeTurnNotStarted(KEY, 'away');
         throw new Error('node node_a is not online');
       }
       if (step === 'lost' || step === 'earlier-run' || step === 'stricter' || step === 'not-sent') {
@@ -244,7 +246,7 @@ describe('a turn that did not start on its node', () => {
   it.each([
     ['lost', /연결이 .*거듭 끊겼습니다/],
     ['earlier-run', /앞 실행이 노드에서 아직 끝나지 않았습니다/],
-    ['stricter', /설정이 거듭 바뀌었습니다/],
+    ['stricter', /설정이 바뀌었습니다/],
   ] as const)('ends after three tries in words of its own, and nothing else is run in its place: %s', async (why, words) => {
     tries(why, why, why, 'opens');
     const turn = runTurn(card());
@@ -368,33 +370,98 @@ describe('a turn that did not start on its node', () => {
     expect(turn.over).toBe(true);
   });
 
-  it('before the card’s first turn there it does not wait for a node that is away: the main host takes the request', async () => {
-    const handed: string[] = [];
-    setNodeRunLine({ handOff: (_session, key) => handed.push(key) > 0, started: () => undefined });
-    tries('lost', 'opens');
-    const session = card({}, false);
-    const turn = runTurn(session);
-    await pass(100);
-    online = false;
-    await pass(2_000);
-    expect(turn.over).toBe(true);
-    expect(handed).toEqual([KEY]);
-    expect(session.nodePlacement).toBeUndefined();
-  });
+  // Bot review of #1768 at 5a98c0ce and d774c3ff: a card that never ran there has nothing to wait for.
+  describe('before the card’s first turn there it is asked once', () => {
+    let handed: string[];
+    beforeEach(() => {
+      handed = [];
+      setNodeRunLine({ handOff: (_session, key) => handed.push(key) > 0, started: () => undefined });
+    });
+    /** As the port does when the connection of a card's first turn goes before anything was sent. */
+    const firstLost = () =>
+      queryMock.mockImplementation(() => {
+        const frames = (async function* () {
+          asked.push({ text: 'send the report' });
+          noteNodeTurnNotStarted(KEY, 'lost');
+          noteNodeOfflineBeforeSpawn(KEY);
+          yield* [];
+          throw new Error('the connection to the node was lost before the CLI exited (socket closed)');
+        })();
+        return asSdkQuery(frames, { interrupt: vi.fn() });
+      });
 
-  it('… and a card that was placed elsewhere while its turn waited does not get words made for that node', async () => {
-    for (const nodePlacement of [undefined, { nodeId: 'node_b', workDir: '/w/s2', placedBy: OWNER }]) {
-      asked = [];
-      tries('lost', 'opens');
-      const session = card({ nodeUploads: UPLOADS }, false);
+    it('its connection is lost: the main host takes the request, and the words say so', async () => {
+      firstLost();
+      const session = card({}, false);
       const turn = runTurn(session);
       await pass(100);
-      session.nodePlacement = nodePlacement;
-      await pass(5_000);
+      expect(turn.over).toBe(true);
+      expect(handed).toEqual([KEY]);
+      expect(session.nodePlacement).toBeUndefined();
       expect(turn.error).toBeInstanceOf(NodeTurnUnavailableError);
+      expect(turn.error?.message).toContain('이 카드는 메인에서 실행합니다');
+      expect(retried(turn.error)).toBe(false); // nothing to go on from: the error retry's words would replace the request
+      await pass(60_000);
       expect(asked).toHaveLength(1);
-      expect(session.nodeUploads).toBeUndefined(); // gone with the turn: a request sent again brings its own
-    }
+    });
+
+    it('… nobody held the request: the words say that it did not run', async () => {
+      setNodeRunLine(undefined);
+      firstLost();
+      const session = card({}, false);
+      const turn = runTurn(session);
+      await pass(60_000);
+      expect(asked).toHaveLength(1);
+      expect(turn.error?.message).toContain('이 요청은 실행하지 않았습니다');
+      expect(turn.error?.message).toContain('다시 보내 주세요');
+      expect(retried(turn.error)).toBe(false);
+      expect(session.nodePlacement).toBeDefined();
+    });
+
+    it('… the card was closed, or the goal it was for is gone: no host takes the request', async () => {
+      for (const end of ['closed', 'gone'] as const) {
+        firstLost();
+        const session = card(end === 'closed' ? { terminated: true } : {}, false);
+        const over = handler.beforeNodeTurn(KEY, () => end !== 'gone');
+        const turn = runTurn(session);
+        await pass(100);
+        expect(turn).toMatchObject({ over: true, error: undefined });
+        expect(handed).toEqual([]);
+        over();
+      }
+    });
+
+    it('its settings were made stricter: it is not asked again, and its person reads that nothing ran', async () => {
+      tries('stricter', 'opens');
+      const turn = runTurn(card({}, false));
+      await pass(60_000);
+      expect(asked).toHaveLength(1);
+      expect(turn.error?.message).toMatch(/설정이 바뀌었습니다 — 이 요청은 하나도 실행되지 않았습니다/);
+      expect(handed).toEqual([]);
+    });
+  });
+
+  // Bot review of #1768 at d774c3ff: a retry that was stopped in its MCP setup took the files of the message after it.
+  it('a stopped retry that hangs while it is prepared leaves the next message’s files alone', async () => {
+    const other = [{ source: '/tmp/new.png', target: 'uploads/new.png', size: 3 }];
+    tries('lost', 'opens');
+    const session = card({ nodeUploads: UPLOADS });
+    const turn = runTurn(session);
+    await pass(1_000);
+    let goOn = () => {};
+    whilePrepared = () => new Promise<void>((resolve) => (goOn = resolve));
+    await pass(2_000);
+    turn.stop.abort();
+    turn.leave();
+    await pass(2_000); // the reader is told that it is over
+    session.nodeUploads = other; // the next message, staged before it waits for the run before it
+    whilePrepared = undefined;
+    const next = runTurn(session);
+    goOn();
+    await pass(20_000);
+    expect(built.map((one) => one.uploads)).toEqual([UPLOADS, UPLOADS, other]);
+    expect(next).toMatchObject({ over: true, error: undefined });
+    expect(session.nodeUploads).toBeUndefined();
   });
 
   it.each([
@@ -653,15 +720,24 @@ describe('what happens to a card while its turn waits for its node', () => {
     }
   });
 
-  it('the card is pinned with the request whose turn it was, or with none', async () => {
-    const held = ['e1', undefined];
-    setNodeRunLine({ handOff: () => false, started: () => held.shift() });
-    for (const pinnedBy of ['e1', '']) {
-      tries('opens');
-      const session = card({ sessionId: undefined }, false);
-      runTurn(session);
-      await pass(100);
-      expect(session.nodePlacement).toMatchObject({ pinnedAt: expect.any(Number), pinnedBy });
-    }
+  // Bot review of #1768 at d774c3ff: cut then, its request would be lost as well.
+  it('… and while the CLI of the run before it still ends, which says nothing of this one when it is over', async () => {
+    tries('opens');
+    const ends: Array<() => void> = [];
+    vi.spyOn(handler, 'awaitPreviousRunEnd').mockImplementation(() => new Promise((end) => void ends.push(end)));
+    const before = runTurn(card());
+    await pass(0);
+    before.stop.abort();
+    before.leave();
+    const turn = runTurn(card());
+    await pass(0);
+    expect(handler.nodeTurnWaits(KEY)).toBe(true);
+    ends[0]();
+    await pass(0);
+    expect(handler.nodeTurnWaits(KEY)).toBe(true);
+    ends[1]();
+    await pass(0);
+    expect(turn).toMatchObject({ over: true, error: undefined });
+    expect(handler.nodeTurnWaits(KEY)).toBe(false);
   });
 });

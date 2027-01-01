@@ -230,9 +230,6 @@ export type UserTaskGatePort = Pick<UserTaskQueue, 'gate' | 'takeAdmission' | 'd
       UserTaskQueue,
       | 'entry'
       | 'holdForNode'
-      | 'nodeRequestOnCard'
-      | 'cutRequestWaits'
-      | 'goalOpeningWaits'
       | 'nodeRequestStarted'
       | 'startedNodeRequests'
       | 'handOffToMain'
@@ -269,13 +266,10 @@ function isPersonRequest(input: GateInput): boolean {
   return input.continuation === 'none' && !cronJobOf(input.message) && input.message?.synthetic !== true;
 }
 
-/**
- * One Slack message in the thread it was sent in; undefined for a message with no ts of its own (a host turn's). Of the
- * message alone: a request moves to its card's thread, and Slack sends it again to the one it came from.
- */
-function messageKeyOf(message: Record<string, unknown> | undefined): string | undefined {
+/** One Slack message in one thread (its `ts`); undefined for a message with no ts of its own (a host turn's). */
+function messageKeyOf(sessionKey: string, message: Record<string, unknown> | undefined): string | undefined {
   const ts = message?.ts;
-  return typeof ts === 'string' && ts ? `${message?.channel}:${message?.thread_ts || ts}|${ts}` : undefined;
+  return typeof ts === 'string' && ts ? `${sessionKey}|${ts}` : undefined;
 }
 
 function previewOf(text: string | undefined): string {
@@ -297,19 +291,14 @@ export class UserTaskQueue {
   private readonly now: () => number;
   private readonly newId: () => string;
 
-  /** The requests whose turn the end of the last host cut before it began: in line again, they go by themselves. */
-  private readonly cut: ReadonlySet<string>;
-
   constructor(private readonly deps: UserTaskQueueDeps) {
     this.now = deps.now ?? Date.now;
     this.newId = deps.newId ?? (() => `utq_${randomUUID().slice(0, 8)}`);
-    const left = deps.store.load() ?? emptyLedger();
-    this.cut = new Set(left.entries.filter((e) => e.nodeRequest === 'taken').map((e) => e.id));
-    const loaded = recoverAfterRestart(left);
+    const loaded = recoverAfterRestart(deps.store.load() ?? emptyLedger());
     // Copies of one message saved before redeliveries were recognised are folded into the first.
     const seen = new Set<string>();
     const folded = loaded.entries.filter((e) => {
-      const key = messageKeyOf(e.message);
+      const key = messageKeyOf(e.sessionKey, e.message);
       if (!key) return true;
       if (seen.has(key)) return false;
       seen.add(key);
@@ -337,10 +326,11 @@ export class UserTaskQueue {
     }
     // Slack resends an event it thinks was not acked in time (retry_attempt, reason timeout): the copy of a message
     // already in line — or one that just left it — is not a second request.
-    const key = messageKeyOf(input.message);
+    const key = messageKeyOf(input.sessionKey, input.message);
     // 그래도 시작's resend is that request sent on by the host, once — not a Slack retry of it.
     if (key && !input.sameWorkOk && !input.requeue) {
-      if (this.ledger.entries.some((e) => messageKeyOf(e.message) === key)) return { action: 'duplicate' };
+      if (this.ledger.entries.some((e) => messageKeyOf(e.sessionKey, e.message) === key))
+        return { action: 'duplicate' };
       this.pruneRecentlyLeft();
       if (this.recentlyLeft.has(key)) return { action: 'duplicate' };
     }
@@ -430,46 +420,17 @@ export class UserTaskQueue {
   }
 
   /**
-   * #1768 — the request held for these threads has its card: a turn may wait long for its node, and a restart meanwhile
-   * sends the request again, to that card then (not to the thread it came from, where it would open a second one).
-   * `left`: {@link UserTaskEntry.left}. `saveCard` first, when one is held: a throw keeps the request as it was.
-   */
-  nodeRequestOnCard(
-    sessionKeys: readonly string[],
-    card: UserTaskThread,
-    left: UserTaskEntry['left'],
-    saveCard: () => void,
-  ): void {
-    const held = this.ledger.entries.find((e) => e.nodeRequest === 'taken' && sessionKeys.includes(e.sessionKey));
-    if (!held) return;
-    saveCard();
-    this.commit(update(this.ledger, held.id, { ...card, left }));
-  }
-
-  /** The turn the restart cut in this thread had not begun: its request is in line again, and nothing takes it up instead. */
-  cutRequestWaits(sessionKey: string): boolean {
-    return this.ledger.entries.some((e) => e.sessionKey === sessionKey && e.state === 'waiting' && this.cut.has(e.id));
-  }
-
-  /** The words that open this thread's goal are in line still: the goal goes on after them, not before. */
-  goalOpeningWaits(sessionKey: string): boolean {
-    return this.ledger.entries.some((e) => e.sessionKey === sessionKey && e.state === 'waiting' && !!e.left?.goalId);
-  }
-
-  /**
    * Review round 3 of #1571 — the node turn of the request held for these threads surely started (its CLI opened on the
    * node): `started`, persisted before the card is pinned — from here a restart never enters it again. `cardKey` — the
-   * key its card is found under (its work thread after a bot-thread migration): a restart pins that card from it. Its id,
-   * for the pin: with that on disk it is not run again either, should the line fail to write.
+   * key its card is found under (its work thread after a bot-thread migration): a restart pins that card from it.
    */
-  nodeRequestStarted(sessionKeys: readonly string[], cardKey?: string): string | undefined {
+  nodeRequestStarted(sessionKeys: readonly string[], cardKey?: string): void {
     const held = this.ledger.entries.filter((e) => e.nodeRequest === 'taken' && sessionKeys.includes(e.sessionKey));
-    if (held.length === 0) return undefined;
+    if (held.length === 0) return;
     let next = this.ledger;
     for (const e of held)
       next = update(next, e.id, { nodeRequest: 'started', ...(cardKey ? { sessionKey: cardKey } : {}) });
-    this.safe(() => this.commit(next));
-    return held[0].id;
+    this.commit(next);
   }
 
   /**
@@ -506,13 +467,24 @@ export class UserTaskQueue {
   /**
    * #1535 (review round 2 of #1571, V3.4) — the node card falls back to main: the request held for it comes back, in
    * one write, as a main request ahead of its owner's others — on the card's own thread `to` (a bot-thread migration
-   * moved it). False when nothing is held for these threads.
+   * moved it), its message as `rewrite` makes it. False when nothing is held for these threads.
    */
-  handOffToMain(sessionKeys: readonly string[], to: UserTaskThread): boolean {
+  handOffToMain(
+    sessionKeys: readonly string[],
+    to: { readonly sessionKey: string; readonly channel: string; readonly threadTs: string },
+    rewrite: (message: Record<string, unknown>) => Record<string, unknown> = (m) => m,
+  ): boolean {
     const held = this.ledger.entries.find((e) => e.nodeRequest === 'taken' && sessionKeys.includes(e.sessionKey));
-    if (!held) return false;
+    if (!held?.message) return false;
     const { node: _node, admittedAt: _admitted, ...rest } = held;
-    this.commit(putFirst(this.ledger, { ...rest, ...to, state: 'waiting', nodeRequest: 'handedToMain' }));
+    const main: UserTaskEntry = {
+      ...rest,
+      ...to,
+      state: 'waiting',
+      nodeRequest: 'handedToMain',
+      message: JSON.parse(JSON.stringify(rewrite(held.message))) as Record<string, unknown>,
+    };
+    this.commit(putFirst(this.ledger, main));
     return true;
   }
 
@@ -879,7 +851,7 @@ export class UserTaskQueue {
     };
     this.commit(this.withRecords(this.ledger, record));
     // A late Slack retry of the refused message is not a new request either.
-    const key = messageKeyOf(input.message);
+    const key = messageKeyOf(input.sessionKey, input.message);
     if (key) this.recentlyLeft.set(key, now);
     this.safe(() => this.deps.notStarted?.({ ...input, why: 'same-work' }));
     this.safe(() =>
@@ -927,10 +899,8 @@ export class UserTaskQueue {
   private releaseUser(userId: string): void {
     // #1535 (review round 1 of #1571) — a request its owner sent to their node before a restart: tried on that node
     // again, once, outside the limit (the ingress checks the node is still theirs and online).
-    // Nothing starts in a thread that is busy: that would drop what the host sends, a scheduled fire for one.
-    const busy = (e: UserTaskEntry) => this.deps.runningTasks(userId).some((t) => t.sessionKey === e.sessionKey);
     for (const entry of waitingOf(this.ledger, userId)) {
-      if (entry.kind === 'request' && entry.node && !busy(entry)) this.startOnNode(entry, entry.node);
+      if (entry.kind === 'request' && entry.node) this.startOnNode(entry, entry.node);
     }
     const limit = this.deps.limitFor(userId);
     // Bounded: every pass admits or drops one entry.
@@ -944,10 +914,10 @@ export class UserTaskQueue {
         if (limit !== UNLIMITED) {
           // Reservations of host events on their way hold their slots too.
           if (this.holdingElsewhere(userId, candidate.sessionKey) >= limit) return;
+          // Its own thread still runs (a turn of it went on): it cannot start yet — the free slot goes to the next one
+          // in line instead of waiting behind it (a raised limit starts what can start at once).
+          if (this.deps.runningTasks(userId).some((t) => t.sessionKey === candidate.sessionKey)) continue;
         }
-        // Its own thread still runs (a turn of it went on): it cannot start yet — the free slot goes to the next one
-        // in line instead of waiting behind it (a raised limit starts what can start at once).
-        if (busy(candidate)) continue;
         next = candidate;
         break;
       }
@@ -958,7 +928,7 @@ export class UserTaskQueue {
 
   /** A message that left the line (started, cancelled, closed): its late Slack retries are duplicates for a while. */
   private rememberLeft(entry: UserTaskEntry): void {
-    const key = messageKeyOf(entry.message);
+    const key = messageKeyOf(entry.sessionKey, entry.message);
     if (key) this.recentlyLeft.set(key, this.now());
   }
 

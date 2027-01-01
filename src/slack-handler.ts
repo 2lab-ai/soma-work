@@ -2758,20 +2758,20 @@ export class SlackHandler {
     // #1466 — the run ended: a dashboard send still starting never reached the model (an error, a stop).
     noteInstructionRunEnded(sessionKey, event.dashboardClientRef, started.run.turnEpoch);
     // Review round 3 of #1571 — the request's own run is over: a hold still on it ends (`started` — it ran; `taken` — it
-    // did not start and its error was the thread's); one handed back to main stays the main request it is now. #1768 — one
-    // whose turn the host's own stop cut before it began stays held, as after a kill: the next start sends it again.
-    const ended = report?.outcome;
-    const cut = ended?.result === 'interrupted' && ended.reason === 'shutdown';
-    if (cut && nodeHold.id && this.userTaskQueue?.entry?.(nodeHold.id)?.nodeRequest === 'taken')
-      nodeHold.id = undefined;
+    // did not start and its error was the thread's); one handed back to main stays the main request it is now.
     this.letGoNodeRequest(nodeHold);
     // Items parked during a migrating turn were stored under the CANONICAL
     // (work-thread) key, because that is the session that still exists — drain
     // there, not under the source key whose session the pipeline deleted.
     const drainKey = this.canonicalFollowupKey(sessionKey);
-    await this.sweepSteerBuckets(sessionKey, drainKey);
-    this.releaseFollowupMigration(sessionKey);
-    await this.drainFollowups(drainKey, report);
+    try {
+      await this.sweepSteerBuckets(sessionKey, drainKey);
+      this.releaseFollowupMigration(sessionKey);
+      await this.drainFollowups(drainKey, report);
+    } finally {
+      // #1535 (review round 2 of #1571) — the run is over: nothing of it is kept in memory.
+      this.endNodeRun(sessionKey, drainKey);
+    }
 
     const failure = this.takeInitialError(sessionKey);
     if (failure) throw failure;
@@ -3047,6 +3047,12 @@ export class SlackHandler {
       // `safe`: the message is fully answered — nothing ran, nothing is owed.
       return { result: 'safe' };
     }
+    /** #1768 — the goal this turn is for: it opens it, or the loop goes on with it. */
+    let turnGoalId =
+      event.routeContext?.goalOpeningId ??
+      (event.routeContext?.goalContinuation
+        ? this.claudeHandler.getSession?.(channel, originalThreadTs)?.goal?.goalId
+        : undefined);
 
     // What the turn asks Slack for is asked now, so that it is there when the turn needs it.
     this.askSlackAhead(channel);
@@ -3244,7 +3250,9 @@ export class SlackHandler {
       error: commandError,
       awaitingPermission,
       verbatimPrompt: routedObjective,
+      goalId: routedGoalId,
     } = routed;
+    turnGoalId ??= routedGoalId;
     // The opening turn of an explicitly set goal is the OBJECTIVE: a goal
     // command's prompt (`goal …`, `/z goal …`, queue advance) or the objective
     // of a goal-prefixed first message. The executor must never forward it as
@@ -3332,6 +3340,15 @@ export class SlackHandler {
     // prompt built later). `continueWithPrompt` still wins when the
     // goal+skill split produced one.
     const effectiveText = continueWithPrompt ?? setGoalObjective ?? event.text ?? '';
+    // #1535 (review round 2 of #1571) — what this run asks, after routing: if its card falls back to main before its
+    // first node turn, this (not the command again) is the request handed back to the line.
+    if (this.nodeRunPlanner) {
+      this.nodeRunPrompts.set(this.claudeHandler.getSessionKey(channel, originalThreadTs), {
+        text: effectiveText,
+        routed: continueWithPrompt !== undefined || setGoalObjective !== undefined || routedObjective === true,
+      });
+    }
+
     // A project's task that may not run now (its project archived, deleted or unreadable, no sandbox) starts no turn.
     // Here and not at the top: a command in its thread, `sandbox on` for one, still works.
     const projectGate = this.applyProjectGate(event, channel, originalThreadTs);
@@ -3598,6 +3615,7 @@ export class SlackHandler {
           noteGoalSigner(applied.goal, event.saidBy);
           this.claudeHandler.saveSessions();
           if (applied.activated) {
+            turnGoalId = applied.goal.goalId;
             this.show('notice', () =>
               this.slackApi.postSystemMessage(
                 activeChannel,
@@ -3624,25 +3642,6 @@ export class SlackHandler {
           });
         }
       }
-      /** The goal this turn is the first of, if the message set one. */
-      const objective = setGoalObjective ?? (literalPrompt ? continueWithPrompt : undefined);
-      const goal = this.claudeHandler.getSessionByKey?.(sessionResult.sessionKey)?.goal;
-      const goalId = event.routeContext?.goalOpeningId ?? (goal?.objective === objective ? goal?.goalId : undefined);
-      // A command that is done (its goal is set) is not run again. With only a `$skill` to look up, or nothing that a
-      // command took, the message goes as it came, its `%` directives too.
-      const done = deferredSkillFire
-        ? goalId !== undefined
-        : continueWithPrompt !== undefined || setGoalObjective !== undefined;
-      this.nodeRequestOnCard(
-        sessionResult,
-        done
-          ? {
-              text: effectiveText,
-              ...(goalId ? { goalId } : {}),
-              ...(deferredSkillFire ? { command: true as const } : {}),
-            }
-          : undefined,
-      );
 
       // The user's own word in this turn. Not every turn is: a host turn (synthetic, or a
       // post-compaction replay of one — `routeContext.hostTurn`) and a maintenance turn
@@ -3717,6 +3716,7 @@ export class SlackHandler {
           noteGoalSigner(applied.goal, event.saidBy);
           this.claudeHandler.saveSessions();
           if (applied.activated) {
+            turnGoalId = applied.goal.goalId;
             // A status notice (spec 10 §3.2-5): posted at compact and above,
             // recorded in the work log at every level.
             const autogoalNotice = `🤖 Autogoal: 이 지시를 goal로 설정했습니다 — ${formatGoalObjectiveForSlack(effectiveText)}`;
@@ -3887,11 +3887,14 @@ export class SlackHandler {
       }
       // The last host-side point before the model sees the prompt: a goal
       // deleted or replaced during the awaits above (session init, files) must not have its opening turn run after all.
-      if (this.isStaleGoalOpening(event, channel, originalThreadTs)) {
+      if (
+        this.isStaleGoalOpening(event, channel, originalThreadTs) ||
+        this.nodeCardGoalGone(sessionResult.sessionKey, turnGoalId)
+      ) {
         this.requestCoordinator.removeController(sessionResult.sessionKey, sessionResult.abortController);
         if (hasPendingChoice) this.claudeHandler.setActivityStateByKey(sessionResult.sessionKey, 'idle');
         this.mark(channel, ts, { off: 'brain' });
-        await this.postStaleGoalOpeningNotice(channel, originalThreadTs);
+        await this.tellGoalTurnDropped(event, activeChannel, activeThreadTs);
         return { result: 'safe' };
       }
       // The opening reaches the model now: the goal has had its first turn.
@@ -3989,13 +3992,12 @@ export class SlackHandler {
 
       // End of widened try (#698 AD-5.5) — startWithContinuation is the last
       // async step inside the try.
-      const goalTurn = this.lookAtGoalAsItGoesOut(event, sessionResult.sessionKey, objective);
+      const goalTurn = this.lookAtGoalAsItGoesOut(event, sessionResult.sessionKey, turnGoalId);
       const turnResult = await agentSession
         .startWithContinuation(dispatchText || '', continuationHandler, processedFiles)
         .finally(() => goalTurn?.over?.());
       if (goalTurn?.dropped) {
-        // The loop's own turn needs no word: nobody sent it.
-        if (!event.routeContext?.goalContinuation) await this.postStaleGoalOpeningNotice(activeChannel, activeThreadTs);
+        await this.tellGoalTurnDropped(event, activeChannel, activeThreadTs);
         return { result: 'safe' };
       }
       return this.classifyTurnOutcome(agentSession, sessionResult, turnResult);
@@ -5773,30 +5775,34 @@ export class SlackHandler {
     return stale;
   }
 
+  /** #1768 — the goal a node card's turn is for is not its active goal any more: deleted, paused or replaced. */
+  private nodeCardGoalGone(sessionKey: string, goalId: string | undefined): boolean {
+    const card = this.claudeHandler.getSessionByKey?.(sessionKey);
+    if (goalId === undefined || !card?.nodePlacement) return false;
+    return card.goal?.goalId !== goalId || card.goal.status !== 'active';
+  }
+
   /**
-   * #1768 — a goal's turn (its opening, one the loop goes on with, or `objective`: a card that began with its goal) may
-   * wait an hour for its node after the last look at that goal. It is looked at again as the turn goes out: deleted,
-   * paused or replaced meanwhile, the turn ends unsent (`dropped`).
+   * #1768 — a goal's turn may wait an hour for its node after the last look at that goal. It is looked at again as the
+   * turn goes out: gone meanwhile, the turn ends unsent (`dropped`).
    */
-  private lookAtGoalAsItGoesOut(event: MessageEvent, sessionKey: string, objective: string | undefined) {
-    const live = () => {
-      const goal = this.claudeHandler.getSessionByKey?.(sessionKey)?.goal;
-      return goal?.status === 'active' ? goal : undefined;
-    };
-    const route = event.routeContext;
-    const goal = live();
-    if (!goal || !(route?.goalContinuation || route?.goalOpeningId || goal.objective === objective)) return undefined;
-    const { goalId } = goal;
+  private lookAtGoalAsItGoesOut(event: MessageEvent, sessionKey: string, goalId: string | undefined) {
+    if (goalId === undefined) return undefined;
     const look: { dropped: boolean; over?: () => void } = { dropped: false };
     look.over = this.claudeHandler.beforeNodeTurn?.(sessionKey, () => {
-      if (live()?.goalId === goalId) return true;
+      if (!this.nodeCardGoalGone(sessionKey, goalId)) return true;
       look.dropped = true;
       // As at the look before (`isStaleGoalOpening`): a `goal resume` from here on opens the goal anew.
-      if (route?.goalOpeningId) this.skippedGoalOpenings.add(`${event.channel}:${event.ts}`);
+      if (event.routeContext?.goalOpeningId) this.skippedGoalOpenings.add(`${event.channel}:${event.ts}`);
       this.requestCoordinator.abortSession(sessionKey, 'supersede');
       return false;
     });
     return look;
+  }
+
+  /** A goal's turn ended unsent. The loop's own needs no word: nobody sent it. */
+  private async tellGoalTurnDropped(event: MessageEvent, channel: string, threadTs: string): Promise<void> {
+    if (!event.routeContext?.goalContinuation) await this.postStaleGoalOpeningNotice(channel, threadTs);
   }
 
   /**
@@ -9376,9 +9382,7 @@ export class SlackHandler {
     // `steered` counts like `queued`: the message is outstanding user work the
     // model has not answered yet, and an autogoal turn started on top of it is
     // the same inversion §3.6 forbids.
-    if (queue.list(sessionKey).some((item) => SlackHandler.OUTSTANDING_FOLLOWUP_STATES.has(item.state))) return true;
-    // #1768 — so are the words that open this goal, while they wait in the line after a restart.
-    return this.userTaskQueue?.goalOpeningWaits?.(sessionKey) === true;
+    return queue.list(sessionKey).some((item) => SlackHandler.OUTSTANDING_FOLLOWUP_STATES.has(item.state));
   }
 
   /**
@@ -10778,14 +10782,6 @@ export class SlackHandler {
         });
         continue;
       }
-      // #1768 — its turn had not begun on its node, and its request is in the person's line again: that one runs, not a
-      // resume, which would have nothing to go on from.
-      if (isWorking && this.userTaskQueue?.cutRequestWaits?.(session.sessionKey)) {
-        this.recovery.resumed.add(session.sessionKey); // The goal loop leaves it alone, too.
-        const live = this.claudeHandler.getSessionByKey?.(session.sessionKey);
-        if (live && this.releaseRecovered(live)) this.claudeHandler.saveSessions();
-        continue;
-      }
       if (isWorking) this.recovery.cut.add(session.sessionKey);
       // #351: an idle session whose error auto-retry is still pending is
       // resumed by resumePendingErrorRetries — say when, instead of asking the
@@ -11085,8 +11081,7 @@ export class SlackHandler {
       // A goal already stopped (judge-failed, start-failed, resume-failed, unclean-exit, person-stopped) waits for a person.
       if (phaseOf(session.goal)?.kind === 'stopped') continue;
       // .prd/39 D13 (X19) — the opening has not reached the model: the first turn starts the goal, not the loop.
-      // #1768 — nor have the words that open it, while they wait in the person's line for their node.
-      if (phaseOf(session.goal)?.kind === 'opening' || this.userTaskQueue?.goalOpeningWaits?.(sessionKey)) {
+      if (phaseOf(session.goal)?.kind === 'opening') {
         this.logger.info('Goal resume left to its opening turn', { sessionKey });
         continue;
       }
@@ -11756,13 +11751,22 @@ export class SlackHandler {
         ? {
             handOff: (session, key) =>
               planner ? this.handOffHeldRequest(key, undefined, session as ConversationSession) : false,
-            started: (key) => this.userTaskQueue?.nodeRequestStarted?.(this.nodeRunKeys(key), key),
+            started: (key) => this.nodeRequestStarted(key),
             ...(planner
               ? { mainCard: (session: object, key: string) => this.giveMainFolder(session as ConversationSession, key) }
               : {}),
           }
         : undefined,
     );
+  }
+
+  /**
+   * Review round 3 of #1571 — the card's node turn started (its CLI opened there): the request the line holds for it is
+   * `started` — persisted before the claude handler saves the pin. A line that cannot write it throws to the caller,
+   * which goes on (the pinned card never runs the request again: `alreadyStarted`).
+   */
+  private nodeRequestStarted(workKey: string): void {
+    this.userTaskQueue?.nodeRequestStarted?.(this.nodeRunKeys(workKey), workKey);
   }
 
   /**
@@ -11783,7 +11787,7 @@ export class SlackHandler {
       for (const entry of started) {
         const card = this.claudeHandler?.getSessionByKey?.(entry.sessionKey);
         if (!card?.nodePlacement) continue;
-        pinNodePlacement(card, Date.now(), entry.id);
+        pinNodePlacement(card);
         pinned = true;
       }
       // The pins reach disk before the words go: a failed write keeps them for the next try (the boot).
@@ -11863,6 +11867,9 @@ export class SlackHandler {
       });
     }
   }
+
+  /** Review round 2 of #1571 — this run's prompt after routing (its text, already routed), by the run's key. */
+  private readonly nodeRunPrompts = new Map<string, { text: string; routed: boolean }>();
 
   /** The threads a run's card may be found under: the run's own and its work thread (a bot-thread migration). */
   private nodeRunKeys(workKey: string): string[] {
@@ -11953,17 +11960,34 @@ export class SlackHandler {
 
   /**
    * Review round 2 of #1571 (V3.4) — the card falls back to main: the request the line held for it comes back as a main
-   * request ahead of its owner's others, on the card's own thread. The thread is told. True when it was handed.
+   * request ahead of its owner's others, on the card's own thread, as the run had it after routing (a command such as
+   * `goal <objective>` already ran — its goal is set — so what comes back is the run's prompt, never the command again),
+   * marked host-only (`mainFallback`). The thread is told. True when it was handed.
    */
   private handOffHeldRequest(workKey: string, event?: MessageEvent, session?: ConversationSession): boolean {
     const queue = this.userTaskQueue;
     if (!queue || typeof queue.handOffToMain !== 'function') return false;
+    const keys = this.nodeRunKeys(workKey);
+    const prompt = keys.map((k) => this.nodeRunPrompts.get(k)).find(Boolean);
     const channel = session?.channelId || event?.channel;
     const threadTs = session?.threadTs || event?.thread_ts || event?.ts;
     if (!channel || !threadTs) return false;
     let handed = false;
     try {
-      handed = queue.handOffToMain(this.nodeRunKeys(workKey), { sessionKey: workKey, channel, threadTs });
+      handed = queue.handOffToMain(keys, { sessionKey: workKey, channel, threadTs }, (message) => {
+        const {
+          nodeRun: _node,
+          userTaskEntryId: _entry,
+          ...route
+        } = (message.routeContext ?? {}) as Record<string, unknown>;
+        return {
+          ...message,
+          channel,
+          thread_ts: threadTs,
+          ...(prompt?.routed ? { text: prompt.text } : {}),
+          routeContext: { ...route, mainFallback: true, ...(prompt?.routed ? { verbatimPrompt: true } : {}) },
+        };
+      });
     } catch (error) {
       this.logger.error('A node card’s request could not be handed back to the line', {
         sessionKey: workKey,
@@ -11986,26 +12010,9 @@ export class SlackHandler {
     return handed;
   }
 
-  /** #1768 — the card of the request the line holds is there (`UserTaskQueue.nodeRequestOnCard`), with its goal. */
-  private nodeRequestOnCard(
-    { sessionKey, session }: { sessionKey: string; session: { channelId?: string; threadTs?: string } },
-    left: UserTaskEntry['left'],
-  ): void {
-    const { channelId: channel, threadTs } = session;
-    if (!channel || !threadTs) return;
-    try {
-      this.userTaskQueue?.nodeRequestOnCard?.(
-        this.nodeRunKeys(sessionKey),
-        { sessionKey, channel, threadTs },
-        left,
-        () => this.claudeHandler.saveSessionsOrThrow(),
-      );
-    } catch (error) {
-      this.logger.warn('A node card’s held request stays as it was sent — its card could not be saved', {
-        sessionKey,
-        error: (error as Error)?.message ?? String(error),
-      });
-    }
+  /** Review round 2 of #1571 — the run is over: its prompt is forgotten (its hold ended with its own run). */
+  private endNodeRun(sessionKey: string, workKey: string): void {
+    for (const k of new Set([sessionKey, workKey])) this.nodeRunPrompts.delete(k);
   }
 
   /** #1535 — the session is a card on its owner's own node (its task holds no slot, D5). */

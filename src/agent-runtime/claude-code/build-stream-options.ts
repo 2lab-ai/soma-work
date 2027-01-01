@@ -296,6 +296,8 @@ export interface BuildStreamOptionsInput {
   workingDirectory?: string;
   /** The turn's Slack event: its user is the context the turn runs under (#597); none → no tools, no bypass. */
   slackContext?: SlackContext;
+  /** #1533 — the files this turn brings to its node, as they were staged for it (`session.nodeUploads`). */
+  nodeUploads?: ConversationSession['nodeUploads'];
   /** The work session the spawned Claude Code process runs for — the process monitor groups its tree under it. */
   processOwner?: ClaudeProcessOwner;
 }
@@ -1311,7 +1313,8 @@ export async function buildStreamOptions(
     if (!sessionKey) throw new NodeTurnUnavailableError('세션 키 없이 노드 턴을 시작할 수 없습니다');
     // #1533 — the turn's uploads go to the node once (this turn's spawn fetches them), then the session holds none —
     // once the turn is prepared (bot review of #1553): a turn refused before that keeps them for the next try.
-    const uploads = session?.nodeUploads ?? [];
+    // #1768 — the turn's own, by argument: while it asks its node again, another turn may have staged its files there.
+    const uploads = input.nodeUploads ?? [];
     // #1533 — the plugins by their paths here: the port bundles them by content hash, the node runs its own copies.
     // Environment plugins stay on the main host — their skills are granted per person here (step 6b).
     const envRegistry = deps.getEnvSkillRegistry?.() ?? envSkillRegistry(undefined, PLUGINS_DIR, CONFIG_FILE);
@@ -1372,7 +1375,7 @@ export async function buildStreamOptions(
           }
         : {}),
     });
-    if (session) delete session.nodeUploads;
+    if (session?.nodeUploads === input.nodeUploads) delete session?.nodeUploads;
     return { ...prepared, effort: ranEffort ?? options.effort };
   }
 

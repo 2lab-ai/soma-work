@@ -67,6 +67,39 @@ describe('the turn’s processes', () => {
     expect(calls).toEqual(['session 100', 'marked SOMA_NODE_TURN=m1 since 5']);
   });
 
+  // Bot review of #1768 at d774c3ff: the agent was gone for a while, and nobody saw what the helper started then.
+  it('… with what such a descendant has started itself: once it is ended, nothing leads to those', async () => {
+    const child = (pid: number, ppid: number, state = 'S'): ProcessRow => ({ ...row(pid, `T${pid}`, state), ppid });
+    const world: World = {
+      session: [],
+      marked: [],
+      rows: [row(300, 'T3'), child(310, 300), child(311, 310), child(312, 300, 'Z'), row(301, 'T9'), child(320, 301)],
+      signals: [],
+    };
+    const noted = new Map([
+      [300, 'T3'],
+      [301, 'T1'], // another program's now, and so is what that one starts
+    ]);
+    expect((await turnProcesses({ marker: 'm1', since: 5, noted }, lookups(world))).found.sort()).toEqual([
+      300, 310, 311,
+    ]);
+
+    // The helper ends at the first signal, and its worker, which does not, goes on without it.
+    world.onSignal = (pid, signal) => {
+      if (signal === 'SIGKILL') world.rows = world.rows.filter((one) => one.pid !== pid);
+      if (pid !== 300) return;
+      world.rows = world.rows.flatMap((one) =>
+        one.pid === 300 ? [] : one.pid === 310 ? [{ ...one, ppid: 1 }] : [one],
+      );
+    };
+    expect(await endTurnProcesses({ marker: 'm1', since: 5, noted }, lookups(world), { killGraceMs: 50 })).toBe(
+      'ended',
+    );
+    expect(world.signals).toContainEqual([310, 'SIGKILL']);
+    expect(world.signals).toContainEqual([311, 'SIGKILL']);
+    expect(world.rows.map((one) => one.pid)).toEqual([312, 301, 320]);
+  });
+
   it('without a session id (the CLI’s pid is another process now) the session is not read', async () => {
     const world: World = { session: [999], marked: [200], rows: [], signals: [] };
     const calls: string[] = [];

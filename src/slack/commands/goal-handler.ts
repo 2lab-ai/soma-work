@@ -258,7 +258,7 @@ export class GoalHandler implements CommandHandler {
 
     // The opening turn is the user's own words; the goal rules reach the
     // model through the rebuilt `<session-goal>` system block.
-    return { handled: true, continueWithPrompt: objective, verbatimPrompt: true };
+    return { handled: true, continueWithPrompt: objective, verbatimPrompt: true, goalId: result.goal.goalId };
   }
 
   /**
@@ -320,7 +320,7 @@ export class GoalHandler implements CommandHandler {
         `${pausedLine}\n▶️ Starting next queued goal: ${this.formatObjectiveForSlack(promoted.objective)}`,
         { threadTs },
       );
-      return { handled: true, continueWithPrompt: promoted.objective, verbatimPrompt: true };
+      return { handled: true, continueWithPrompt: promoted.objective, verbatimPrompt: true, goalId: promoted.goalId };
     }
     await this.deps.slackApi.postSystemMessage(
       channel,
@@ -453,7 +453,7 @@ export class GoalHandler implements CommandHandler {
       `▶️ Goal resumed as the current goal: ${this.formatObjectiveForSlack(goal.objective)}`,
       { threadTs },
     );
-    return { handled: true, continueWithPrompt: goal.objective, verbatimPrompt: true };
+    return { handled: true, continueWithPrompt: goal.objective, verbatimPrompt: true, goalId: goal.goalId };
   }
 
   /**
@@ -554,7 +554,7 @@ export class GoalHandler implements CommandHandler {
         { threadTs },
       );
       // Re-enter the loop for the promoted goal, same as a fresh `goal set`.
-      return { handled: true, continueWithPrompt: next.objective, verbatimPrompt: true };
+      return { handled: true, continueWithPrompt: next.objective, verbatimPrompt: true, goalId: next.goalId };
     }
 
     await this.deps.slackApi.postSystemMessage(channel, '✅ Goal marked complete.', { threadTs });

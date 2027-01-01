@@ -103,22 +103,9 @@ export function replayEvent(entry: UserTaskEntry): Record<string, unknown> {
   if (!message) throw new Error('queued request has no message');
   // A node named in the stored message is never trusted: only the one its owner sent this entry to.
   const { nodeRun: _stored, ...route } = (message.routeContext as Record<string, unknown> | undefined) ?? {};
-  const { left, channel, threadTs } = entry;
-  const toMain = entry.nodeRequest === 'handedToMain';
-  const moved = channel !== message.channel || threadTs !== (message.thread_ts || message.ts);
   return {
     ...message,
-    // Its card's own thread, and what its command left to do there.
-    ...(moved || toMain ? { channel, thread_ts: threadTs } : {}),
-    ...(left ? { text: left.text } : {}),
-    routeContext: {
-      ...route,
-      ...(left && !left.command ? { verbatimPrompt: true } : {}),
-      ...(left?.goalId ? { goalOpeningId: left.goalId } : {}),
-      ...(toMain ? { mainFallback: true } : {}),
-      userTaskEntryId: entry.id,
-      ...(entry.node ? { nodeRun: entry.node } : {}),
-    },
+    routeContext: { ...route, userTaskEntryId: entry.id, ...(entry.node ? { nodeRun: entry.node } : {}) },
   };
 }
 

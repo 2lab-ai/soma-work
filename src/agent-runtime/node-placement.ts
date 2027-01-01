@@ -254,9 +254,6 @@ export function assertNodePlacement(candidate: unknown): NodePlacement {
   if (p.pinnedAt !== undefined && (typeof p.pinnedAt !== 'number' || !Number.isFinite(p.pinnedAt))) {
     throw new NodeTurnUnavailableError('배치 기록의 고정 시각이 손상됨');
   }
-  if (p.pinnedBy !== undefined && typeof p.pinnedBy !== 'string') {
-    throw new NodeTurnUnavailableError('배치 기록의 고정한 요청이 손상됨');
-  }
   // RN-9 (#1540) — a chosen checkout: exactly `{root, path}`, each an absolute path as written (normalised, no trailing
   // `/`, no control character), the path the root or below it. The wire's own rule (`isNodeCheckout`) is applied again
   // by the node-turn port before anything is sent — this module loads no remote code.
@@ -292,7 +289,6 @@ export function assertNodePlacement(candidate: unknown): NodePlacement {
     ...(p.repoPending === true ? { repoPending: true as const } : {}),
     ...(p.placedBy !== undefined ? { placedBy: p.placedBy as string } : {}),
     ...(p.pinnedAt !== undefined ? { pinnedAt: p.pinnedAt as number } : {}),
-    ...(p.pinnedBy !== undefined ? { pinnedBy: p.pinnedBy as string } : {}),
     ...(checkout ? { checkout } : {}),
   };
 }

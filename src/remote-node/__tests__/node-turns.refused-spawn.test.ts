@@ -21,7 +21,8 @@ import {
   getClaudeChildProcessRegistry,
 } from '../../agent-runtime/claude-child-process-registry';
 import { RemoteClaudeProcess } from '../../agent-runtime/remote/remote-claude-process';
-import { takeNodeTurnNotStarted } from '../../remote-node-placement';
+import { takeNodeOfflineBeforeSpawn, takeNodeTurnNotStarted } from '../../remote-node-placement';
+import type { NodePlacement } from '../../types';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import { type ChannelRequest, EARLIER_TURN_REASON, HubRefusedError } from '../hub';
 import { createNodeTurns } from '../node-turns';
@@ -84,11 +85,11 @@ function port() {
 }
 
 /** One SDK spawn of the card's turn, through the tracked spawner (the registry owns the child). */
-function spawnTurn(args: string[] = ['--output-format', 'stream-json']) {
+function spawnTurn(args: string[] = ['--output-format', 'stream-json'], placement: NodePlacement = PLACEMENT) {
   const prepared = port().prepare({
     sessionOwner: 'U0OWNER',
     sessionKey: SESSION,
-    placement: PLACEMENT,
+    placement,
     mainEnv: MAIN_ENV,
   });
   const spawner = createTrackedClaudeProcessSpawner(undefined, { sessionKey: SESSION }, prepared.factory);
@@ -182,7 +183,7 @@ describe('a turn that may ask its node again', () => {
     ['… or before the node’s first message on it', ended({ lost: true, neverOpened: true }), 'lost'],
     ['an earlier run of the card did not end there', refused({ earlierTurn: true }), 'earlier-run'],
     ['refused on purpose (a cap, a removed node): not asked again', refused({}), 'not-sent'],
-    ['the node is offline: the card may go to the main host', refused({ offline: true }), 'not-sent'],
+    ['the node is offline', refused({ offline: true }), 'away'],
     ['closed on purpose before it began', ended({ neverOpened: true }), 'not-sent'],
     // An agent before 0.6.0 has the plain channel: its spawn leaves with the connection, so nobody can say that it did not
     // run, whether the node has said anything or not. Asked again it could run twice.
@@ -193,6 +194,32 @@ describe('a turn that may ask its node again', () => {
     await vi.waitFor(() => expect(turn.exits).toHaveLength(1));
     expect(takeNodeTurnNotStarted(SESSION)).toBe(why);
     expect(takeNodeTurnNotStarted(SESSION)).toBeUndefined();
+  });
+
+  // V3.4, and bot review of #1768 at 798dd1c6: a card that never ran there goes to the main host instead of asking again.
+  it.each([
+    ['offline', refused({ offline: true }), true, true],
+    ['lost before the node came', refused({ lost: true }), true, false],
+    ['lost before its first message', ended({ lost: true, neverOpened: true }), true, false],
+    ['lost when it may have run', ended({ lost: true }), false, false],
+    ['refused on purpose', refused({}), false, false],
+  ])('the card’s first turn there, %s: may the main host take it — and not that of a card that ran there', async (_what, hub, first, again) => {
+    for (const [pinnedAt, offline] of [
+      [undefined, first],
+      [1, again],
+    ] as const) {
+      let asked: ChannelRequest | undefined;
+      answer = (request) => {
+        asked = request;
+        return hub();
+      };
+      const turn = spawnTurn(undefined, pinnedAt === undefined ? PLACEMENT : { ...PLACEMENT, pinnedAt });
+      await vi.waitFor(() => expect(turn.exits).toHaveLength(1));
+      expect(takeNodeOfflineBeforeSpawn(SESSION)).toBe(offline);
+      expect(asked?.afterEarlierTurn === true).toBe(pinnedAt !== undefined);
+      takeNodeTurnNotStarted(SESSION);
+      getClaudeChildProcessRegistry().resetForTests();
+    }
   });
 
   it('not one that was stopped, whatever its channel comes to: nothing of it was sent', async () => {

@@ -441,6 +441,15 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
       main.refuseAuth(false);
     });
 
+    // Bot review of #1768 at d774c3ff.
+    it('one that takes the connection and then says nothing has refused nobody: the looks stay quick', async () => {
+      await lost({ ...TIMING, pingIntervalMs: 50, deadAfterMs: 300 }, 'silent');
+      const before = main.count('connect');
+      await new Promise((r) => setTimeout(r, 3_000)); // each look is given up after 300 ms; a back-off would make three
+      expect(main.count('connect') - before).toBeGreaterThanOrEqual(5);
+      expect(waits()).toEqual([60]);
+    });
+
     it('a host that refuses because it stops (503) and is gone then: the looks are quick again', async () => {
       await lost(TIMING, '503 Service Unavailable');
       await waitFor(() => waits().length >= 3, 5_000, 'two refusals');

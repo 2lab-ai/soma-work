@@ -211,7 +211,13 @@ function run(command: string, args: readonly string[], timeoutMs: number): Promi
     execFile(
       command,
       [...args],
-      { encoding: 'utf8', maxBuffer: 1 << 26, timeout: timeoutMs, env: { ...process.env, LC_ALL: 'C' } },
+      {
+        encoding: 'utf8',
+        maxBuffer: 1 << 26,
+        timeout: timeoutMs,
+        killSignal: 'SIGKILL',
+        env: { ...process.env, LC_ALL: 'C' },
+      },
       (error, out) => (error ? reject(new ProcessListError(`${command}: ${error.message}`)) : resolve(out)),
     );
   });

@@ -14,8 +14,9 @@
  *      binary runs: the agent's launch gate holds the exec until its own run's record names its own pid. Writing it can
  *      fail the spawn: `record` throws, and a start time it could not read is never recorded.
  *   Beside it, from before it is written, stands `turn-<runId>.named`, empty: what the record says of the CLI's helpers
- *   (`noted`) is whole as long as that file is there. A disk may be full just when a helper is to be written down; then
- *   the file is taken away, which needs no space, and no later agent takes the turn for over on a record that lacks one.
+ *   (`noted`) is whole as long as that file is there. To write a helper down the file is taken away first, which needs no
+ *   space, and put back behind the new record: an agent that is killed in between, or meets a full disk, leaves a record
+ *   no later agent takes the turn for over on.
  * - A record goes once the turn's result is kept (`turn-reports.ts`) and, for a CLI that ran, once the turn's
  *   processes are confirmed gone: the executor's `exit` said `cleared`, or a sweep confirmed it.
  * - The sweep (at startup, at stop, and later for records kept) takes a `preparing` record as a turn whose CLI never
@@ -178,14 +179,13 @@ export interface CliProcessLedger {
   prepare(record: Omit<PreparingRecord, 'state'>): void;
   /** Write the turn's `spawned` record over it (atomically, 0600). Throws when it cannot — the CLI must then not run. */
   record(record: Omit<CliProcessRecord, 'state' | 'noted' | 'named'>): void;
-  /** Write what the CLI of that run has started into its record. Throws when it cannot: {@link lacksNames}. */
-  addNoted(record: Omit<CliProcessRecord, 'state' | 'named'>): void;
   /**
-   * What the CLI of that run had started could not be written: its record does not count as whole any more. Who still
-   * knows those processes ends them and removes it; for anyone else the turn is never confirmed over
-   * ({@link sweepOrphanClis}). Throws when not even that can be done: then the turn must end while this process knows.
+   * Write what the CLI of that run has started into its record. Why it could not, else undefined: the record does not count
+   * as whole then. Who still knows those processes ends them and removes it; for anyone else the turn is never confirmed
+   * over ({@link sweepOrphanClis}). Throws when not even that can be said of the record: then the turn must end while this
+   * process knows.
    */
-  lacksNames(runId: string): void;
+  addNoted(record: Omit<CliProcessRecord, 'state' | 'named'>): Error | undefined;
   /** Nothing of that run is left here, though its record is (its result could not be kept): nobody waits for it. */
   isOver(runId: string): void;
   /** Remove the record of that one run. */
@@ -284,13 +284,15 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
       write(spawnedRecord(record));
     },
     addNoted(record) {
-      write(spawnedRecord(record));
-      // Only behind the names that were missing.
       const named = namedFile(runDir, record.runId);
-      if (!fs.existsSync(named)) fs.writeFileSync(named, '', { mode: 0o600 });
-    },
-    lacksNames(runId) {
-      fs.rmSync(namedFile(runDir, runId), { force: true });
+      fs.rmSync(named, { force: true });
+      try {
+        write(spawnedRecord(record));
+        fs.writeFileSync(named, '', { mode: 0o600 });
+        return undefined;
+      } catch (error) {
+        return error as Error;
+      }
     },
     isOver(runId) {
       over.add(runId);

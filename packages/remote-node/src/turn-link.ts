@@ -454,17 +454,18 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
         if (message.lastSeenSeq > sentSeq || message.lastSeenSeq < first - 1) {
           return fail('protocol: the peer resumes from a frame this end does not hold');
         }
-        if (!everReady) {
-          try {
-            lastCheck?.();
-          } catch (error) {
-            return fail((error as Error).message);
-          }
+        // What waits here for the peer's first word ({@link FrameChannel.beforeOpen}).
+        const waits = everReady ? undefined : lastCheck;
+        try {
+          waits?.();
+        } catch (error) {
+          return fail((error as Error).message);
         }
         handshakeTimer = clearTimer(handshakeTimer);
         release(message.lastSeenSeq);
         ready = true;
-        everReady = true;
+        // What waits here has not gone out yet: that is its first frame on the wire, below.
+        if (!waits || head === kept.length) everReady = true;
         peerBroke = false;
         if (endSeq !== undefined && message.lastSeenSeq >= endSeq) {
           finish('ended');
@@ -474,6 +475,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
         let replayed = 0;
         for (let i = head; i < kept.length; i++) {
           if (write(kept[i] as Kept)) {
+            everReady = true;
             replayed = (kept[i] as Kept).seq;
             continue;
           }
@@ -482,7 +484,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
           if (link === current) {
             const reason = 'the connection did not take the replay';
             link = undefined;
-            lost(reason);
+            lost(reason, { initiatedLocally: false, reason, lost: true });
             current.close(reason);
           }
           return;

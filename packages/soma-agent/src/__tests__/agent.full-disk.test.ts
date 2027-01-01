@@ -9,17 +9,24 @@ import * as path from 'node:path';
 import { isProcessAlive, processTableAsync } from '@soma/remote-node/process-tree';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
-const disk = vi.hoisted(() => ({ full: false }));
+const disk = vi.hoisted(() => ({
+  full: false,
+  /** What happens right before and right after a record with names is written. */
+  at: undefined as ((when: 'before' | 'after') => void) | undefined,
+}));
 vi.mock('../fs-util', async (original) => {
   const real = await original<typeof import('../fs-util')>();
   return {
     ...real,
     writeFileAtomic: (file: string, data: string, mode: number) => {
+      const names = /turn-[0-9a-f]{32}/.test(file) && data.includes('"noted"');
       // Full from the first name on: a CLI whose record cannot be written does not start.
-      if (disk.full && /turn-[0-9a-f]{32}/.test(file) && data.includes('"noted"')) {
+      if (disk.full && names) {
         throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
       }
+      if (names) disk.at?.('before');
       real.writeFileAtomic(file, data, mode);
+      if (names) disk.at?.('after');
     },
   };
 });
@@ -33,7 +40,7 @@ import {
   waitFor,
 } from '../__fixtures__/agent-harness';
 import type { FakeRegistry } from '../__fixtures__/fake-registry';
-import { sweepOrphanClis } from '../cli-processes';
+import { createCliProcessLedger, sweepOrphanClis } from '../cli-processes';
 
 let work: string;
 let registry: FakeRegistry;
@@ -103,6 +110,34 @@ it('the record says that it lacks the names, a later agent keeps it, and this on
   expect(isProcessAlive(child)).toBe(false);
   expect(records()).toEqual([]);
 }, 60_000);
+
+// Bot review of #1768 at d774c3ff: the names before these would count as whole, and the helper just seen is not in them.
+it.each([
+  ['before the new names are in it', 'before', false],
+  ['before it counts as whole again', 'after', false],
+  ['once it does', undefined, true],
+] as const)('an agent killed while it writes a helper down, %s: does the next one say that the turn is over', async (_when, killed, over) => {
+  const dir = fs.mkdtempSync(path.join(work, 'killed-'));
+  const ledger = createCliProcessLedger(dir);
+  const run = {
+    runId: 'a'.repeat(32),
+    pid: 2 ** 22 + 4242,
+    startedAt: 'T1',
+    marker: 'marker-killed',
+    turnStartedAt: 1,
+  };
+  const record = { ...run, sessionKey: 'sess-killed', turnId: 'killed-1', channelId: 'c' };
+  ledger.record(record);
+  const asItIs = () => fs.cpSync(dir, h.paths.run, { recursive: true });
+  disk.at = (when) => {
+    if (when === killed) asItIs();
+  };
+  expect(ledger.addNoted({ ...record, noted: [[2 ** 22 + 4243, 'T9']] })).toBeUndefined();
+  disk.at = undefined;
+  if (!killed) asItIs();
+  h.start({ processes: { findMarked: async () => [] } });
+  expect(await h.main.waitFor('turn-ended')).toMatchObject({ turnId: 'killed-1', cleared: over });
+});
 
 // The watch of #1768: a helper that could not be written down, and ends before the disk has room again.
 it('once the disk has room again the record lacks nothing, though that helper is gone', async () => {

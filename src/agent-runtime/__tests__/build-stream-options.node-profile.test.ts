@@ -111,6 +111,7 @@ async function build(
     {
       queryEnv: { ...MAIN_ENV },
       session: s,
+      nodeUploads: s.nodeUploads, // as the turn has them, from its start
       workingDirectory: '/tmp/never-made-for-a-node-card',
       slackContext: context,
       processOwner: { sessionKey: 'work:C123:1700000000.0003' },
@@ -232,6 +233,28 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
     expect((s as { nodeUploads?: unknown }).nodeUploads).toBeUndefined();
     await build(p, s);
     expect(p.prepare.mock.calls[1][0].uploads ?? []).toEqual([]);
+  });
+
+  // Bot review of #1768 at d774c3ff.
+  it('… the turn’s own, never what another turn has staged there meanwhile', async () => {
+    const p = port('on');
+    const own = [{ source: '/main/a.png', target: 'uploads/a.png', size: 3 }];
+    const next = [{ source: '/main/b.png', target: 'uploads/b.png', size: 4 }];
+    for (const nodeUploads of [own, undefined]) {
+      const s = session({ nodeUploads: next } as Partial<ConversationSession>);
+      await buildStreamOptions(
+        {
+          queryEnv: { ...MAIN_ENV },
+          session: s,
+          ...(nodeUploads ? { nodeUploads } : {}),
+          slackContext,
+          processOwner: { sessionKey: 'work:C123:1700000000.0003' },
+        },
+        { ...deps(p), getEffectivePluginPaths: () => PLUGINS },
+      );
+      expect(s.nodeUploads).toBe(next);
+    }
+    expect(p.prepare.mock.calls.map(([request]) => request.uploads ?? [])).toEqual([own, []]);
   });
 
   it('bot review of #1553 (P1): a turn whose preparation fails keeps its uploads for the next try', async () => {

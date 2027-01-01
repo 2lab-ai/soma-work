@@ -9172,6 +9172,7 @@ describe('SlackHandler — follow-up queue host', () => {
       let look: (() => boolean) | undefined;
       beforeEach(() => {
         look = undefined;
+        registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/w/s1', placedBy: 'U_OWNER', pinnedAt: 1 };
         claudeHandler.beforeNodeTurn = vi.fn((key: string, asked: () => boolean) => {
           expect(key).toBe(SESSION_KEY);
           look = asked;
@@ -9180,28 +9181,36 @@ describe('SlackHandler — follow-up queue host', () => {
           };
         });
       });
-      const FIRST = { handled: true, continueWithPrompt: '릴리즈', verbatimPrompt: true };
       const notices = (): string[] =>
         [...postSystemMessage.mock.calls, ...goalNotices.mock.calls]
           .map((call) => String(call[1]))
           .filter((text) => text.startsWith('⏭️'));
-      /** Each is under way and waits: the goal's opening turn, one the loop goes on with, a card that began with its goal. */
-      async function waiting(kind: 'opening' | 'continuation' | 'first message') {
+      /**
+       * The turns a goal has: its opening, one the loop goes on with, a message that sets it on a new card, a goal command
+       * that runs in its own turn, and a plain message that Autogoal makes the goal.
+       */
+      type Kind = 'opening' | 'continuation' | 'first message' | 'command' | 'autogoal';
+      function begin(kind: Kind): Promise<unknown> {
+        registrySession.goal = undefined;
+        if (kind === 'opening') {
+          return handler.handleHostGoalAction(SESSION_KEY, { action: 'add', objective: '새 목표' });
+        }
+        if (kind === 'continuation' || kind === 'command') registrySession.goal = activeGoal();
+        if (kind === 'command') {
+          const opens = { handled: true, continueWithPrompt: '릴리즈', verbatimPrompt: true, goalId: 'g1' };
+          routeCommand.mockResolvedValueOnce(opens);
+        }
+        if (kind === 'first message')
+          routeCommand.mockResolvedValueOnce({ handled: false, setGoalObjective: '릴리즈' });
+        if (kind === 'autogoal') vi.spyOn(userSettingsStore, 'getUserAutoGoalEnabled').mockReturnValueOnce(true);
+        const loop = { synthetic: true, routeContext: { goalContinuation: true } };
+        return handler.handleMessage(message(kind === 'continuation' ? loop : { text: '릴리즈' }), say());
+      }
+      /** It is under way and waits. */
+      async function waiting(kind: Kind) {
         const gate = deferred<any>();
         startWithContinuation.mockImplementationOnce(() => gate.promise);
-        let over: Promise<unknown>;
-        if (kind === 'opening') {
-          registrySession.goal = undefined;
-          over = handler.handleHostGoalAction(SESSION_KEY, { action: 'add', objective: '새 목표' });
-        } else {
-          registrySession.goal = activeGoal();
-          const first = { text: 'goal 릴리즈' };
-          if (kind === 'first message') routeCommand.mockResolvedValueOnce(FIRST);
-          over = handler.handleMessage(
-            message(kind === 'first message' ? first : { synthetic: true, routeContext: { goalContinuation: true } }),
-            say(),
-          );
-        }
+        const over = begin(kind);
         await vi.waitFor(() => expect(look).toBeDefined());
         return async () => {
           gate.resolve({ hasPendingChoice: false });
@@ -9220,6 +9229,9 @@ describe('SlackHandler — follow-up queue host', () => {
         ['continuation', 'deleted', DELETED, undefined], // nobody sent that one
         ['continuation', 'replaced', REPLACED, undefined],
         ['first message', 'deleted', DELETED, '시작 전에'],
+        ['command', 'deleted', DELETED, '시작 전에'],
+        ['autogoal', 'deleted', DELETED, '시작 전에'],
+        ['autogoal', 'replaced', REPLACED, '시작 전에'],
       ] as const)('%s, its goal %s meanwhile: it ends unsent, its sender is told, what waits runs', async (kind, _how, change, words) => {
         const end = await waiting(kind);
         const before = notices().length;
@@ -9234,6 +9246,48 @@ describe('SlackHandler — follow-up queue host', () => {
         await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
         expect(notices().slice(before)).toEqual(words ? [expect.stringContaining(words)] : []);
         expect(items()).toMatchObject([{ state: 'resolved', message: { text: '그 다음 일' } }]);
+      });
+
+      // Bot review of #1768 at d774c3ff: whichever goal is live when the files are there is not the one it was for.
+      it.each([
+        ['continuation', DELETED, undefined],
+        ['first message', DELETED, '시작 전에'],
+        ['autogoal', DELETED, '시작 전에'],
+        ['autogoal', REPLACED, '시작 전에'],
+      ] as const)('%s, its goal gone while its files are fetched: nothing is sent, and its sender reads why', async (kind, change, words) => {
+        const files = deferred<any>();
+        processFiles.mockImplementationOnce(() => files.promise);
+        const over = begin(kind);
+        await vi.waitFor(() => expect(registrySession.goal).toBeDefined());
+        const before = notices().length;
+        change();
+        files.resolve({ files: [], shouldContinue: true });
+        await over;
+        await tick();
+        expect(startWithContinuation).not.toHaveBeenCalled();
+        expect(look).toBeUndefined();
+        expect(notices().slice(before)).toEqual(words ? [expect.stringContaining(words)] : []);
+        // The card takes the next message.
+        await handler.handleMessage(message({ ts: '555.666', text: '그 다음 일' }), say());
+        expect(startWithContinuation).toHaveBeenCalledTimes(1);
+      });
+
+      it('… on the main host it goes on, as ever: nothing waits there', async () => {
+        registrySession.nodePlacement = undefined;
+        const end = await waiting('autogoal');
+        DELETED();
+        expect(look?.()).toBe(true);
+        await end();
+        expect(notices()).toEqual([]);
+
+        const files = deferred<any>();
+        processFiles.mockImplementationOnce(() => files.promise);
+        const over = begin('autogoal');
+        await vi.waitFor(() => expect(registrySession.goal).toBeDefined());
+        DELETED();
+        files.resolve({ files: [], shouldContinue: true });
+        await over;
+        expect(startWithContinuation).toHaveBeenCalledTimes(2);
       });
 
       it('a turn that is not the goal’s own is not asked about it', async () => {

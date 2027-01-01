@@ -735,20 +735,19 @@ export function startAgent(options: AgentOptions): RunningAgent {
   const keepNoted = (runId: string) => {
     const run = cliRuns.get(runId);
     if (!run) return;
+    // Once: on a disk that is full this comes back with every helper.
+    const tell = (what: string) => {
+      if (!run.told) log(`turn ${run.record.turnId}: cannot add what its CLI had started to its record: ${what}`);
+      run.told = true;
+    };
     try {
       // Those that are there: a long turn has started thousands.
-      ledger.addNoted({ ...run.record, noted: [...run.noted].filter(([pid]) => isThere(pid)) });
+      const failed = ledger.addNoted({ ...run.record, noted: [...run.noted].filter(([pid]) => isThere(pid)) });
+      if (failed) tell(failed.message);
     } catch (error) {
-      const tell = run.told ? () => undefined : log;
-      run.told = true; // Once: on a disk that is full this comes back with every helper.
-      tell(`turn ${run.record.turnId}: cannot add what its CLI had started to its record: ${(error as Error).message}`);
-      try {
-        ledger.lacksNames(runId);
-      } catch (marking) {
-        // A later agent would take that record for whole. This one still knows what runs there.
-        tell(`turn ${run.record.turnId}: … nor mark the record: ${(marking as Error).message}; ending the turn`);
-        run.end('the node cannot write down what the turn has started');
-      }
+      // A later agent would take that record for whole. This one still knows what runs there.
+      tell(`${(error as Error).message}; ending the turn`);
+      run.end('the node cannot write down what the turn has started');
     }
   };
 
@@ -813,8 +812,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
     // `resume-refused`). Or a turn ended without a sign that its processes are gone: the next sweep comes now, for all that
     // wait. Until then nothing of this turn is here. What the main side sends for it waits there, and a turn stopped
     // meanwhile ends there.
-    // A main side from before this wait (one that went back to an older version) does not say how long it may be, and its
-    // token is for a dial at once: such a turn waits behind its connection (below).
+    // A turn of a card that has not run here before, or of a main side from before this wait, comes without a word of how
+    // long it may be: its token is for a dial at once, and it waits behind its connection (below), if for anything.
     if (frame.waitMs !== undefined) {
       const from = accepted;
       const waitMs = Math.min(timing.earlierTurnWaitMs, frame.waitMs);
@@ -1073,11 +1072,14 @@ export function startAgent(options: AgentOptions): RunningAgent {
     if (frame.waitMs === undefined) {
       // See above. What the main side sent waits as it did while the CLI was fetched; a stop in it ends the wait.
       const before = earlierTurns(frame.sessionKey, turn);
-      while (usable() && !refused && !waiting.some((held) => held.type === 'kill') && before.left()) {
+      while (usable() && !refused && !waiting.some((held) => held.type === 'kill')) {
+        const left = before.left();
+        // Asked first, as above.
         if (before.waited() >= timing.earlierTurnWaitMs) {
           refuseInput('an earlier turn of its session has not ended here in time');
           break;
         }
+        if (!left) break;
         await before.pause();
       }
     }
@@ -1513,9 +1515,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
     };
     // RN-7 (#1538) — the main side's reads of a card folder on this connection: each answered at once, never dropped.
     const reads = createNodeReadServer({ workRoot: credentials.workRoot, checkCheckout, send, log });
-    const abandon = (why: string) => {
+    const abandon = (why: string, silent = false) => {
       lastError = why;
-      turnedAway = !isAccepted;
+      // Silence is no answer: the main host may be starting.
+      turnedAway = !isAccepted && !silent;
       log(`control: ${why}`);
       send({ type: 'bye', reason: why.slice(0, 200) });
       socket.terminate();
@@ -1537,7 +1540,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
 
     const heartbeat = setInterval(() => {
       if (Date.now() - lastHeard > timing.deadAfterMs) {
-        abandon(`no answer from the main host for ${timing.deadAfterMs} ms`);
+        abandon(`no answer from the main host for ${timing.deadAfterMs} ms`, true);
         return;
       }
       if (helloSent) send({ type: 'ping' });

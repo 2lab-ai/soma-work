@@ -7,6 +7,7 @@
  *
  * The turn's processes: the members of the session its CLI leads (its pid is the session id), every descendant noted
  * while the CLI ran that is still the same process (pid and start time, not a zombie; this needs the process list),
+ * with what it has started itself,
  * and every same-user process that holds the turn marker ({@link TURN_MARKER_ENV}) — wherever it went. Ending them
  * is a loop of scans, each reading the whole set again: whatever a scan finds — first or late, a replacement included
  * — becomes a target (identity: pid and start time) that gets SIGTERM, then SIGKILL after the grace (at least
@@ -20,7 +21,7 @@
  * process group when the caller can name it (its members cannot be watched then) — once everything known has had its
  * grace and SIGKILL, the answer comes.
  */
-import { IncompleteScanError, type ProcessRow } from './process-tree';
+import { descendantPids, IncompleteScanError, type ProcessRow } from './process-tree';
 
 /**
  * The env var a node puts on every CLI it starts, with a fresh random value per turn: whatever keeps it — however far
@@ -92,9 +93,11 @@ export async function turnProcesses(
   ]);
   if (rows.status === 'fulfilled') {
     for (const [pid, started] of turn.noted ?? []) {
-      if (rows.value.some((row) => row.pid === pid && row.started === started && !row.state.startsWith('Z'))) {
-        all.add(pid);
-      }
+      if (!rows.value.some((row) => row.pid === pid && row.started === started && !row.state.startsWith('Z'))) continue;
+      all.add(pid);
+      // What it has started since nobody looked any more (the agent was gone): once it ends, nothing leads to those.
+      const begun = new Set(descendantPids(pid, rows.value));
+      for (const row of rows.value) if (begun.has(row.pid) && !row.state.startsWith('Z')) all.add(row.pid);
     }
   }
   all.delete(process.pid);

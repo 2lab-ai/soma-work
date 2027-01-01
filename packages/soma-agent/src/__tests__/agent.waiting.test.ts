@@ -210,6 +210,21 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
       expect(fs.existsSync(marker)).toBe(false);
     });
 
+    // Bot review of #1768 at d774c3ff.
+    it('… also when the earlier one has ended by the time it looks again, past that time', async () => {
+      const { turn, marker, earlier, before } = await withEarlierTurn(1_500, 600_000);
+      await waitFor(() => earlier.looks > before, 15_000, 'the turn to wait');
+      // This process is held up over the end of the wait, and the earlier turn ends meanwhile.
+      earlier.ended = true;
+      const run = createCliProcessLedger(h.paths.run);
+      for (const record of run.list()) if (record.turnId === 'old-1') run.remove(record.runId);
+      const heldUp = performance.now() + 1_800;
+      while (performance.now() < heldUp);
+      await waitFor(() => turn.closed(), 5_000, 'the turn to end');
+      expect(errors(turn).join()).toContain('an earlier turn of its session has not ended here in time');
+      expect([fs.existsSync(marker), started()]).toEqual([false, []]);
+    });
+
     it('… and it is refused, in words, when that takes too long', async () => {
       const { turn, marker } = await withEarlierTurn(500);
       await waitFor(() => turn.closed(), 5_000, 'the turn to end');

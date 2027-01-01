@@ -563,6 +563,9 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           const mirrorTurn = mirrorTurns.get(turnId);
           mirrorTurns.delete(turnId);
           const unwanted = new AbortController();
+          /** The card ran there before: its turn may wait for the run before it, and ask again. */
+          const ranBefore = placement.pinnedAt !== undefined;
+          let away = false;
           let waitedInVain = false;
           let stricter = false;
           /**
@@ -627,10 +630,12 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
                   turnId,
                   sdkVersion,
                   cliVersion,
+                  ...(ranBefore ? { afterEarlierTurn: true } : {}),
                   unwanted: unwanted.signal,
                 })
                 .catch((error: { offline?: unknown; earlierTurn?: unknown } | null) => {
-                  if (error?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
+                  away = error?.offline === true;
+                  if (away) noteNodeOfflineBeforeSpawn(sessionKey);
                   waitedInVain = error?.earlierTurn === true;
                   throw error;
                 })
@@ -655,8 +660,10 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             // before 0.6.0) has sent the spawn once it is here: a turn on it may have run, and nothing is said of it.
             noteNodeTurnNotStarted(
               sessionKey,
-              info.lost ? 'lost' : waitedInVain ? 'earlier-run' : stricter ? 'stricter' : 'not-sent',
+              info.lost ? 'lost' : away ? 'away' : waitedInVain ? 'earlier-run' : stricter ? 'stricter' : 'not-sent',
             );
+            // A card that never ran there does not ask again: it goes on as one whose node is offline, on the main host.
+            if (info.lost && !ranBefore) noteNodeOfflineBeforeSpawn(sessionKey);
             // Stopped before the node came: its token is given back now, not when it runs out.
             unwanted.abort('closed before the node came');
           });

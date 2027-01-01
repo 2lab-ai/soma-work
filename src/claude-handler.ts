@@ -503,19 +503,19 @@ interface RunHandle {
     /** The conversation it is a point of: another one (`/new` meanwhile) is not owed it. */
     readonly sessionId: string | undefined;
   };
-  /** #1768 — the files the turn gave back to the session for its next try, until that one takes them. */
-  givenBack?: NonNullable<ConversationSession['nodeUploads']>;
+  /** #1768 — the files of the turn, as they were staged for it: each try brings these, whatever is staged meanwhile. */
+  readonly nodeUploads?: ConversationSession['nodeUploads'];
 }
 
 /**
- * #1768 — a turn that did not start on its node is started again by itself, with its own words, files and speaker: nothing
- * of it went out (`takeNodeTurnNotStarted`), so it runs once. Three tries, as many as the error retry has; that one brings
- * the words of a restart instead, and is for a turn that had begun.
+ * #1768 — a turn that did not start on its node is started again by itself, with its own words, files and speaker, when its
+ * card ran there before: nothing of it went out (`takeNodeTurnNotStarted`), so it runs once. Three tries, as many as the
+ * error retry has; that one brings the words of a restart instead, and is for a turn that had begun.
  */
 const NODE_TURN_TRIES = 3;
 /** The pause before the second and before the third try (ms): a node whose disk is full answers at once. */
 const NODE_TURN_AGAIN_MS = [2_000, 30_000];
-/** How long a turn waits for a node that is away, over all its tries (ms). Inside a silent turn's two hours. */
+/** How long a turn asks for a node that is away, from its first try that did not start (ms). Inside a silent turn's two hours. */
 const NODE_TURN_AWAY_MAX_MS = 60 * 60_000;
 const NODE_TURN_LOOK_MS = 1_000;
 
@@ -530,7 +530,7 @@ function nodeTurnNotStartedText(why: NodeTurnNotStarted): string {
     why === 'earlier-run'
       ? '이 카드의 앞 실행이 노드에서 아직 끝나지 않았습니다'
       : why === 'stricter'
-        ? '이 요청이 노드를 기다리는 동안 샌드박스 · 권한 설정이 거듭 바뀌었습니다'
+        ? '이 요청이 노드를 기다리는 동안 샌드박스 · 권한 설정이 바뀌었습니다'
         : '노드와의 연결이 이 요청을 보내기 전에 거듭 끊겼습니다';
   return `${cause} — 이 요청은 하나도 실행되지 않았습니다. 다시 보내 주세요`;
 }
@@ -1628,7 +1628,7 @@ export class ClaudeHandler implements TurnSteeringPort {
     // behind (#1470): every `result` was handled an hour late, and a message pushed meanwhile stayed refused.
     // `runAhead` pulls the loop as fast as it runs; what it yields waits for the renderer in order. The incident
     // attempt above keeps its own reading: its turn is read by a machine at the end, nothing is drawn as it goes.
-    const run: RunHandle = { abandoned: false };
+    const run: RunHandle = { abandoned: false, nodeUploads: session?.nodeUploads };
     const renderWait = new ResultTransit();
     /** The drawn-frame anchor this run set last (cleared at the reader's end only if it is still this one). */
     let lastDrawn: { value: string | undefined } | undefined;
@@ -1647,12 +1647,14 @@ export class ClaudeHandler implements TurnSteeringPort {
       sessionKey,
       run,
     );
+    const unopened = this.unopenedNodeTurns;
+    const opened = () => this.nodeTurnOpened(sessionKey, run);
     const tracked = async function* (): AsyncGenerator<SDKMessage, void, unknown> {
       try {
+        if (sessionKey && session?.nodePlacement) unopened.set(sessionKey, run);
         yield* loop;
       } finally {
-        // No try took them: the bot's copies go with the turn, and the session's next one must not name them.
-        if (session && run.givenBack && session.nodeUploads === run.givenBack) delete session.nodeUploads;
+        opened();
         markEnded();
       }
     };
@@ -1718,7 +1720,7 @@ export class ClaudeHandler implements TurnSteeringPort {
     if (!slackContext?.user) {
       throw new ExecutionContextMissingError('no Slack user');
     }
-    let awayLeftMs = NODE_TURN_AWAY_MAX_MS;
+    let awayUntil: number | undefined;
     for (let tries = 1; ; tries++) {
       if (sessionKey) {
         // #1473 — an abandoned turn of this session may still be settling its held turn and closing its query (its
@@ -1727,12 +1729,8 @@ export class ClaudeHandler implements TurnSteeringPort {
         await this.awaitPreviousRunEnd(sessionKey, abortController?.signal);
         takeNodeTurnNotStarted(sessionKey); // One an earlier turn left is not this turn's.
       }
-      // What a try takes from the session: it is given back before the next one.
-      const nodeUploads = session?.nodeUploads;
-      run.rollbackTaken = undefined;
-      const nodeId = session?.nodePlacement?.nodeId;
+      run.rollbackTaken = undefined; // What a try takes from the session is given back before the next one.
       let begun = false;
-      if (sessionKey && nodeId) this.unopenedNodeTurns.add(sessionKey);
       // Why nothing of the try reached its node, if nothing did — whoever ended it. The rollback it took is still owed then:
       // only one it really took (its owner may have taken it back while it was prepared), and to the same conversation.
       const neverStarted = () => {
@@ -1756,7 +1754,7 @@ export class ClaudeHandler implements TurnSteeringPort {
           run,
         )) {
           begun = true;
-          if (sessionKey) this.unopenedNodeTurns.delete(sessionKey);
+          this.nodeTurnOpened(sessionKey, run);
           yield message;
         }
         neverStarted(); // A turn whose reader left it ends here, without an error.
@@ -1766,28 +1764,25 @@ export class ClaudeHandler implements TurnSteeringPort {
         if (why && !this.nodeTurnWanted(session, sessionKey, abortController)) return; // As a stopped turn.
         if (!why || why === 'not-sent' || !session) throw error;
         const over = () => new NodeTurnUnavailableError(nodeTurnNotStartedText(why), { whole: true });
+        // A card that has not run on its node yet has nothing there to wait for: it asks once. Its request went back to the
+        // line if the connection was lost (`fallBackToMain`), and `error` says what became of it.
+        if (!hasRunOnNode(session)) throw why === 'stricter' ? over() : error;
+        awayUntil ??= Date.now() + NODE_TURN_AWAY_MAX_MS;
         // A node that is away was not asked: no try of the three, but the hour goes on. Past it the gate has the words.
         if (why === 'away') {
-          if (awayLeftMs <= 0) throw error instanceof NodeTurnUnavailableError ? error : over();
+          if (Date.now() >= awayUntil) throw error instanceof NodeTurnUnavailableError ? error : over();
           tries -= 1;
         } else if (tries >= NODE_TURN_TRIES) throw over();
         this.logger.info('A turn did not start on its node — it asks again', { sessionKey, why, tries });
-        awayLeftMs = await this.waitForNode(
+        await this.waitForNode(
           session,
           run,
           abortController?.signal,
           why === 'away' ? NODE_TURN_LOOK_MS : NODE_TURN_AGAIN_MS[tries - 1],
-          awayLeftMs,
+          awayUntil,
         );
         if (run.abandoned || abortController?.signal.aborted) return; // As a turn stopped before its query started.
-        // Placed elsewhere meanwhile (a card before its first turn there may go to the main host with the next message):
-        // these words were made for that node.
-        if (session.nodePlacement?.nodeId !== nodeId) throw over();
-        // Its files only for a next try: the bot's copies go with the turn, and a request sent again brings its own.
-        if (nodeUploads) session.nodeUploads = run.givenBack = nodeUploads;
         run.nodeAskedBefore = true;
-      } finally {
-        if (sessionKey) this.unopenedNodeTurns.delete(sessionKey);
       }
     }
   }
@@ -1795,6 +1790,11 @@ export class ClaudeHandler implements TurnSteeringPort {
   /** #1768 — the card's turn has had no word of its CLI yet: its request may still wait for its node. */
   nodeTurnWaits(sessionKey: string): boolean {
     return this.unopenedNodeTurns.has(sessionKey);
+  }
+
+  /** … and now it had, or it is over. An abandoned run that settles late says nothing of the one after it. */
+  private nodeTurnOpened(sessionKey: string | undefined, run: RunHandle): void {
+    if (sessionKey && this.unopenedNodeTurns.get(sessionKey) === run) this.unopenedNodeTurns.delete(sessionKey);
   }
 
   /** #1768 — asked right before the session's turn goes out to its node: false ends it unsent. The answer takes it back. */
@@ -1817,17 +1817,16 @@ export class ClaudeHandler implements TurnSteeringPort {
   }
 
   /**
-   * The pause before a turn asks its node again: `pauseMs`, then until the node is there. All of it counts in
-   * `awayLeftMs`; what is left of that comes back. A stop ends it. A card that never ran on its node does not wait for it: the dispatch gate
-   * takes it to the main host.
+   * The pause before a turn asks its node again: `pauseMs`, then until the node is there, or the clock says `awayUntil`.
+   * A stop ends it.
    */
   private async waitForNode(
     session: ConversationSession,
     run: RunHandle,
     signal: AbortSignal | undefined,
     pauseMs: number,
-    awayLeftMs: number,
-  ): Promise<number> {
+    awayUntil: number,
+  ): Promise<void> {
     const stopped = () => run.abandoned || signal?.aborted === true;
     const pause = (ms: number) =>
       new Promise<void>((resolve) => {
@@ -1845,12 +1844,9 @@ export class ClaudeHandler implements TurnSteeringPort {
         };
       });
     await pause(pauseMs);
-    let left = awayLeftMs - pauseMs;
-    while (left > 0 && !stopped() && cardNodeState(session) === 'away') {
-      await pause(NODE_TURN_LOOK_MS);
-      left -= NODE_TURN_LOOK_MS;
+    while (Date.now() < awayUntil && !stopped() && cardNodeState(session) === 'away') {
+      await pause(Math.min(NODE_TURN_LOOK_MS, awayUntil - Date.now()));
     }
-    return left;
   }
 
   /**
@@ -2049,6 +2045,7 @@ export class ClaudeHandler implements TurnSteeringPort {
           abortController,
           workingDirectory,
           slackContext,
+          ...(run?.nodeUploads ? { nodeUploads: run.nodeUploads } : {}),
           // The process monitor files this turn's Claude Code process tree under the session (dashboard card).
           ...(processOwner ? { processOwner } : {}),
         },
@@ -2754,12 +2751,9 @@ export class ClaudeHandler implements TurnSteeringPort {
               // #1535 (R17) — the node's CLI opened this card's first node turn: the card stays on that node now.
               // Review round 3 of #1571 — the line hears it first (its request `started`, persisted), then the pin is
               // saved: a restart between the two never enters the request again.
-              // Review round 4 — a request handed back to main from a node card is the line's until its main turn opens,
-              // too: this is that moment. #1768 — and one that runs on a card another turn has pinned. Nothing held:
-              // nothing happens.
-              const request = sessionKey ? nodeRunStarted(sessionKey) : undefined;
-              if (dispatch.kind === 'node') {
-                if (pinNodePlacement(session, Date.now(), request ?? '')) {
+              if (dispatch.kind === 'node' && session.nodePlacement && session.nodePlacement.pinnedAt === undefined) {
+                if (sessionKey) nodeRunStarted(sessionKey);
+                if (pinNodePlacement(session)) {
                   this.logger.info('Node card pinned to its node', { sessionKey });
                   // Review round 4 of #1571 — a save that says when it failed: the line's `started` then stays past
                   // the run, and the card is pinned from it (the run's end, or the boot).
@@ -2772,6 +2766,10 @@ export class ClaudeHandler implements TurnSteeringPort {
                     });
                   }
                 }
+              } else if (dispatch.kind === 'local' && sessionKey) {
+                // Review round 4 of #1571 — a request handed back to main from a node card is the line's until its main
+                // turn opens: this is that moment (nothing held for the card: nothing happens).
+                nodeRunStarted(sessionKey);
               }
               this.logger.info('Session initialized', {
                 sessionId: message.session_id,
@@ -3028,19 +3026,28 @@ export class ClaudeHandler implements TurnSteeringPort {
           if (settlement) yield settlement;
           yield result;
         }
-      } catch (error) {
-        // #1535 (review round 2 of #1571, V3.4) — the hub found the node offline at the channel, before anything was
-        // sent (the port noted it): nothing ran there — the card falls back to main as at the dispatch gate.
-        if (dispatch.kind === 'node' && session && sessionKey && takeNodeOfflineBeforeSpawn(sessionKey)) {
-          if (fallBackToMain(session, sessionKey)) {
+      } catch (caught) {
+        let error = caught;
+        // #1535 (review round 2 of #1571, V3.4) — the hub found the node offline at the channel, or lost the connection
+        // (#1768), before anything was sent (the port noted it): nothing ran there — the card falls back to main as at the
+        // dispatch gate, and the turn's error says what became of its request, as there. Not for a card that was closed,
+        // or whose goal went, meanwhile.
+        if (
+          dispatch.kind === 'node' &&
+          session &&
+          sessionKey &&
+          takeNodeOfflineBeforeSpawn(sessionKey) &&
+          !hasRunOnNode(session) &&
+          this.nodeTurnWanted(session, sessionKey, abortController)
+        ) {
+          const handed = fallBackToMain(session, sessionKey);
+          if (handed) {
             this.logger.info('Node offline at the channel before the spawn — the card falls back to main', {
               sessionKey,
             });
             this.sessionRegistry.saveSessions();
-          } else if (hasRunOnNode(session)) {
-            // It was there at the gate a moment ago: the same as a connection that went before the start (#1768).
-            noteNodeTurnNotStarted(sessionKey, 'away');
           }
+          error = new NodeTurnUnavailableError(nodeOfflineFallbackText(handed), { whole: handed });
         }
         // Attach stderr content to error so downstream handlers can inspect it
         // (e.g., rate limit messages appear in stderr, not in error.message)
@@ -3550,7 +3557,7 @@ export class ClaudeHandler implements TurnSteeringPort {
   private readonly runsEnding = new Map<string, Promise<void>>();
 
   /** #1768 — `nodeTurnWaits` and `beforeNodeTurn`, by session key. */
-  private readonly unopenedNodeTurns = new Set<string>();
+  private readonly unopenedNodeTurns = new Map<string, RunHandle>();
   private readonly beforeNodeTurns = new Map<string, () => boolean>();
   private readonly turnLoopEndedAt = new Map<string, number>();
 

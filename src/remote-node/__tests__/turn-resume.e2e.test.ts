@@ -226,6 +226,7 @@ async function startEchoTurn(turnId: string, thread = turnId, folder?: string): 
       turnId,
       sdkVersion: SDK_VERSION,
       cliVersion: CLI_VERSION,
+      afterEarlierTurn: true, // as of a card that ran there before
     }),
   );
   const out: Buffer[] = [];
@@ -510,7 +511,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     const stop = new AbortController();
     const ref = { sessionKey: 'work:C1676:thread', sdkVersion: SDK_VERSION, cliVersion: CLI_VERSION };
     const unwanted = new AbortController();
-    const request = { ...ref, turnId: 'second', unwanted: unwanted.signal };
+    const request = { ...ref, turnId: 'second', afterEarlierTurn: true, unwanted: unwanted.signal };
     const channel = deferredChannel(main.services.hub.openChannel(credentials.nodeId, request));
     channel.onClose(() => unwanted.abort('closed')); // as in `node-turns.ts`: the node finds its token void when it dials
     const second = new RemoteClaudeProcess({
@@ -671,18 +672,28 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     expect(fs.existsSync(path.join(credentials.workRoot, 'to-make'))).toBe(true);
   });
 
-  it('the first resume of a main host that is back finds the node there, with the settings the agent ships with', async () => {
+  it.each([
+    'the same process, behind a line that was cut',
+    'a new one, which knows its nodes from the disk',
+  ])('the first resume of a main host that is back finds the node there, with the settings the agent ships with: %s', async (host) => {
     await startNode(60_000, { reconnectInitialMs: RECONNECT_INITIAL_MS, reconnectMaxMs: RECONNECT_MAX_MS });
     await waitFor(() => agent.status().connection === 'online', 5_000, 'the node to hear that it is taken');
     proxy.block(true);
     proxy.cut();
-    // After the attempts at 1 and 3 s the back-off alone would look again at 7 s.
-    await new Promise((r) => setTimeout(r, 3_500));
-    proxy.block(false);
-    await new Promise((r) => setTimeout(r, 1_500));
-    const resumed = await startEchoTurn('resumed'); // not told whether the node is there
-    resumed.input('line-1');
-    await waitFor(() => resumed.stdout().includes('line-1\n'), 15_000, 'the turn to answer');
+    const before = host.startsWith('a new one') ? main : undefined;
+    try {
+      if (before) main = await startRoutesServer({ dataDir: path.join(root, 'main-data'), onTurnCleared: () => {} });
+      proxy.target(Number(new URL(main.url).port));
+      // After the attempts at 1 and 3 s the back-off alone would look again at 7 s.
+      await new Promise((r) => setTimeout(r, 3_500));
+      proxy.block(false);
+      await new Promise((r) => setTimeout(r, 1_500));
+      const resumed = await startEchoTurn('resumed'); // not told whether the node is there
+      resumed.input('line-1');
+      await waitFor(() => resumed.stdout().includes('line-1\n'), 15_000, 'the turn to answer');
+    } finally {
+      await before?.close();
+    }
   });
 
   it('the data connection cut while the CLI is fetched: the same turn goes on, with what it was sent', async () => {
@@ -739,14 +750,17 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     };
     first.channel.send({ type: 'stdin-end' });
     await waitFor(() => first.exits.length === 1, 15_000, 'the first turn to end');
+    // A file in the folder's place: nobody can read that as one, root neither.
     const run = agentPaths(path.join(root, 'node-home', '.soma-agent')).run;
-    fs.chmodSync(run, 0o000);
+    fs.renameSync(run, `${run}.away`);
+    fs.writeFileSync(run, '');
     try {
       findMarked = async () => [];
-      const failed = () => agentLog.filter((line) => /sweep: .*EACCES/.test(line)).length;
+      const failed = () => agentLog.filter((line) => /sweep: .*ENOTDIR/.test(line)).length;
       await waitFor(() => failed() >= 1, 15_000, 'a sweep that could not read them');
     } finally {
-      fs.chmodSync(run, 0o700);
+      fs.rmSync(run);
+      fs.renameSync(`${run}.away`, run);
     }
     await waitFor(() => cleared.includes('first'), 15_000, 'the next sweep, without a turn that asks for it');
     const next = await startEchoTurn('next', 'thread');

@@ -266,9 +266,8 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       const [record, named] = [`turn-${run(1)}.json`, `turn-${run(1)}.named`];
       ledger.record(gone);
       expect(fs.readdirSync(dir).sort()).toEqual([record, named]);
-      ledger.lacksNames(run(1));
-      ledger.lacksNames(run(1)); // asked again by the next sweep: nothing more to do
-      expect(fs.readdirSync(dir)).toEqual([record]);
+      const lacksNames = () => fs.rmSync(path.join(dir, named)); // as `addNoted` leaves it when it cannot write
+      lacksNames();
       expect(ledger.list()).toHaveLength(1);
       expect(ledger.leftFor('a')).toBe('cli');
       expect(ledger.leftFor('b')).toBeUndefined();
@@ -280,8 +279,8 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       expect(fs.readdirSync(dir)).toEqual([]);
 
       ledger.record(gone);
-      ledger.lacksNames(run(1));
-      ledger.addNoted({ ...gone, noted: [[2 ** 22 + 4243, 'T9']] });
+      lacksNames();
+      expect(ledger.addNoted({ ...gone, noted: [[2 ** 22 + 4243, 'T9']] })).toBeUndefined();
       expect(fs.readdirSync(dir).sort()).toEqual([record, named]);
       expect(await sweep()).toMatchObject({ kept: [], cleared: 1 });
       expect(fs.readdirSync(dir)).toEqual([]); // the sweep takes both
@@ -303,8 +302,9 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       fs.mkdirSync(named); // in its way: it can be neither written nor removed as a file
       expect(() => ledger.record(spawned(1, 'a'))).toThrow();
       expect(fs.existsSync(fileOf(dir, 1))).toBe(false); // no CLI runs on it
-      expect(() => ledger.lacksNames(run(1))).toThrow();
-      ledger.addNoted({ ...spawned(1, 'a'), noted: [] });
+      fs.writeFileSync(fileOf(dir, 1), 'the record before');
+      expect(() => ledger.addNoted({ ...spawned(1, 'a'), noted: [] })).toThrow();
+      expect(fs.readFileSync(fileOf(dir, 1), 'utf8')).toBe('the record before'); // nothing behind a mark that stays
       ledger.remove(run(1));
       expect(fs.readdirSync(dir)).toEqual([path.basename(named)]);
       fs.rmdirSync(named);

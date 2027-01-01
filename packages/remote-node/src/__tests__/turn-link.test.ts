@@ -681,6 +681,38 @@ describe('the resumable turn link — review round 2 (H1 · H3)', () => {
     expect(seen.closes[0]?.reason).toMatch(/protocol: /);
   });
 
+  // Bot review of #1768 at d774c3ff: the turn's own first frame is its spawn. Refused, nothing of the turn crossed.
+  it('… nor is a turn opened by a first word behind which nothing could be sent: it is lost, and may be run again', async () => {
+    const main = createTurnLink();
+    const seen = watch(main);
+    main.beforeOpen?.(() => undefined);
+    main.send(stdin(1));
+    const closing = stubbornLink({ refuse: true, closeOnSend: false });
+    main.attach(closing.a);
+    closing.b.send('{"type":"resume","lastSeenSeq":0}');
+    await settle();
+    expect(seen.closes).toEqual([expect.objectContaining({ neverOpened: true, lost: true })]);
+    expect([main.neverOpened, main.state]).toEqual([true, 'finished']);
+
+    // Its first frame went, the next did not: it may have begun there.
+    const begun = createTurnLink();
+    begun.beforeOpen?.(() => undefined);
+    begun.send(stdin(1));
+    begun.send(stdin(2));
+    const mode = { refuse: false, closeOnSend: false };
+    const half = stubbornLink(mode);
+    const send = half.a.send;
+    half.a.send = (text) => {
+      const sent = send(text);
+      if (!text.startsWith('{"type":"resume"')) mode.refuse = true;
+      return sent;
+    };
+    begun.attach(half.a);
+    half.b.send('{"type":"resume","lastSeenSeq":0}');
+    await settle();
+    expect([begun.neverOpened, begun.state]).toEqual([false, 'detached']);
+  });
+
   it('H1 — a connection that fails during the replay leaves the link recovering, never `attached` without it', async () => {
     const main = createTurnLink();
     const first = linkPair();

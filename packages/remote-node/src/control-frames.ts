@@ -140,7 +140,8 @@ export interface OpenChannelFrame {
   /**
    * #1768 — how long (ms) the node may let the turn wait for an earlier one of its session before it dials: its token
    * lives a little longer. Sent only to an agent of {@link NODE_WAITS_AGENT_VERSION} or later (an older one refuses the
-   * field). Absent — a main side from before the wait — the token is one for a dial at once: the turn waits behind it.
+   * field), and only for a card that ran there before. Absent, the token is one for a dial at once: if there is an earlier
+   * one all the same (a main side from before this field), the turn waits behind its connection.
    */
   readonly waitMs?: number;
 }

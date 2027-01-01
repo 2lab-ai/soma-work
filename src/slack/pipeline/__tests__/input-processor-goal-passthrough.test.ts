@@ -65,6 +65,13 @@ describe('InputProcessor — setGoalObjective passthrough (#1082)', () => {
     expect(result.setGoalObjective).toBe('ship the feature');
   });
 
+  it('#1768 — forwards the id of the goal a command started in its own turn', async () => {
+    const started = { handled: true, continueWithPrompt: 'goal B', verbatimPrompt: true, goalId: 'g2' };
+    commandRouterRoute.mockResolvedValue(started);
+    const say = vi.fn().mockResolvedValue({ ts: 'ts1' });
+    expect(await processor.routeCommand(makeEvent('goal done'), say as any)).toMatchObject(started);
+  });
+
   it('leaves setGoalObjective undefined when the router does not set it', async () => {
     commandRouterRoute.mockResolvedValue({ handled: false });
     const say = vi.fn().mockResolvedValue({ ts: 'ts1' });

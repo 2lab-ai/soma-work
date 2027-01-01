@@ -10,7 +10,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isTrustedAppBundle, processListingProblem, processTableAsync, verifiedAppBundles } from '../process-tree';
+import {
+  isTrustedAppBundle,
+  processListingProblem,
+  processTableAsync,
+  sessionMembers,
+  verifiedAppBundles,
+} from '../process-tree';
 
 let dir: string;
 beforeEach(() => {
@@ -104,19 +110,27 @@ describe('the node runs the process listing it needs before it takes work (#1545
   });
 });
 
-// Bot review of #1768 at 8215dbb0: the sweep holds its one slot as long as this look takes.
-it('a process listing that does not answer is ended, and counts as a failed look', async () => {
-  const pidFile = path.join(dir, 'ps.pid');
-  fs.writeFileSync(
-    path.join(dir, 'ps'),
-    `#!/bin/sh\ntrap '' TERM\necho $$ > '${pidFile}'\nwhile :; do /bin/sleep 1; done\n`,
-    { mode: 0o755 },
-  );
-  vi.stubEnv('PATH', dir);
-  try {
-    await expect(processTableAsync(4_000)).rejects.toMatchObject({ name: 'ProcessListError' });
-  } finally {
-    vi.unstubAllEnvs();
-  }
-  await until(() => !alive(Number(fs.readFileSync(pidFile, 'utf8').trim())));
-}, 20_000);
+// Bot review of #1768 at 8215dbb0 and d774c3ff: the sweep holds its one slot as long as these looks take.
+it.each([
+  ['a process listing', () => processTableAsync(4_000)],
+  // Linux reads the sessions without a program.
+  ...(process.platform === 'darwin' ? [['a session listing', () => sessionMembers(1, 4_000)] as const] : []),
+] as const)(
+  '%s that does not answer is ended, and counts as a failed look',
+  async (_what, look) => {
+    const pidFile = path.join(dir, 'ps.pid');
+    fs.writeFileSync(
+      path.join(dir, 'ps'),
+      `#!/bin/sh\ntrap '' TERM\necho $$ > '${pidFile}'\nwhile :; do /bin/sleep 1; done\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv('PATH', dir);
+    try {
+      await expect(look()).rejects.toMatchObject({ name: 'ProcessListError' });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    await until(() => !alive(Number(fs.readFileSync(pidFile, 'utf8').trim())));
+  },
+  20_000,
+);
