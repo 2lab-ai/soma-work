@@ -2946,6 +2946,8 @@ export function setDashboardSubmitRecommendedHandler(fn: SubmitRecommendedHandle
 export interface DashboardNewTaskProvider {
   context(userId: string, options?: { fresh?: boolean }): Promise<NewTaskContext>;
   start(userId: string, submission: NewTaskSubmission): Promise<NewTaskLaunchResult>;
+  /** Whether this person and the bot are both in the channel now. */
+  isMember?(userId: string, channelId: string): Promise<boolean>;
   /** 2026-11-05 — which new channels the bot may make (its scopes). Absent: none. */
   channelCreation?(): Promise<{ public: boolean; private: boolean }>;
   /** 2026-11-05 — make (or find) the repo's channel and invite `userId` to it. */
@@ -7327,7 +7329,11 @@ export async function registerDashboardRoutes(
         const model = context.models.find((each) => each.model === source.model) ?? context.models[0];
         if (!model) return void reply.status(409).send({ error: '쓸 수 있는 모델이 없습니다. 잠시 뒤에 다시 시도해 주세요' });
         // They may have left the channel since. Their own DM with the bot is on no list.
-        const mayPost = source.channelId.startsWith('D') || context.channels.some(({ id }) => id === source.channelId);
+        // … and the list has only those with a repository.
+        const mayPost =
+          source.channelId.startsWith('D') ||
+          context.channels.some(({ id }) => id === source.channelId) ||
+          (await _newTaskProvider.isMember?.(userId, source.channelId)) === true;
         if (!mayPost) {
           return void reply.status(409).send({ error: '이 작업의 Slack 채널에 더는 작업을 시작할 수 없습니다. 본인과 봇이 그 채널에 있는지 확인해 주세요' });
         }
@@ -7343,7 +7349,7 @@ export async function registerDashboardRoutes(
           autoz: false,
           attachments: [],
           ...(membership ? { projectId: membership.project.id } : {}),
-          fork: { from, title: `${displayTitle(source).slice(0, 80)} (복제)` },
+          fork: { from: { ...from, opening: message.trim() }, title: `${displayTitle(source).slice(0, 80)} (복제)` },
           ...unsignedOf(request.body),
         });
         rememberDashboardLaunch(started.sessionKey);

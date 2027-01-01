@@ -2,6 +2,7 @@
 
 import { Logger } from '../../logger';
 import { projectMembershipOf } from '../turn';
+import { projectVault } from '../vault';
 import { getProjectChats } from './active';
 import { isOrderRef } from './order-route';
 
@@ -18,10 +19,18 @@ export function orderPassed(
   { ask = false }: { ask?: boolean } = {},
 ): string | undefined {
   if (!ref || !isOrderRef(ref)) return undefined;
-  const membership = projectMembershipOf(taskId);
-  if (membership?.kind !== 'project') return undefined;
   try {
-    return getProjectChats()?.passed(membership.project.id, ref, ask);
+    const chats = getProjectChats();
+    const membership = projectMembershipOf(taskId);
+    const its = membership?.kind === 'project' ? membership.project.id : undefined;
+    // A task that was taken out, or moved, still has what the chat before had sent it.
+    const from =
+      its && chats?.gave(its, ref)
+        ? its
+        : projectVault()
+            .all()
+            .find(({ id }) => chats?.gave(id, ref))?.id;
+    return from && chats?.passed(from, ref, ask);
   } catch (error) {
     logger.error('Whether an approval still counts was not looked up', { taskId, error });
     return undefined;

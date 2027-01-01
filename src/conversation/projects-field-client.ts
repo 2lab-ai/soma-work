@@ -15,8 +15,8 @@ var _pcSending = false;
 var _recording = [];
 document.addEventListener('ui-record', function (e) {
   var i = _recording.indexOf(e.target);
+  if (e.detail && e.detail.file) _pfMade.add(e.detail.file);
   if (e.detail && e.detail.state === 'start') {
-    _pfSpokeFrom = Math.min(_pfSpokeFrom, Date.now());
     if (i < 0) _recording.push(e.target);
     // One microphone.
     if (_ntDictation) ntDictateStop(true);
@@ -24,10 +24,10 @@ document.addEventListener('ui-record', function (e) {
 });
 
 // A note that was spoken on this page, and not a recording from elsewhere that was attached: only that is this person's own
-// word. The field names what it records so, and nothing it made is older than its first recording.
-var _pfSpokeFrom = Infinity;
+// word. The field says which file it has recorded.
+var _pfMade = new WeakSet();
 function pfSpoken(file) {
-  return /^voice-\d{8}-\d{6}\.[a-z0-9]+$/.test(file.name) && file.lastModified >= _pfSpokeFrom;
+  return _pfMade.has(file);
 }
 
 // ── 받아쓰기 ──
@@ -127,6 +127,7 @@ PJ_ACTS.pfNext = function (btn) { pfPut(btn.getAttribute('data-field')); };
 
 // ── Model and effort ──
 var _pfPick = {};
+var _pfSaved = { ch: Promise.resolve(), ts: Promise.resolve() };
 // A task that runs is switched between the models that are offered by name; one's own default may be another.
 function pfRows(id) {
   var models = ((_pjCtx && _pjCtx.models) || []).filter(function (m) { return id !== 'ts' || m.nickname !== m.model; });
@@ -171,7 +172,10 @@ function pfPicked(id, save) {
     var mine = _pfPick[id] = {};
     mine[changed] = value;
     pfRepaint(id);
-    var r = await save(changed, value);
+    // What is sent next waits for it: it is to run on what the picker shows.
+    var saving = save(changed, value);
+    _pfSaved[id] = saving.then(function () {}, function () {});
+    var r = await saving;
     if (_pfPick[id] === mine) _pfPick[id] = null;
     if (r.ok && r.data && r.data.result && r.data.result.status === 'compacting') pjToast({ title: '대화를 압축한 뒤 모델을 바꿉니다', description: '지금 대화가 그 모델에 담기에 깁니다', tone: 'default', duration: 8000 });
     if (!r.ok) pjToast({ title: changed === 'model' ? '모델을 바꾸지 못했습니다' : '추론 강도를 바꾸지 못했습니다', description: r.error, tone: 'error', duration: 8000 });

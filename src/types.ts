@@ -753,11 +753,13 @@ export interface ConversationSession {
   // Stored for admin debugging via "show prompt" command. NOT persisted to disk.
   systemPrompt?: string;
   /** A project's task: what its prompt says of the project, kept until the owner changes it. NOT persisted to disk. */
-  projectPrompt?: { userRevision: string; text: string };
+  projectPrompt?: { projectId: string; userRevision: string; text: string };
   /** The project `systemPrompt` was built for; none: an ordinary task's. NOT persisted to disk. */
   systemPromptProject?: string;
   /** The project whose turn runs, or ran last, wherever the task is by now. NOT persisted to disk. */
   turnOfProject?: string;
+  /** … and that of the last chain of turns that ended: its summary lands minutes later. NOT persisted to disk. */
+  endedInProject?: string;
   // User instruction SSOT: stores the original user instruction and follow-ups.
   // Used by the bot to self-verify instruction compliance. NOT persisted to disk.
   initialInstruction?: string;

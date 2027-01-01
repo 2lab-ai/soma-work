@@ -187,6 +187,7 @@ function chQueue(item) {
 }
 async function chPost(item) {
   if (_ch.sending.indexOf(item) < 0) return;
+  await _pfSaved.ch;
   var files;
   try { files = await Promise.all(item.files.map(chFile)); } catch (_e) {
     chGiveBack(item, '붙인 파일을 읽지 못했습니다. 파일을 다시 붙여 주세요');
@@ -476,6 +477,10 @@ function chPaint() {
   if (box.scrollHeight <= box.clientHeight) pjShow('ch-down', false);
   chPaintField();
 }
+// Which request it is: another plan of the same task is another one.
+function chAskId(ask) {
+  return ask.seen || ask.approvalId || [ask.what, ask.revision, ask.decisionId].filter(function (x) { return x !== undefined; }).join(':');
+}
 // Always the last thing in the conversation, however old they are: what is answered goes.
 function chPaintRequests() {
   _ch.asked = {};
@@ -484,9 +489,9 @@ function chPaintRequests() {
     _ch.asked[r.taskId] = tsAskKey(t, r.ask);
     return {
       // Another question is another row: what was typed for one is not there for the next.
-      k: 'ask:' + r.taskId + ':' + (r.ask.seen || r.ask.approvalId || r.ask.what || ''),
+      k: 'ask:' + r.taskId + ':' + chAskId(r.ask),
       // Its buttons are its own: what is pressed here never hands the focus to the same button of another request.
-      h: '<section class="ts-ask" data-asks="' + escAttr(r.taskId) + '"><button type="button" class="ch-link" data-act="chOpen" data-task="' + escAttr(r.taskId) + '">' + esc(ppTaskName(t)) + '</button>' + tsAskHtml(t, r.ask, 'ch-' + r.taskId).split(' data-fk="').join(' data-fk="' + escAttr(r.taskId + ' ' + (r.ask.seen || r.ask.approvalId || r.ask.what || '') + ' ')) + '</section>',
+      h: '<section class="ts-ask" data-asks="' + escAttr(r.taskId) + '"><button type="button" class="ch-link" data-act="chOpen" data-task="' + escAttr(r.taskId) + '">' + esc(ppTaskName(t)) + '</button>' + tsAskHtml(t, r.ask, 'ch-' + r.taskId).split(' data-fk="').join(' data-fk="' + escAttr(r.taskId + ' ' + chAskId(r.ask) + ' ')) + '</section>',
     };
   });
   var inside = pjEl('ch-asks').contains(document.activeElement);

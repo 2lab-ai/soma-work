@@ -147,6 +147,7 @@ export interface Grounded {
 
 const MOVED_ON =
   'It asks something else now than what you read. Look with `read_task`, and answer that if it is yours.';
+const ON_ITS_WAY = 'Your answer is on its way, and it is not known yet whether it arrived. Do not answer again.';
 const STOPPED = 'Meanwhile this was stopped, or the person wrote something new: nothing was answered.';
 const LEFT = 'It stays with its person: the page shows it to them with its buttons, so you need not describe it.';
 
@@ -189,7 +190,7 @@ export async function answerRequest(
   const going = chat
     .unsettledOrders()
     .some((order) => order.decided && order.answers === wait.id && isOrderOf(order, task));
-  if (going) return no('Your answer is on its way, and it is not known yet whether it arrived. Do not answer again.');
+  if (going) return no(ON_ITS_WAY);
   if (whose === 'press') return no(LEFT);
   const answer = given.answer.trim().slice(0, ANSWER_MAX);
   // To a question these are answers like any other.
@@ -224,61 +225,73 @@ export async function answerRequest(
   const wanted = () => !signal.aborted && words?.stands() !== false;
   if (!wanted()) return no(STOPPED);
 
-  const eventId = waitId(task.taskId, wait);
-  const now = chat.now();
-  const decided: ChatDecision = {
-    taskId: task.taskId,
-    kind: wait.kind,
-    what: oneLine(call?.tool ?? wait.text, WHAT_MAX),
-    answer: oneLine(answer, WHAT_MAX),
-    because: oneLine(given.because, BECAUSE_MAX),
-    ...(found ? { said: { ...found, words: oneLine(found.words, BECAUSE_MAX) } } : {}),
-    at: now,
-    state: 'begun',
-  };
-  const event = { id: eventId, taskId: task.taskId, kind: wait.kind, at: now, detail: wait.text };
-  chat.decide(event, decided);
-  const settle = (state: 'done' | 'lost', why?: string): Answered => {
-    chat.decide(event, { ...decided, state });
-    return state === 'done' ? { ok: true, eventId } : { ok: false, why, eventId };
-  };
-  if (decision && wait.card) {
-    const done = await doAct(
-      host,
-      project,
-      actor,
-      YES_TO[wait.card][decision === 'approve' ? 'yes' : 'no'],
+  const give = async (eventId: string): Promise<Answered> => {
+    const now = chat.now();
+    const decided: ChatDecision = {
+      taskId: task.taskId,
+      kind: wait.kind,
+      what: oneLine(call?.tool ?? wait.text, WHAT_MAX),
+      answer: oneLine(answer, WHAT_MAX),
+      because: oneLine(given.because, BECAUSE_MAX),
+      ...(found ? { said: { ...found, words: oneLine(found.words, BECAUSE_MAX) } } : {}),
+      at: now,
+      state: 'begun',
+    };
+    const event = { id: eventId, taskId: task.taskId, kind: wait.kind, at: now, detail: wait.text };
+    chat.decide(event, decided);
+    const settle = (state: 'done' | 'lost', why?: string): Answered => {
+      chat.decide(event, { ...decided, state });
+      return state === 'done' ? { ok: true, eventId } : { ok: false, why, eventId };
+    };
+    if (decision && wait.card) {
+      const done = await doAct(
+        host,
+        project,
+        actor,
+        YES_TO[wait.card][decision === 'approve' ? 'yes' : 'no'],
+        task,
+        {},
+        {
+          stands: () => wanted() && same(),
+          wanted,
+        },
+      );
+      return done.ok ? settle('done') : settle('lost', done.message);
+    }
+    if (decision) {
+      const done = await host.answerCall(task.taskId, wait.id, asked, decision, {
+        ...(found ? { said: found.words } : {}),
+        stands: wanted,
+      });
+      return done.ok ? settle('done') : settle('lost', done.message);
+    }
+    const sent = await desk.give(project, {
+      runId,
+      rootPostId: (found?.postId !== INSTRUCTIONS && found?.postId) || chat.workOrderOf(task)?.rootPostId || '',
+      words: answer,
+      userId: actor,
+      title: task.title || task.request,
+      about,
       task,
-      {},
-      {
-        stands: () => wanted() && same(),
-      },
-    );
-    return done.ok ? settle('done') : settle('lost', done.message);
-  }
-  if (decision) {
-    const done = await host.answerCall(task.taskId, wait.id, asked, decision, {
-      ...(found ? { said: found.words } : {}),
-      stands: wanted,
+      answers: wait.id,
+      decided: true,
+      stands: () => wanted() && same(),
+      ...(found ? { leave: found.words, ...(found.onlyIf ? { onlyIf: found.onlyIf } : {}) } : {}),
     });
-    return done.ok ? settle('done') : settle('lost', done.message);
+    if (sent.state === 'refused') return settle('lost', sent.message);
+    // What becomes of it is written down with its order (`ChatStore.settleOrder`).
+    return sent.state === 'sent' ? settle('done') : { ok: true, unsure: true, eventId };
+  };
+
+  const eventId = waitId(task.taskId, wait);
+  // Two calls for the same one at once: the one that came second would write over what came of the first.
+  if (chat.answering.has(eventId)) return no(ON_ITS_WAY);
+  chat.answering.add(eventId);
+  try {
+    return await give(eventId);
+  } finally {
+    chat.answering.delete(eventId);
   }
-  const sent = await desk.give(project, {
-    runId,
-    rootPostId: (found?.postId !== INSTRUCTIONS && found?.postId) || chat.workOrderOf(task)?.rootPostId || '',
-    words: answer,
-    userId: actor,
-    title: task.title || task.request,
-    about,
-    task,
-    answers: wait.id,
-    decided: true,
-    stands: () => wanted() && same(),
-    ...(found ? { leave: found.words, ...(found.onlyIf ? { onlyIf: found.onlyIf } : {}) } : {}),
-  });
-  if (sent.state === 'refused') return settle('lost', sent.message);
-  // What becomes of it is written down with its order (`ChatStore.settleOrder`).
-  return sent.state === 'sent' ? settle('done') : { ok: true, unsure: true, eventId };
 }
 
 /** The answers a run of this turn that did not come to its end gave already, by their waits. */

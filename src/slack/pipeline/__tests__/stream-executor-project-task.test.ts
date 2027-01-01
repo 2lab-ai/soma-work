@@ -233,6 +233,15 @@ describe('a turn of a project’s task', () => {
     expect(resultWhenPushed).toEqual(['The launch is on Friday now.']);
   });
 
+  it('a summary of work for another project is not told to the one the task is in by now', async () => {
+    await run('task_a');
+    const session = sessionOf('task_a');
+    session.endedInProject = 'prj_before';
+    new SummaryService(vi.fn()).displayOnThread(session, '<tldr>\n- The secret launch moved.\n</tldr>');
+    recordExecutiveSummary(session, KEY, 'conv_1', '<tldr>\n- The secret launch moved.\n</tldr>');
+    expect(JSON.stringify(vault.vault.tasks(project.id))).not.toContain('secret launch');
+  });
+
   it('a summary of a session that is gone, or has no conversation, still reaches the board', () => {
     recordExecutiveSummary(undefined, KEY, undefined, 'x');
     expect(recordExecutiveSummaryTurn).not.toHaveBeenCalled();

@@ -169,7 +169,10 @@ describe('in and out', () => {
       expect(await takeIn(project.id, 't1', ME)).toMatchObject({ ok: false, status: 409 });
       expect(await takeIn(project.id, 't2', ME)).toMatchObject({ ok: false, status: 409 });
     }
-    processes.strays = new Set(['b']);
+    // In the folder all tasks of a person share: it may be this one's.
+    processes.strays = new Set(['stray:U0ME/-']);
+    for (const id of ['t1', 't2']) expect(await takeIn(project.id, id, ME)).toMatchObject({ ok: false, status: 409 });
+    processes.strays = new Set(['b', 'stray:U0ME/session_9_z']);
     expect(await takeIn(project.id, 't1', ME)).toEqual({ ok: true });
     expect(await takeIn(project.id, 't2', ME)).toEqual({ ok: true });
     // The look is made now: one from before may have been made while the last turn still ran.
@@ -197,6 +200,15 @@ describe('in and out', () => {
     processes.partial = false;
     processes.meanwhile = () => session('a', 't1', { lastActivity: new Date(6) });
     expect(await takeIn(project.id, 't1', ME)).toMatchObject({ ok: false, status: 409 });
+  });
+
+  it('a closed one that was opened, run and closed again while it was looked at does not go in by that look', async () => {
+    const closed = { channelId: 'C0OPEN', lastActivity: '2026-01-01', archivedAt: 9, ownerId: ME };
+    archive.rows = [{ ...closed, taskId: 't2', sessionKey: 'z' }];
+    processes.meanwhile = () => (archive.rows = [{ ...closed, archivedAt: 12, taskId: 't2', sessionKey: 'z' }]);
+    expect(await takeIn(project.id, 't2', ME)).toMatchObject({ ok: false, status: 409 });
+    processes.meanwhile = () => {};
+    expect(await takeIn(project.id, 't2', ME)).toEqual({ ok: true });
   });
 
   it('a word that is taken back while it is looked at takes nothing in', async () => {

@@ -715,6 +715,23 @@ describe('SlackHandler — a project’s task', () => {
     });
 
     it.each([
+      'failed',
+      'uncertain',
+    ])('that %s is nothing its sender can send once more, and is not said to be taken out', async (state) => {
+      const queue = (handler as any).followupQueue;
+      queue.enqueue(KEY, message({ ts: '9.1', dashboardClientRef: 'o-1' }));
+      const row = () => queue.list(KEY)[0];
+      queue.claimNext(KEY);
+      queue.markDispatched(KEY, row().id, row().epoch);
+      if (state === 'failed') queue.settle(KEY, row().id, row().epoch, 'failed', 'x');
+      else queue.markInterrupted(KEY, row().id, row().epoch, 'x');
+      const now = () => queue.list(KEY).map((item: any) => item.state);
+      expect(now()).toEqual([state]);
+      expect(await handler.recallSend(KEY, 'o-1')).toBe(false);
+      expect(now()).toEqual(['cancelled']);
+    });
+
+    it.each([
       ['withdrawn', true],
       ['unreachable', true],
       ['already-dequeued', false],
@@ -735,7 +752,7 @@ describe('SlackHandler — a project’s task', () => {
       const passed = vi.fn((_project: string, ref: string) =>
         ref === 'o-old' ? '승인한 지 하루가 지났습니다' : undefined,
       );
-      setProjectChats({ passed } as never);
+      setProjectChats({ passed, gave: () => true } as never);
       try {
         await handler.handleMessage(message({ ts: '9.1', dashboardClientRef: 'o-old' }), say);
         await tick();
@@ -763,7 +780,7 @@ describe('SlackHandler — a project’s task', () => {
     it('whose approval passed is not pushed into a turn that runs either: it waits, and is dropped in its turn', async () => {
       const passed = vi.fn(() => '승인한 지 하루가 지났습니다');
       const { end } = await startTurn();
-      setProjectChats({ passed } as never);
+      setProjectChats({ passed, gave: () => true } as never);
       try {
         steerTurn.mockClear();
         await handler.handleMessage(message({ ts: '9.1', text: 'Merge it', dashboardClientRef: 'o-1' }), say);
@@ -785,7 +802,7 @@ describe('SlackHandler — a project’s task', () => {
       const passed = vi.fn((_project: string, ref: string) =>
         ref === 'o-old' ? '승인한 지 하루가 지났습니다' : undefined,
       );
-      setProjectChats({ passed } as never);
+      setProjectChats({ passed, gave: () => true } as never);
       try {
         for (const ref of ['o-old', 'o-new', 'panel-1']) {
           await handler.handleMessage(message({ ts: `9.${ref}`, dashboardClientRef: ref }), say);

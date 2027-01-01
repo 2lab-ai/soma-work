@@ -132,6 +132,15 @@ const sameResult = (a: ChatResult, b: ChatResult): boolean =>
 
 const sameAct = (a: Pick<ChatAct, 'act' | 'value' | 'ref'>, b: Pick<ChatAct, 'act' | 'value' | 'ref'>): boolean =>
   a.act === b.act && a.value === b.value && a.ref === b.ref;
+interface ActCall {
+  act: ActName;
+  tasks: string[];
+  value?: string;
+  id?: string;
+  because: string;
+  their_words?: string;
+}
+
 /** What a person says of one thing, apart from the rest of their message. */
 interface OwnSentences {
   text: string;
@@ -181,6 +190,7 @@ export class TurnTools {
   private readonly newReadings: (usages?: Readings['usages']) => Readings;
   /** Approvals go one after the other: of two at once each would see the other's as not given. */
   private passing: Promise<unknown> = Promise.resolve();
+  private acting: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly scope: TurnScope) {
     this.acts = [...(scope.chat.read().turn?.acts ?? [])];
@@ -539,7 +549,10 @@ export class TurnTools {
           speaker,
           copied,
           // Who names a sentence has read it: one about a private task only `read_post` shows.
-          mayUse: ({ about = [] }) => about.every((name) => this.about.has(name) || name === task?.taskId),
+          // And it is quoted in the task: everybody who reads that may have to know of the other one.
+          mayUse: ({ about = [] }) =>
+            about.every((name) => this.about.has(name) || name === task?.taskId) &&
+            !(task && this.scope.desk.readByOthers(project, about, task)),
           before: (postId) => this.exchange({ postIds: [postId] }),
           open: (text) => this.open(text),
           readings: () => this.newReadings(this.readings.usages),
@@ -552,14 +565,15 @@ export class TurnTools {
     }
   }
 
-  private async act(args: {
-    act: ActName;
-    tasks: string[];
-    value?: string;
-    id?: string;
-    because: string;
-    their_words?: string;
-  }): Promise<Answer> {
+  /** One after the other: of two calls at once for the same thing neither would see what the other does. */
+  private act(args: ActCall): Promise<Answer> {
+    const run = () => this.doAct(args);
+    const answer = this.acting.then(run, run);
+    this.acting = answer.catch(() => {});
+    return answer;
+  }
+
+  private async doAct(args: ActCall): Promise<Answer> {
     const { host, project, userId, said, chat, turnId, desk, signal } = this.scope;
     const act = actOf(args.act);
     const outside =
@@ -589,7 +603,9 @@ export class TurnTools {
     let own = false;
     if (act.tells && args.value) {
       const part = said && this.theirPart(said, { words: args.value, allOfIt: true });
-      own = !!part && 'text' in part;
+      // What they quote, or show as an example, is no order of theirs.
+      const wrote = said?.posts.map(({ text }) => sameWords(ownWords(text).text)) ?? [];
+      own = !!part && 'text' in part && wrote.some((text) => text.includes(sameWords(args.value ?? '')));
       // What it says is read in the task, and the turn has read what not everyone there may know. A title may be a few
       // words of theirs; what the task is to do is whole sentences, as a piece of one can say the opposite.
       const quoted = act.tells === 'name' ? said?.words.includes(args.value.trim()) && !saidPrivate(said.words) : own;

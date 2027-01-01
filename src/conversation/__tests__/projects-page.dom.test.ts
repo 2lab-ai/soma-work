@@ -1597,14 +1597,14 @@ describe('a task beside the chat', () => {
 
   it('a note is this person’s own word when it was spoken on this page, and not when it was attached', async () => {
     await openOne({ posts: [] });
-    const spoken = (name: string, lastModified: number) =>
-      (page as unknown as { spoken(file: object): boolean }).spoken({ name, lastModified });
-    const name = 'voice-20270101-120000.m4a';
-    expect(spoken(name, Date.now())).toBe(false);
-    $('#ch-composer').dispatchEvent(new dom.CustomEvent('ui-record', { bubbles: true, detail: { state: 'start' } }));
-    expect(spoken(name, Date.now() + 5)).toBe(true);
-    expect(spoken(name, Date.now() - 60_000)).toBe(false);
-    expect(spoken('meeting.m4a', Date.now() + 5)).toBe(false);
+    const { spoken } = page as unknown as { spoken(file: object): boolean };
+    const file = () => ({ name: 'voice-20270101-120000.m4a', lastModified: Date.now() + 5 });
+    const [made, attached] = [file(), file()];
+    for (const detail of [{ state: 'start' }, { state: 'stop', file: made }]) {
+      $('#ch-composer').dispatchEvent(new dom.CustomEvent('ui-record', { bubbles: true, detail }));
+    }
+    // By the file itself: a name and a time anybody can give.
+    expect([spoken(made), spoken(attached)]).toEqual([true, false]);
   });
 
   it('is drawn at the press by the page itself: its name, its field and what was read before; no other page is loaded', async () => {
@@ -1822,6 +1822,24 @@ describe('a task beside the chat', () => {
     });
   });
 
+  it('another plan of the same task is another request: nothing of the one before stays in its row', async () => {
+    const plan = (revision: number) => ({
+      taskId: 't1',
+      sessionKey: 'C0PRIVATE-t1',
+      ask: { kind: 'card', what: 'plan', revision, about: `Plan ${revision}`, may: true },
+    });
+    await open(viewOf([task('t1', 'answer')]), memoryOf(), {
+      chat: { posts: [], more: false, requests: [plan(1)] },
+    });
+    await flush();
+    const start = () => $('[data-asks="t1"] [data-decision="start"]');
+    start().focus();
+    const before = start();
+    await push({ type: 'chat', chat: { posts: [], more: false, requests: [plan(2)] } });
+    expect(start()).not.toBe(before);
+    expect(dom.document.activeElement).not.toBe(start());
+  });
+
   it('a recording stops when its field goes out of sight or shuts', async () => {
     await open(viewOf([task('t1', 'running')]), memoryOf(), { hash: '#task=t1', talks: { t1: { posts: [] } } });
     const record = (id: string, state: string) =>
@@ -1958,6 +1976,25 @@ describe('a task beside the chat', () => {
     await last().answer(200, { ok: true, result: { status: 'compacting', nickname: 'haiku' } });
     await flush();
     expect(toasts()).toContain('대화를 압축한 뒤 모델을 바꿉니다');
+  });
+
+  it('what is written right after another model was picked goes once that is saved, in both fields', async () => {
+    await open(viewOf([task('t1', 'resting')]), memoryOf(), {
+      hash: '#task=t1',
+      talks: { t1: { posts: [asked('a')], model: 'opus', effort: 'high', switches: true } },
+      chat: { posts: [], more: false },
+    });
+    await flush();
+    $('#ts-picker').dispatchEvent(
+      new dom.CustomEvent('ui-change', { cancelable: true, detail: { changed: 'model', model: 'haiku' } }),
+    );
+    const saving = last();
+    expect(saving.body).toEqual({ model: 'haiku' });
+    await write('Go on');
+    expect(last()).toBe(saving);
+    await saving.answer(200, { ok: true, result: { status: 'ok' } });
+    await flush();
+    expect(last()).toMatchObject({ body: { message: 'Go on' } });
   });
 
   it('the chat’s model and effort are changed at the field, by the project’s owner', async () => {

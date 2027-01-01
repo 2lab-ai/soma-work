@@ -302,6 +302,8 @@ export function createNewTaskProvider(deps: NewTaskProviderDeps): DashboardNewTa
   const scopes = createTtlCache((_: 'bot') => botScopes(client), SCOPES_TTL_MS);
 
   return {
+    isMember: async (userId, channelId) => (await memberChannelIds(client, userId)).has(channelId),
+
     async channelCreation() {
       try {
         const held = await scopes.get('bot');

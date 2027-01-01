@@ -255,6 +255,7 @@ describe('tellProjectChat', () => {
     const session = { taskId: 't1', turnOfProject: 'another' } as Parameters<typeof tellProjectChat>[0];
     tellProjectChat(session, { outcome: 'completed' });
     expect(taskNews).not.toHaveBeenCalled();
+    expect(session.endedInProject).toBe('another');
     tellProjectChat(session, { outcome: 'failed', reason: 'llmux is down' });
     expect(taskNews.mock.calls.map(([, event]) => event.kind)).toEqual(['failed']);
   });

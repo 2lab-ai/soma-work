@@ -316,6 +316,7 @@ export class ProjectChats {
     if (!yes) return { ok: true, act };
     const name = act.act as ActName;
     const failed: string[] = [];
+    const did: string[] = [];
     const what = actArgsOf(act, this.host.langOf(userId));
     for (const { taskId, title, pin } of act.tasks) {
       const task = byNumber(this.host.board(project)).get(taskId);
@@ -327,6 +328,11 @@ export class ProjectChats {
       try {
         const done = await doAct(this.host, project, userId, name, task ?? { taskId }, what, { pin });
         if (!done.ok) failed.push(act.tasks.length > 1 ? `${title}: ${done.message}` : done.message);
+        else {
+          did.push(taskId);
+          // One after the other on record: what is done is not offered again when the bot dies over the next.
+          if (this.live.get(project.id) === live) chat.moveAct(actId, 'doing', 'doing', { by: userId, did });
+        }
       } catch (error) {
         logger.error('An offer of a project’s chat was not done', { projectId: project.id, act: name, taskId, error });
         failed.push(act.tasks.length > 1 ? `${title}: ${CUT_ACT}` : CUT_ACT);
@@ -412,7 +418,11 @@ export class ProjectChats {
           for (const post of chat.read().posts) {
             for (const each of post.suggestions ?? []) if (each.state === 'starting') this.settleSuggestion(chat, each);
             for (const each of post.acts ?? []) {
-              if (each.state === 'doing') chat.moveAct(each.id, 'doing', 'open', { error: CUT_ACT });
+              if (each.state !== 'doing') continue;
+              const { did = [] } = each;
+              const left = each.tasks.filter(({ taskId }) => !did.includes(taskId));
+              if (left.length) chat.moveAct(each.id, 'doing', 'open', { error: CUT_ACT, tasks: left });
+              else chat.moveAct(each.id, 'doing', 'done', { by: each.by });
             }
           }
         }
@@ -522,6 +532,12 @@ export class ProjectChats {
   holds(project: Project, { id, userId }: ChatPost): boolean {
     const { chat, desk } = this.of(project.id);
     return desk.suspended(project, userId).some((order) => chat.unreadSince(order).some((post) => post.id === id));
+  }
+
+  /** Whether this order is of that project's chat. */
+  gave(projectId: string, orderId: string): boolean {
+    const { chat } = this.of(projectId);
+    return chat.exists() && chat.read().orders.some(({ id }) => id === orderId);
   }
 
   /** Why an order of a project's chat that waited in a task's line is not to start a turn there (`OrderDesk.passed`). */

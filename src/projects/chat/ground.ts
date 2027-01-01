@@ -32,6 +32,18 @@ const NOT_HERE =
   'What says it stands in a post about a private task, and may not be repeated here. `read_post` shows it if it is for this one.';
 const ON_CONDITION = 'They allow it only when something is so that the host cannot see';
 
+const chars = (posts: readonly ChatPost[]): number => posts.reduce((sum, { text }) => sum + text.length, 0);
+/** The last of them, as many as can be read with the instructions. */
+function lastOf(posts: ChatPost[]): ChatPost[] {
+  const last = posts.slice(-SINCE_MAX);
+  while (chars(last) > SINCE_CHARS) last.shift();
+  return last;
+}
+
+/** When the instructions became what they are; not later than that, where it is not known to the minute. */
+const writtenAt = ({ earlier, instructions, createdAt }: Project): number =>
+  [...earlier].reverse().find((each) => each.instructions !== instructions)?.at ?? createdAt;
+
 export interface EarlierWords {
   project: Project;
   chat: ChatStore;
@@ -53,21 +65,22 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
   // As they are now: a turn has them from when it began.
   const project = projectVault().get(from.project.id) ?? from.project;
   const wanted = sameWords(copied);
+  const isTheirs = (post: ChatPost) => post.by === 'person' && post.userId === speaker && post.state !== 'refused';
   // What they have just written too, that no turn has answered yet: it may be a no.
-  const theirs = chat
-    .since(chat.now() - APPROVAL_LASTS_MS)
-    .filter((post) => post.by === 'person' && post.userId === speaker && post.state !== 'refused');
+  const theirs = chat.since(chat.now() - APPROVAL_LASTS_MS).filter(isTheirs);
   const has = (text: string) => !!wanted && sameWords(ownWords(text).text).includes(wanted);
   const usable = theirs.map((post) => isSaid(post) && has(post.text) && from.mayUse(post));
   const at = usable.lastIndexOf(true);
   const rules = speaker === project.ownerId && has(project.instructions) ? project.instructions : undefined;
   if (at < 0 && !rules) return operations.map(() => ({ why: NOT_FOUND }));
 
-  const source = at < 0 ? { id: INSTRUCTIONS, text: rules as string, at: project.updatedAt } : theirs[at];
-  const since = theirs.slice(at + 1);
-  if (since.length > SINCE_MAX || since.reduce((sum, { text }) => sum + text.length, 0) > SINCE_CHARS) {
-    return operations.map(() => ({ why: TOO_MUCH }));
-  }
+  const source = at < 0 ? { id: INSTRUCTIONS, text: rules as string, at: writtenAt(project) } : theirs[at];
+  // What is said for every time holds for longer than a day, and so does what they said of it since.
+  const since =
+    at < 0
+      ? lastOf(chat.since(source.at).filter((post) => isTheirs(post) && sameWords(post.text) !== wanted))
+      : theirs.slice(at + 1);
+  if (since.length > SINCE_MAX || chars(since) > SINCE_CHARS) return operations.map(() => ({ why: TOO_MUCH }));
   const sentences = [source, ...since].flatMap(({ id, text, at: when }) =>
     sentencesOf(ownWords(text).text).map((sentence) => ({ postId: id, words: sentence, at: when })),
   );

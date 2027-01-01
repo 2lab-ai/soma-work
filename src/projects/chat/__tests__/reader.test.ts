@@ -57,6 +57,23 @@ describe('what is asked', () => {
     expect(shown).not.toHaveProperty('at');
   });
 
+  it('a reading that ends after more was written says nothing of the longer words', async () => {
+    const answers: ((text: string) => void)[] = [];
+    const readings = new Readings(
+      () => new Promise((resolve) => answers.push((text) => resolve({ end: 'done', text } as never))),
+    );
+    const no = { why: 'they took it back', yes: false };
+    const first = readings.of(SAID, [merge('a 12')]);
+    const second = readings.of({ ...SAID, message: [...SAID.message, 'no, do not'] }, [merge('a 12')]);
+    answers[1](JSON.stringify({ 1: no }));
+    expect(await second).toMatchObject([{ yes: false }]);
+    answers[0](JSON.stringify({ 1: yes }));
+    expect(await first).toMatchObject([{ yes: true }]);
+    const again = await readings.of({ ...SAID, message: [...SAID.message, 'no, do not'] }, [merge('a 12')]);
+    expect(again).toMatchObject([{ yes: false }]);
+    expect(answers).toHaveLength(2);
+  });
+
   it('is each operation once, by the host’s number', async () => {
     const asked: string[] = [];
     const readings = new Readings(async ({ text }) => {

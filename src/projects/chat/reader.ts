@@ -141,7 +141,7 @@ export function decisionsOf(text: string, count: number, sentences: number): Dec
 
 /** What the words of one turn were read as. The same thing is not asked again until the answer suits. */
 export class Readings {
-  private readonly found = new Map<string, Decision>();
+  private found = new Map<string, Decision>();
   private read = 0;
 
   constructor(
@@ -153,16 +153,18 @@ export class Readings {
   /** Throws when it cannot be had: then nothing is approved. */
   async of(said: Exchange, operations: readonly Operation[]): Promise<Decision[]> {
     // More was written meanwhile: that may change all of it.
-    if (said.message.length !== this.read) this.found.clear();
+    // A reading that is still under way goes on with its own, and says nothing of this.
+    if (said.message.length !== this.read) this.found = new Map();
     this.read = said.message.length;
-    const asked = operations.filter(({ id }) => !this.found.has(id));
+    const { found: known } = this;
+    const asked = operations.filter(({ id }) => !known.has(id));
     if (asked.length) {
       const read = await this.ask({ systemPrompt: READER_PROMPT, text: readerText(said, asked) });
       if (read.usage) this.usages.push(read.usage);
       if (read.end !== 'done') throw new Error(read.error ?? `the reading was ${read.end}`);
       const found = decisionsOf(read.text, asked.length, said.message.length);
-      for (const [at, one] of found.entries()) this.found.set(asked[at].id, one);
+      for (const [at, one] of found.entries()) known.set(asked[at].id, one);
     }
-    return operations.map(({ id }) => this.found.get(id) as Decision);
+    return operations.map(({ id }) => known.get(id) as Decision);
   }
 }

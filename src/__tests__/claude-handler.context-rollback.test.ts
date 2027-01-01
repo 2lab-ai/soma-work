@@ -367,4 +367,23 @@ describe('ClaudeHandler — context rollback', () => {
     expect(JSON.stringify(given)).toMatch(/Try it without deploying\.\\n\\n/);
     expect(session.forkFrom.opening).toBe('Try it without deploying.');
   });
+
+  it('a first turn that has what it was made for somewhere in it does not get it twice', async () => {
+    const from = { sessionId: 'b1b2c3d4-0000-4000-8000-000000000002', uuid: U(5), opening: 'h' };
+    const session: any = { ownerId: 'U1', channelId: 'C1', threadTs: '1.1', forkFrom: from };
+    let given: unknown;
+    queryMock.mockImplementationOnce(({ prompt }: any) => {
+      const read = (async function* () {
+        for await (const each of prompt) {
+          given = each;
+          break;
+        }
+        throw new Error('exited with code 1');
+      })();
+      return Object.assign(read, { close: vi.fn(), interrupt: vi.fn() });
+    });
+    const handler = new ClaudeHandler({ getPluginManager: () => null } as unknown as McpManager);
+    await drain(handler, session).catch(() => {});
+    expect(JSON.stringify(given)).not.toContain('h\\n\\nhi');
+  });
 });

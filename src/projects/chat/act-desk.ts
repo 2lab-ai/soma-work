@@ -68,7 +68,8 @@ const NO_MORE = '그사이 멈췄거나 새로 하신 말이 있어 하지 않�
 
 /**
  * `task`: as the person sees it, or for `take_in` only its number. `pin`: what they were asked about, or what was read
- * with their words (`Aim`); it is done with nothing else. `stands`: whether it is still wanted, asked last.
+ * with their words (`Aim`); it is done with nothing else. `stands`: whether it is still wanted, asked last. `wanted`: the
+ * same, for a route that is doing it already: what it changes by that is no reason to stop (a plan waits no more then).
  */
 export async function doAct(
   host: ChatHost,
@@ -77,7 +78,7 @@ export async function doAct(
   name: ActName,
   task: ProjectTaskView | { taskId: string },
   args: ActArgs = {},
-  { pin, stands = () => true }: { pin?: string; stands?: () => boolean } = {},
+  { pin, stands = () => true, wanted = stands }: { pin?: string; stands?: () => boolean; wanted?: () => boolean } = {},
 ): Promise<Asked> {
   if (!stands()) return no(NO_MORE);
   if (name === 'take_in') return host.takeIn(project, task.taskId, userId, stands);
@@ -88,7 +89,7 @@ export async function doAct(
   if (pin !== undefined && plan.aim?.pin !== pin) return no(CHANGED);
   // What it is about was looked up first.
   if (!stands()) return no(NO_MORE);
-  return host.request(userId, project, task, plan.ask, stands);
+  return host.request(userId, project, task, plan.ask, wanted);
 }
 
 const TEXT_MAX = 12_000;

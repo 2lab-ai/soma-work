@@ -246,6 +246,7 @@ export class TreeSampler {
     for (const [owner, seen] of previous) {
       for (const [pid, entry] of seen) {
         if (!parentOf.has(pid) || rows.has(pid)) continue;
+        partial = true;
         const memory = this.remembered.get(owner) ?? new Map<number, Remembered>();
         memory.set(pid, entry);
         this.remembered.set(owner, memory);

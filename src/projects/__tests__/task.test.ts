@@ -500,7 +500,7 @@ describe('takeOutOfProject', () => {
     const live = session({
       taskId: 'task-1',
       systemPrompt: 'with the project',
-      projectPrompt: { userRevision: '1', text: 'x' },
+      projectPrompt: { projectId: 'p1', userRevision: '1', text: 'x' },
     });
     const out = takeOutOfProject(project.id, 'task-1', OWNER, (id) => (id === 'task-1' ? live : undefined));
     expect(out).toMatchObject({ ok: true });

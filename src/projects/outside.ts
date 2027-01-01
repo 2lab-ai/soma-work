@@ -111,7 +111,9 @@ export async function nothingLeftOf(sessionKey: string, movedAt: () => number, c
   try {
     // A scan from before now may have run while its last turn did: that could have left something after it.
     const stray = await source.strayOf?.(Date.now() - 1);
-    if (!stray || stray.has(sessionKey)) return false;
+    // One in the folder that all tasks of a person share may be this one's.
+    if (!stray || stray.has(sessionKey) || [...stray].some((key) => key.startsWith('stray:') && key.endsWith('/-')))
+      return false;
     const sample = await source.fresh(0);
     if (sample.partial) return false;
     const view = source.book.view(sample);
@@ -143,7 +145,9 @@ export async function takeIn(
   const archived = getArchiveStore().latestByTaskId(taskId);
   if (!archived) return { ok: false, status: 404, message: '작업을 찾을 수 없습니다' };
   const { sessionKey, archivedAt } = archived;
-  const atRest = await nothingLeftOf(sessionKey, () => archivedAt, true);
+  // Opened, run and closed again while it is looked at: then that is looked at anew, at the next word.
+  const shutAt = () => getArchiveStore().latestByTaskId(taskId)?.archivedAt ?? 0;
+  const atRest = (await nothingLeftOf(sessionKey, shutAt, true)) && shutAt() === archivedAt;
   // The queue and the archive of a project go by the thread: it is taken in by its last card only.
   const goesOn = [...sessions()].some(([at, session]) => at === sessionKey && !session.terminated);
   if (goesOn || getArchiveStore().latest(sessionKey)?.taskId !== taskId) {

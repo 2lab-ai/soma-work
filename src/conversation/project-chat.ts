@@ -141,26 +141,29 @@ const inTheirLanguage = ({ name, offer }: ReturnType<typeof actWords>) => ({
 
 /** What it did with tasks and offers to do. One that is out of the project now is no link; its name stays. */
 const actsSeen = (see: Seeing, { posts }: Readonly<ChatState>, acts: ChatPost['acts'], old: boolean) =>
-  acts?.map(({ id, act, tasks, value, because, said, state, by, error }) => ({
-    id,
-    act,
-    ...inTheirLanguage(actWords(act)),
-    tasks: tasks.map(({ taskId, title, shown }) => ({
-      title,
-      ...(shown ? { shown } : {}),
-      ...(refSeen(see, { taskId }) ? { taskId } : {}),
-    })),
-    ...(value ? { value } : {}),
-    because,
-    ...wordsSeen(see, posts, said),
-    state,
-    ...(by ? { by: ownerNameOf(by) } : {}),
-    ...(error ? { error: t(error) } : {}),
-    // An offer is there for whoever may instruct the project, once.
-    ...(state === 'open' && !old && projectVault().mayInstruct(see.project, see.viewer.userId)
-      ? { may: true as const }
-      : {}),
-  }));
+  // One that is here and that they may not see any more is not told of, nor what was to be done with it.
+  acts
+    ?.filter(({ tasks }) => tasks.every(({ taskId }) => !see.tasks.has(taskId) || refSeen(see, { taskId })))
+    .map(({ id, act, tasks, value, because, said, state, by, error }) => ({
+      id,
+      act,
+      ...inTheirLanguage(actWords(act)),
+      tasks: tasks.map(({ taskId, title, shown }) => ({
+        title,
+        ...(shown ? { shown } : {}),
+        ...(refSeen(see, { taskId }) ? { taskId } : {}),
+      })),
+      ...(value ? { value } : {}),
+      because,
+      ...wordsSeen(see, posts, said),
+      state,
+      ...(by ? { by: ownerNameOf(by) } : {}),
+      ...(error ? { error: t(error) } : {}),
+      // An offer is there for whoever may instruct the project, once.
+      ...(state === 'open' && !old && projectVault().mayInstruct(see.project, see.viewer.userId)
+        ? { may: true as const }
+        : {}),
+    }));
 
 /** What tasks made, with how a pull request stands now. */
 const resultsSeen = (see: Seeing, results: ChatPost['results']) =>
@@ -331,7 +334,11 @@ export function registerProjectChatRoutes(
         );
         // What they sent before this is written down before it: of two words on one thing the later one counts.
         await arrived.before;
-        const may = projectVault().mayInstruct(project, viewer.userId);
+        // That took its time: they may have been taken out of the project meanwhile.
+        const late = newTaskRefusal(viewer, project.id, {});
+        const now = projectVault().get(project.id);
+        if (late || !now) return refuse(late?.status ?? 404, late?.message ?? NO_CHAT);
+        const may = projectVault().mayInstruct(now, viewer.userId);
         said = chats.say(project, {
           userId: viewer.userId,
           text: [text.trim(), ...spoken].filter(Boolean).join('\n\n'),

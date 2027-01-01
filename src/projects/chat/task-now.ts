@@ -18,6 +18,7 @@ export type ActCard = Pick<
   | 'followups'
   | 'pendingInstructionApprovals'
   | 'userQueue'
+  | 'turnBusy'
 >;
 
 const LINE = 'line:';
@@ -49,6 +50,7 @@ export function taskNowOf(
     ...(card.effortLevels ? { efforts: card.effortLevels } : {}),
     ...(card.starred ? { starred: true } : {}),
     ...(turn === undefined ? {} : { turn }),
+    ...(card.turnBusy ? { busy: true } : {}),
     goals: [
       ...(goal?.current
         ? [

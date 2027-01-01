@@ -305,6 +305,19 @@ describe('a project’s chat', () => {
       expect(chats.chat(project.id).isAwaiting(OWNER)).toBe(false);
     });
 
+    it('whoever was taken out of the project while their note was written down has said nothing', async () => {
+      let heardIt = (_text: string) => {};
+      heard.mockReturnValueOnce(new Promise<string>((resolve) => (heardIt = resolve)));
+      const note = { name: 'voice-20270101-120000.m4a', mimetype: 'audio/mp4', data: DOT, spoken: true };
+      const spoken = say(OWNER, '', { attachments: [note] });
+      await vi.waitFor(() => expect(chats.chat(project.id).hasNewWords()).toBe(true));
+      test.vault.setArchived(project.id, true);
+      heardIt('Merge it.');
+      expect((await spoken).status).toBe(409);
+      expect(chats.chat(project.id).read().posts).toEqual([]);
+      expect(chats.chat(project.id).isAwaiting(OWNER)).toBe(false);
+    });
+
     it('a chat of a project they cannot see is a 404, whatever they ask for and however real it is', async () => {
       // A post with a file, a suggestion, one that failed, and a reply that is being written.
       think = async (input) => {
@@ -342,6 +355,25 @@ describe('a project’s chat', () => {
       expect(JSON.stringify(chats.chat(project.id).read())).toBe(before);
       expect(started).toEqual([]);
       expect((await call(OWNER, 'GET', `/files/${asked.files[0].id}`)).status).toBe(200);
+    });
+
+    it('what was offered to be done with a task they cannot see is not told, not even what it is', async () => {
+      const chat = chats.chat(project.id);
+      const { post } = chat.say({ userId: OWNER, text: 'tidy up' });
+      const turn = chat.startTurn({ kind: 'person', userId: OWNER, postIds: [post.id], eventIds: [] });
+      test.join(project, 't-open');
+      test.join(project, 't-shut', { channelId: 'C0SHUT', title: 'The merger' });
+      const act = (id: string, taskId: string) => ({
+        ...{ id, act: 'close' as const, tasks: [{ taskId, title: taskId }], because: `why ${id}` },
+        ...{ at: 1, state: 'open' as const },
+      });
+      const acts = [act('x-1', 't-open'), act('x-2', 't-shut')];
+      chat.endTurn(turn.id, { post: { id: 'a-1', text: 'Shall I?', acts }, posts: 'answered' });
+      const ids = async (who: string) =>
+        (await seen(who)).flatMap(({ acts: each = [] }: any) => each.map((x: any) => x.id));
+      expect(await ids(OWNER)).toEqual(['x-1', 'x-2']);
+      expect(await ids(OTHER)).toEqual(['x-1']);
+      expect(JSON.stringify(await seen(OTHER))).not.toContain('why x-2');
     });
 
     it('a post about a task in a private conversation, and its chip, are not sent to them (S12)', async () => {

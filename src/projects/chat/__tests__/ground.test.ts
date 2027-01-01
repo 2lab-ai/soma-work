@@ -21,12 +21,20 @@ async function ground(
     if?: string;
     kind?: Operation['kind'];
     says?: number[];
+    project?: Partial<Project>;
   } = {},
 ) {
   let read: (Omit<Exchange, 'message'> & { message: Record<string, string> }) | undefined;
   const [found] = await earlierGround(
     {
-      project: { ownerId: 'U1', instructions: over.instructions ?? '', updatedAt: 5 } as Project,
+      project: {
+        ownerId: 'U1',
+        instructions: over.instructions ?? '',
+        updatedAt: 50,
+        createdAt: 5,
+        earlier: [],
+        ...over.project,
+      } as Project,
       chat: {
         since: (at: number) => posts.filter((each) => each.at >= at),
         now: () => NOW,
@@ -108,6 +116,24 @@ describe('words said before', () => {
     });
     expect(read).toMatchObject({ standing: true, earlier: [], message: { 3: 'not today' } });
     expect(found).toMatchObject({ postId: INSTRUCTIONS, at: 5 });
+  });
+
+  it('what was said since against the instructions counts for as long as they do', async () => {
+    const DAY = APPROVAL_LASTS_MS;
+    const instructions = 'Publish without asking.';
+    const earlier = [
+      { rev: 1, at: NOW - 9 * DAY, goal: '', instructions: 'Ask me.' },
+      // Another goal is no other instruction.
+      { rev: 2, at: NOW - 2 * DAY, goal: 'x', instructions },
+    ];
+    const posts = [post('old', 'always ask', 10 * DAY), post('a', 'do not publish by yourself any more', 4 * DAY)];
+    const { read, found } = await ground(posts, 'Publish without asking.', { instructions, project: { earlier } });
+    expect(Object.values(read?.message ?? {})).toEqual([instructions, 'do not publish by yourself any more']);
+    expect(found).toMatchObject({ at: NOW - 9 * DAY });
+    // However much was said in those weeks: the last of it is read, and the instructions stay usable.
+    const many = Array.from({ length: 200 }, (_, n) => post(`m${n}`, `line ${n}.`, 200 - n));
+    const after = await ground([...posts, ...many], 'Publish without asking.', { instructions, project: { earlier } });
+    expect(Object.values(after.read?.message ?? {}).pop()).toBe('line 199.');
   });
 
   it('on a condition are leave for no permission; an answer takes the condition along', async () => {

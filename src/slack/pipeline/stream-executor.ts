@@ -34,6 +34,7 @@ import {
 } from '../../metrics/model-registry';
 import { interceptToolResults } from '../../metrics/tool-result-interceptor';
 import { leaveOfTurn, recordProjectTask } from '../../projects/task';
+import { projectMembershipOf } from '../../projects/turn';
 import { checkAndSchedulePendingCompact } from '../../session/compact-threshold-checker';
 import { buildCompactionContext, snapshotFromSession } from '../../session/compaction-context-builder';
 import type { ConversationSession as RootSession } from '../../types';
@@ -116,7 +117,10 @@ export function recordExecutiveSummary(
   if (conversationId) {
     recordExecutiveSummaryTurn(conversationId, composeExecutiveSummaryMarkdown(text), parseExecutiveSummary(text).tldr);
   }
-  recordProjectTask(session, sessionKey);
+  // Of a turn of another project, when the task was moved meanwhile, this one's record is not told.
+  const now = projectMembershipOf(session?.taskId);
+  const { endedInProject: its = '' } = session ?? {};
+  if (!its || now?.kind !== 'project' || now.project.id === its) recordProjectTask(session, sessionKey);
   scheduleLiveSessionUpdate(sessionKey);
   // #829 — the summary may have moved the card between DONE and NEEDS YOU (its ⚠️ follow-up): a card
   // patch keeps the card in its column, so the board is pushed too.

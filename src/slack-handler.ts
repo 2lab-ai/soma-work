@@ -4627,8 +4627,13 @@ export class SlackHandler {
     }
     const item = find('queued', 'paused');
     // When the queue cannot be written it throws: the message is still there, and that is not for the sender to guess.
-    if (!queue || !item || !queue.cancelItem(sessionKey, item.id, item.epoch, '보낸 사람이 거두었습니다').ok)
+    if (!queue || !item) {
+      // One that failed may have been read; what must not be is that somebody sends the same words once more.
+      const left = find('failed', 'uncertain');
+      if (left) queue?.cancelItem(sessionKey, left.id, left.epoch, '보낸 사람이 거두었습니다');
       return false;
+    }
+    if (!queue.cancelItem(sessionKey, item.id, item.epoch, '보낸 사람이 거두었습니다').ok) return false;
     noteInstructionStage(sessionKey, clientRef, 'refused');
     void this.syncFollowupReactionsFor([item]).catch(() => undefined);
     void this.refreshFollowupSurface(sessionKey);

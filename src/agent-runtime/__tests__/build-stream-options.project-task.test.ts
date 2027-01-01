@@ -308,6 +308,20 @@ describe("a project's task: when a change of the project reaches it", () => {
     expect(prompt).toContain('personal-note-heron');
   });
 
+  it('a task moved to another project has that one’s prompt, though both are at the same number', async () => {
+    const first = project({ goal: 'goal-first' });
+    const second = project({ goal: 'goal-second' });
+    const task = taskOf(first);
+    await build(task);
+    const { userRevision } = task.projectPrompt as NonNullable<typeof task.projectPrompt>;
+    projectVault().leave(first.id, task.taskId as string, OWNER);
+    taskOf(second, task.taskId as string);
+    const prompt = promptOf(await build(task));
+    expect(task.projectPrompt?.userRevision).toBe(userRevision);
+    expect(prompt).toContain('goal-second');
+    expect(prompt).not.toContain('goal-first');
+  });
+
   it('an older prompt put back on the session (a goal’s undo) is not used once the project changed', async () => {
     const rocket = project({ goal: 'goal-first' });
     const task = taskOf(rocket);

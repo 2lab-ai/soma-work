@@ -86,6 +86,7 @@ const UNSURE = '닿았는지 확인하지 못했습니다';
 const NOT_ASKED = '이 작업은 지금 다른 것에 대한 답을 기다립니다. 작업에서 먼저 답해 주세요';
 const LAPSED = '승인한 지 하루가 지났습니다';
 const TAKEN_BACK = '승인을 거두었거나 다시 말했습니다';
+const NEWER = '그 뒤에 새로 쓴 말을 먼저 읽습니다';
 const STOPPED = '보내기 전에 멈췄습니다';
 const NOT_MERGED = '먼저 병합할 PR이 병합되지 않고 닫혔습니다';
 const MAY_NOT = '승인한 사람이 이제 이 작업에 지시할 수 없습니다';
@@ -612,6 +613,12 @@ export class OrderDesk {
       return TAKEN_BACK;
     }
     const no = this.chat.stands(id) ? this.lapsed(project, order, order.taskId ?? '') : TAKEN_BACK;
+    const { asOf } = order.approval;
+    if (!no && (this.chat.isAwaiting(order.userId) || this.chat.unanswered({ ...order, asOf }).length)) {
+      // It may be a no. Should it stand after that is answered, it goes in once more (`release`).
+      if (!ask) this.chat.hold(id);
+      return NEWER;
+    }
     if (no && !ask && this.chat.stands(id)) this.lose(project, order, no, true);
     return no;
   }

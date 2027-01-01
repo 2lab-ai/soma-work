@@ -108,6 +108,7 @@ describe('Dashboard — context rollback routes (#744)', () => {
     let stage: string | undefined;
     let status = 'running';
     const progress = await import('../instruction-progress');
+    let inChannel = false;
     const start = vi.fn(async (_who: string, { requestId }: { requestId: string }) => {
       if (stage) progress.noteInstructionStage('C1:9', requestId, stage as never);
       return { channel: 'C1', threadTs: '9', sessionKey: 'C1:9', status };
@@ -119,6 +120,7 @@ describe('Dashboard — context rollback routes (#744)', () => {
     dashboard.setDashboardNewTaskProvider({
       context: async () => ({ models, defaultEffort: 'low', channels }),
       start,
+      isMember: async () => inChannel,
     });
     const fork = (who: string, body: object) =>
       web.requestAs(who, 'POST', `/api/dashboard/session/${encodeURIComponent('C1:t1')}/fork`, body);
@@ -139,7 +141,7 @@ describe('Dashboard — context rollback routes (#744)', () => {
         channelId: 'C1',
         nickname: 'b',
         effort: 'high',
-        fork: { from: { sessionId: 'sid1', uuid: 'u' }, title: 'Paint (복제)' },
+        fork: { from: { sessionId: 'sid1', uuid: 'u', opening: 'go' }, title: 'Paint (복제)' },
       }),
     );
     // No card came, and nothing says it stands in the line: that is no success yet.
@@ -158,6 +160,10 @@ describe('Dashboard — context rollback routes (#744)', () => {
     const before = start.mock.calls.length;
     expect((await fork('U1', { message: 'go' })).status).toBe(409);
     expect(start).toHaveBeenCalledTimes(before);
+    // A channel without a repository is on no list either: whoever is in it may.
+    inChannel = true;
+    expect((await fork('U1', { message: 'go' })).status).toBe(200);
+    inChannel = false;
     old.channelId = 'D1';
     expect((await fork('U1', { message: 'go' })).status).toBe(200);
   });

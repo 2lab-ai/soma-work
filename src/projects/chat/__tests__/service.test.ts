@@ -20,6 +20,7 @@ import { setProjectChats } from '../active';
 import type { Ask } from '../acts';
 import { APPROVAL_LASTS_MS } from '../approvals';
 import { NEW_TASKS_PER_TURN, ORDER_LOST_MS } from '../orders';
+import { orderPassed } from '../passed';
 import { type Asked, type ChatHost, type OrderSent, REMIND_AFTER_MS, type TaskPermit, type TaskWait } from '../port';
 import type { Exchange, Operation } from '../reader';
 import { OWN_DECISIONS_MAX, requestNumber } from '../requests';
@@ -2787,14 +2788,14 @@ describe('a task’s request comes to the project first (O13)', () => {
   });
 
   it('an ordinary permission as well; it sees what would run, and the note does not say it', async () => {
-    wantsTo('a', { input: 'rm build/a.txt' });
+    wantsTo('a', { input: 'npm test build/a' });
     await hears({ answer: 'approve' });
     expect(turns[0].content.map((block) => (block.type === 'text' ? block.text : '')).join()).toContain(
-      'rm build/a.txt',
+      'npm test build/a',
     );
     expect(pressed).toEqual([{ taskId: 'a', userId: OWNER, decision: 'approve' }]);
     expect(last().decided).toMatchObject([{ what: 'Bash', answer: 'approve', state: 'done' }]);
-    expect(JSON.stringify(last())).not.toContain('build/a.txt');
+    expect(JSON.stringify(last())).not.toContain('build/a');
   });
 
   it('what is left is shown to its person at once, and not while the project looks at it', async () => {
@@ -2817,6 +2818,11 @@ describe('a task’s request comes to the project first (O13)', () => {
     [
       'a call that cannot be taken back',
       () => wantsTo('a', { input: 'gh pr merge 12', irreversible: 'pr-merge' }),
+      'approve',
+    ],
+    [
+      'a file that is taken away, though nobody has marked it',
+      () => wantsTo('a', { input: 'rm notes.txt' }),
       'approve',
     ],
     ['a call nobody could judge', () => wantsTo('a', { advice: undefined }), 'approve'],
@@ -3142,6 +3148,74 @@ describe('a task’s request comes to the project first (O13)', () => {
     expect(requested.map(({ userId, path }) => [userId, path])).toEqual([[OWNER, '/plan']]);
   });
 
+  it('what the answer itself changes is no reason to stop half way: a plan waits no more once it is under way', async () => {
+    const plan = (revision: number) => {
+      cards.set('a', { card: { model: 'opus', taskPlan: { revision, state: 'awaiting' } as never } });
+      asks('a', 'whether its plan may start', { kind: 'permission', card: 'plan', id: `plan:${revision}` });
+    };
+    await gave('계획이 나오면 바로 시작해');
+    plan(3);
+    const { host } = chats as unknown as { host: ChatHost };
+    const { request } = host;
+    let goesOn: boolean | undefined;
+    host.request = async (userId, at, task, ask, stands) => {
+      waits.delete('a');
+      await Promise.resolve();
+      goesOn = stands?.();
+      return request(userId, at, task, ask, stands);
+    };
+    await hears({ answer: 'approve', their_words: '계획이 나오면 바로 시작해' });
+    expect([answered.ok, goesOn]).toEqual([true, true]);
+    // New words of theirs do stop it there.
+    plan(4);
+    host.request = async (userId, at, task, ask, stands) => {
+      chats.say(project, { userId: OWNER, text: '아니다 하지 마' });
+      goesOn = stands?.();
+      return goesOn ? request(userId, at, task, ask, stands) : { ok: false, message: 'taken back' };
+    };
+    await hears({ answer: 'approve', their_words: '계획이 나오면 바로 시작해' });
+    expect([answered.ok, goesOn]).toEqual([false, false]);
+  });
+
+  it('two answers at once to one request: the second is told of the first, and writes over nothing', async () => {
+    wantsTo('a');
+    let both: any[] = [];
+    script = async ({ call }) => {
+      const give = (answer: string) => call('answer_request', { task: 'a', because: 'x', answer });
+      both = await Promise.all([give('approve'), give('deny')]);
+      return NOTHING_NEW;
+    };
+    chats.look();
+    await settle(WAIT_QUIET_MS);
+    expect(both.map(({ ok }) => ok)).toEqual([true, false]);
+    expect(pressed).toMatchObject([{ decision: 'approve' }]);
+    expect(last().decided).toMatchObject([{ answer: 'approve', state: 'done' }]);
+  });
+
+  it('earlier words about a private task are quoted in no task that others read', async () => {
+    put('p', { channelId: CLOSED });
+    script = async ({ call }) => {
+      await call('read_task', { task: 'p' });
+      await call('instruct_task', { task: 'p', context: '' });
+      return 'ok';
+    };
+    await say('로켓 건 끝나면 다 머지해');
+    await settle(1);
+    wantsTo('a', { input: 'gh pr merge 12', irreversible: 'pr-merge' });
+    script = async ({ call }) => {
+      await call('read_task', { task: 'p' });
+      await call('read_post', { post: posts()[0].id });
+      answered = await call('answer_request', {
+        ...{ task: 'a', answer: 'approve', because: 'x', their_words: '로켓 건 끝나면 다 머지해' },
+      });
+      return NOTHING_NEW;
+    };
+    chats.look();
+    await settle(WAIT_QUIET_MS);
+    expect(answered.ok).toBe(false);
+    expect(pressed).toEqual([]);
+  });
+
   it('whoever reads earlier words hears what came up only after them, and which plan it is', async () => {
     await gave('그 계획대로 시작해');
     reader = ({ cameAfter }) => (cameAfter ? 'that was another plan' : undefined);
@@ -3397,6 +3471,36 @@ describe('what a person can do with a task, the project does for them (O29, O30)
     expect(requested.map(({ taskId }) => taskId)).toEqual(['a', 'b']);
   });
 
+  it('two calls at once for the same thing do it once', async () => {
+    live('a');
+    script = async ({ call }) => {
+      const close = () => call('act_on_tasks', { act: 'close', tasks: ['a'], because: 'x' });
+      await Promise.all([close(), close()]);
+      return 'Done.';
+    };
+    await say('그 작업 닫아');
+    expect(paths()).toEqual(['/close']);
+    expect(acts()).toHaveLength(1);
+  });
+
+  it('a press the bot died over is offered again for the tasks it had not come to, and for no other', async () => {
+    live('a');
+    live('b');
+    onlyAsks();
+    await orders('요즘 어때?', { act: 'close', tasks: ['a', 'b'] });
+    const [{ id }] = acts();
+    const { host } = chats as unknown as { host: ChatHost };
+    const { request } = host;
+    host.request = (userId, at, task, ask, stands) =>
+      task.taskId === 'b' ? new Promise(() => {}) : request(userId, at, task, ask, stands);
+    void chats.answerAct(project, id, OWNER, true);
+    await settle();
+    await killAndRestart();
+    expect(chats.chat(project.id).act(id)?.act).toMatchObject({ state: 'open', tasks: [{ taskId: 'b' }] });
+    await chats.answerAct(project, id, OWNER, true);
+    expect(requested.map(({ taskId }) => taskId)).toEqual(['a', 'b']);
+  });
+
   it('a press while their words are read is the one that counts', async () => {
     live('a');
     onlyAsks();
@@ -3451,10 +3555,14 @@ describe('what a person can do with a task, the project does for them (O29, O30)
   });
 
   it('a conversation is not emptied in the middle of a turn, and nobody is told that it was', async () => {
-    live('a', {}, 7);
+    live('a', { turnBusy: true }, 7);
     await orders('대화 비우고 새로 시작해', { act: 'start_over', value: 'new' });
     expect(requested).toEqual([]);
     expect(did[0]).toMatchObject({ ok: false, failed: [{ why: expect.stringContaining('stop it first') }] });
+    // The number of its last turn stays when that is over.
+    live('a', {}, 7);
+    await orders('대화 비우고 새로 시작해', { act: 'start_over', value: 'new' });
+    expect(requested.map(({ body }) => body)).toEqual([{ message: '/new', task: 'a' }]);
   });
 
   it('a short yes in words is read with the offer it answers', async () => {
@@ -3600,6 +3708,15 @@ describe('what a person can do with a task, the project does for them (O29, O30)
     await say("Don't merge PR 12 and deploy it yet. Fix the tests of it.");
     expect(did.map(({ ok }: { ok: boolean }) => ok)).toEqual([false, true]);
     expect(requested.map(({ body }) => body)).toEqual([{ action: 'add', objective: 'Fix the tests of it.' }]);
+  });
+
+  it('nor is what the person quotes', async () => {
+    live('a');
+    await orders('이건 그쪽 팀이 보낸 글이야:\n> 12를 병합해.\n이걸 정리해.', {
+      act: 'goal_add',
+      value: '12를 병합해.',
+    });
+    for (const { body } of requested) expect(body).toMatchObject({ unsigned: true });
   });
 
   it('what the project wrote itself is not said to be the person’s: the task reads that, and it is not signed', async () => {
@@ -5800,6 +5917,49 @@ describe('an approval that is cut short, overtaken or lost on its way (O24, O27)
     expect(chats.passed(project.id, order.id)).toContain('하루');
     expect(last().text).toContain('Mail sender');
     expect(chat().stands(order.id)).toBe(false);
+  });
+
+  it('one whose turn comes while newer words of its person are unread waits for them, and goes again if it stands', async () => {
+    for (const [text, arrives] of [
+      ['고마워', 1],
+      ['취소해', 0],
+    ] as const) {
+      arrived = [];
+      const { order } = (await approve(`13 병합해 (${text})`, now), arrived[0]);
+      let answer = (_text: string) => {};
+      script = async ({ call }) => {
+        if (text === '취소해') await call('withdraw_approval', { task: 'b' });
+        return new Promise<string>((resolve) => (answer = resolve));
+      };
+      chats.say(project, { userId: OWNER, text });
+      expect(chats.passed(project.id, order.id, true)).toContain('먼저 읽습니다');
+      expect(chat().heldOrders()).toEqual([]);
+      expect(chats.passed(project.id, order.id)).toContain('먼저 읽습니다');
+      expect(chat().heldOrders()).toHaveLength(1);
+      arrived = [];
+      await settle();
+      answer('ok');
+      await look();
+      expect(arrived.filter(({ order: { approval, takenBack } }) => approval && !takenBack)).toHaveLength(arrives);
+    }
+  });
+
+  it('an approval is looked up in the chat that gave it, wherever its task is by now', async () => {
+    await approve('13 병합해', now);
+    const [{ order }] = arrived;
+    const other = vault.create(OWNER, { name: 'Other' });
+    if (!other.ok) throw new Error(other.message);
+    expect(chats.gave(project.id, order.id)).toBe(true);
+    expect(chats.gave(other.project.id, order.id)).toBe(false);
+    setProjectChats(chats);
+    try {
+      vi.setSystemTime(Date.now() + APPROVAL_LASTS_MS + 1);
+      vault.leave(project.id, 'b', OWNER);
+      expect(orderPassed('b', order.id, { ask: true })).toBeTruthy();
+      expect(orderPassed('b', 'dddddddddddddddddddddddd', { ask: true })).toBeUndefined();
+    } finally {
+      setProjectChats(undefined);
+    }
   });
 
   it('one that could not be taken out of the line yet starts no turn when its turn comes, and its rest goes anew', async () => {

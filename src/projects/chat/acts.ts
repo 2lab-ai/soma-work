@@ -26,8 +26,10 @@ export interface TaskNow {
   effort?: string;
   efforts?: readonly string[];
   starred?: boolean;
-  /** The number of the turn that runs. */
+  /** The number of the turn that runs, or ran last. */
   turn?: number;
+  /** One runs now. */
+  busy?: true;
   /** `place`: a paused goal may still be the task's current one, or lie with those put aside. */
   goals: {
     id: string;
@@ -543,9 +545,9 @@ export const ACTS = {
     needsWord: true,
     name: '대화 비우고 새로 시작',
     offer: '대화를 비우고 새로 시작할까요?',
-    ask: ({ taskId, turn }, { value }) => {
+    ask: ({ taskId, busy }, { value }) => {
       // The route says only that it heard the command: in the middle of a turn that is turned down in the thread.
-      if (turn !== undefined) return 'It is in the middle of something: stop it first.';
+      if (busy) return 'It is in the middle of something: stop it first.';
       return value === 'renew' || value === 'new' ? post('/command', { message: `/${value}`, task: taskId }) : NO_VALUE;
     },
   },

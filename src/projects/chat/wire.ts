@@ -309,12 +309,15 @@ const ENDED: Partial<Record<NonNullable<ReturnType<typeof chainEndOf>>['outcome'
  * that dies before that finds the end there (`ProjectChats.boot`). A question is seen on the task's card instead.
  */
 export function tellProjectChat(
-  session: Pick<ConversationSession, 'taskId' | 'lastTurnError' | 'turnOfProject'>,
+  session: Pick<ConversationSession, 'taskId' | 'lastTurnError' | 'turnOfProject' | 'endedInProject'>,
   end: ReturnType<typeof chainEndOf>,
 ): void {
   const { taskId, turnOfProject: ran } = session;
   // Over with this chain: a next turn that ends before it is built is none of that project's.
-  if (end) session.turnOfProject = undefined;
+  if (end) {
+    session.turnOfProject = undefined;
+    session.endedInProject = ran;
+  }
   const kind = end && ENDED[end.outcome];
   const membership = projectMembershipOf(taskId);
   if (!taskId || membership?.kind !== 'project') return;

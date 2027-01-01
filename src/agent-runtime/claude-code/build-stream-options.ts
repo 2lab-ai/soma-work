@@ -1177,8 +1177,9 @@ export async function buildStreamOptions(
   // the same text, so what other tasks save meanwhile does not change a prompt that is already in use.
   // (The cached prompt is compared by its end: a goal's undo puts an older one back.)
   if (session && projectTurn) {
-    const now = projectPromptOfTurn(projectTurn);
-    if (session.projectPrompt?.userRevision !== now.userRevision) session.projectPrompt = now;
+    const now = { projectId: projectTurn.project.id, ...projectPromptOfTurn(projectTurn) };
+    const { projectPrompt: kept } = session;
+    if (kept?.projectId !== now.projectId || kept.userRevision !== now.userRevision) session.projectPrompt = now;
   }
   const projectBlock = projectTurn ? session?.projectPrompt?.text : undefined;
   const shouldRebuild =

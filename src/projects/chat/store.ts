@@ -114,6 +114,8 @@ export interface ChatAct {
   /** The person's own words it was done on, when it needed any. */
   said?: { postId: string; words: string; at: number };
   at: number;
+  /** Of one that was pressed: the tasks it is done with by now. Should the bot die, only the others are offered again. */
+  did?: string[];
   /** `open`: offered · `doing`: written down before it is done · `declined`: a person said no. */
   state: 'open' | 'doing' | 'done' | 'declined';
   /** Who pressed. */
@@ -484,6 +486,8 @@ export class ChatStore {
   private gone = false;
   /** How often it was shut in this process: what began before then and is still waiting for something is over. */
   shuts = 0;
+  /** The waits that are being answered now (`requests.ts`). */
+  readonly answering = new Set<string>();
   private readonly coming = new Set<{ userId: string }>();
 
   constructor(
@@ -1149,6 +1153,17 @@ export class ChatStore {
     });
   }
 
+  /** One that waited in its task's line, and is out of it: newer words of its person are read first. */
+  hold(id: string): void {
+    this.change((next) => {
+      const order = next.orders.find((each) => each.id === id);
+      if (!order || order.state === 'refused') return;
+      order.state = 'held';
+      // The question went when the answer got in line, whoever reads it.
+      if (order.answers) order.closed = true;
+    });
+  }
+
   /** One that was on its way waits once more (`OrderDesk.release`). */
   putBack(id: string): void {
     this.change((next) => {
@@ -1241,7 +1256,7 @@ export class ChatStore {
     id: string,
     from: ChatAct['state'],
     to: ChatAct['state'],
-    more: Partial<Pick<ChatAct, 'by' | 'error' | 'tasks'>> = {},
+    more: Partial<Pick<ChatAct, 'by' | 'error' | 'tasks' | 'did'>> = {},
   ): ChatAct | undefined {
     if (this.act(id)?.act.state !== from) return undefined;
     return this.change((next) => {

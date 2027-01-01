@@ -1948,7 +1948,7 @@ export class ClaudeHandler implements TurnSteeringPort {
         // Until the copy has opened, whatever turn comes brings what it was made for: a retry only says to go on, and what
         // it would go on with is the other task's work.
         if (fork.opening === undefined) fork.opening = prompt;
-        else if (fork.opening !== prompt) prompt = `${fork.opening}\n\n${prompt}`;
+        else if (!prompt.includes(fork.opening)) prompt = `${fork.opening}\n\n${prompt}`;
         this.sessionRegistry.saveSessions();
         this.logger.info('The first turn goes on from another task’s conversation', { sessionKey, ...fork });
       }
@@ -2534,7 +2534,11 @@ export class ClaudeHandler implements TurnSteeringPort {
             }
             if (session) {
               adoptSdkSessionId(session, message.session_id);
-              session.forkFrom = undefined;
+              if (session.forkFrom) {
+                // Before it does anything: a start that finds the copy unopened would make it once more.
+                session.forkFrom = undefined;
+                this.sessionRegistry.saveSessions();
+              }
               if (audioToCharge > 0 && (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null)) {
                 chargeAudio(session, message.session_id, audioToCharge);
                 audioToCharge = 0;

@@ -35,8 +35,34 @@ describe('whose it is to answer', () => {
     const weighs = 'The backups are deleted for good.';
     expect(cannotBeUndone('Proceed with the cleanup?', { weighs })).toBe(true);
     expect(cannotBeUndone('Proceed with the cleanup?', { weighs: 'Only the colour of a button.' })).toBe(false);
-    expect(cannotBeUndone('Proceed with the cleanup?', { weighs, reversible: true })).toBe(false);
+    const some = 'The old rows are removed from the page; a copy stays.';
+    expect(cannotBeUndone('Proceed with the cleanup?', { weighs: some })).toBe(true);
+    expect(cannotBeUndone('Proceed with the cleanup?', { weighs: some, reversible: true })).toBe(false);
+    // It says both: then it is not for the project to choose which is right.
+    expect(cannotBeUndone('Proceed with the cleanup?', { weighs, reversible: true })).toBe(true);
+    expect(cannotBeUndone('정리할까요?', { weighs: '백업이 영구히 사라집니다', reversible: true })).toBe(true);
   });
+
+  it.each([
+    'rm notes.txt',
+    'cd x && rm -f a',
+    'git clean -fdx',
+    'git -C app reset --hard',
+    'git push origin dev',
+    'find . -name "*.log" -delete',
+    'psql -c "DROP TABLE users"',
+    'sqlite3 a.db "delete from orders"',
+    'python3 -c "import shutil; shutil.rmtree(\'x\')"',
+  ])('“%s” takes something away, whoever finds it right', (input) =>
+    expect(isOrdinaryCall({ input, advice: 'approve' })).toBe(false));
+
+  it.each([
+    'npm ci',
+    'git status',
+    'git reset',
+    'grep -rn "confirm " src',
+    'npm run format',
+  ])('“%s” is an ordinary call', (input) => expect(isOrdinaryCall({ input, advice: 'approve' })).toBe(true));
 
   it('a call only when all of it was read, it can be undone, and the bot’s own look finds it right', () => {
     const call = { input: 'npm ci', advice: 'approve' as const };

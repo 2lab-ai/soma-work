@@ -407,6 +407,7 @@ function tsDrop(taskId, item) {
   tsForget(taskId, [item.id]);
 }
 async function tsPost(taskId, key, item) {
+  await _pfSaved.ts;
   var files;
   try { files = await Promise.all(item.files.map(chFile)); } catch (_e) {
     tsGiveBack(taskId, item, '붙인 파일을 읽지 못했습니다. 파일을 다시 붙여 주세요');
