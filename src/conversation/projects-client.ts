@@ -206,10 +206,10 @@ function pjCharTop(el, n) {
   }
   return null;
 }
-// What is read in a conversation: its posts, and what stands under them, as a question to answer.
+// What is read in a conversation: its posts, and what stands under them, as a question to answer or a list of them.
 function pjParts(posts) {
   var parts = Array.prototype.slice.call(posts.children);
-  for (var el = posts.nextElementSibling; el; el = el.nextElementSibling) if (!el.hidden) parts.push(el);
+  for (var el = posts.nextElementSibling; el; el = el.nextElementSibling) if (!el.hidden) parts = parts.concat(el.tagName === 'UL' ? Array.prototype.slice.call(el.children) : el);
   return parts;
 }
 function pjPartKey(el) {

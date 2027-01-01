@@ -338,6 +338,7 @@ export async function buildStreamOptions(
   // on this host — or not at all (`projects/turn.ts`): never as an ordinary task.
   const projectTurn = projectTurnOf(session, slackContext?.user);
   if (projectTurn && 'refused' in projectTurn) throw new ProjectTurnRefusedError(projectTurn);
+  if (session) session.turnOfProject = projectTurn?.project.id;
 
   // #1531 — a card placed on a node runs there or not at all: any placement present is checked (a damaged one is
   // refused), and a host without the node-turn port does not start the turn — never on the main host instead.
@@ -1176,8 +1177,9 @@ export async function buildStreamOptions(
   // the same text, so what other tasks save meanwhile does not change a prompt that is already in use.
   // (The cached prompt is compared by its end: a goal's undo puts an older one back.)
   if (session && projectTurn) {
-    const now = projectPromptOfTurn(projectTurn);
-    if (session.projectPrompt?.userRevision !== now.userRevision) session.projectPrompt = now;
+    const now = { projectId: projectTurn.project.id, ...projectPromptOfTurn(projectTurn) };
+    const { projectPrompt: kept } = session;
+    if (kept?.projectId !== now.projectId || kept.userRevision !== now.userRevision) session.projectPrompt = now;
   }
   const projectBlock = projectTurn ? session?.projectPrompt?.text : undefined;
   const shouldRebuild =
@@ -1185,6 +1187,8 @@ export async function buildStreamOptions(
     !session.systemPrompt ||
     session.compactionOccurred === true ||
     !session.sessionId ||
+    // Built for another project, or for none: also when the task was moved while that one was still being put together.
+    session.systemPromptProject !== projectTurn?.project.id ||
     (projectBlock !== undefined && !session.systemPrompt.endsWith(projectBlock));
 
   // The channel's context: the Slack turn's.
@@ -1230,6 +1234,7 @@ export async function buildStreamOptions(
     // skip the rebuild until the next reset / SSOT change.
     if (session) {
       session.systemPrompt = builtSystemPrompt || undefined;
+      session.systemPromptProject = projectTurn?.project.id;
     }
   } else {
     // Reuse the cached snapshot. Skip channel / repo injection —

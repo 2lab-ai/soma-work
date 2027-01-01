@@ -9,10 +9,16 @@
  * always read.
  */
 
+import { DICTATION_BROWSER_JS } from './dictation-browser-client';
+import { DICTATION_JS } from './dictation-client';
+import { DICTATION_PREF_JS } from './dictation-pref';
+import { DICTATION_SERVER_JS } from './dictation-server-client';
+import { IMAGE_MARKS_CSS, IMAGE_MARKS_JS } from './image-marks-client';
 import { NEW_TASK_LIMITS } from './new-task';
 import { PROJECT_CHAT_JS } from './projects-chat-client';
 import { PROJECTS_COMMON_JS, PROJECTS_LIST_JS } from './projects-client';
 import { PROJECT_CRONS_JS } from './projects-crons-client';
+import { PROJECT_FIELD_JS } from './projects-field-client';
 import { PROJECTS_LINK_JS } from './projects-link-client';
 import { PROJECT_MEMORY_JS } from './projects-memory-client';
 import { PROJECT_PEOPLE_JS } from './projects-people-client';
@@ -242,6 +248,41 @@ span.ch-chip { padding-right: 12px; cursor: default; }
 .ch-how { flex: none; font-size: 12px; color: var(--ib-muted); }
 .ch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
 .ch-chip .ui-status.is-pill { flex: none; height: 20px; padding: 0 8px 0 7px; font-size: 11.5px; }
+#ch-asks:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 20px; list-style: none; }
+.ch-link { max-width: 100%; padding: 0; overflow: hidden; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 12.5px; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.ch-link:hover { color: var(--text); text-decoration: underline; }
+.ch-decided { width: 100%; font-size: 12.5px; color: var(--ib-muted); }
+.ch-decided summary { width: fit-content; min-height: 24px; cursor: pointer; }
+.ch-decided ul { display: grid; gap: 10px; margin-top: 8px; padding-left: 12px; list-style: none; box-shadow: inset 1px 0 0 var(--border-focus); }
+.ch-decided li { min-width: 0; overflow-wrap: anywhere; }
+.ch-decided strong { font-weight: 600; color: var(--text-secondary); }
+.ch-decided [data-tone="fail"] { color: var(--tint-fail-fg); }
+/* The field’s own hint gives way first: the picker says which model, and is pressed. */
+.pf-controls { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
+/* On a phone the way to take the suggestion lies over the end of its words (pfFit). */
+.pf-controls[data-narrow] .ch-next { position: absolute; top: 4px; right: 4px; min-height: 40px; border: 1px solid var(--ib-card-border); background: var(--ib-card); }
+.pf-controls ui-model-picker { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.pf-controls ui-model-picker::part(trigger) { overflow: hidden; }
+.ch-next { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ib-muted); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
+.ch-next:hover { background: var(--surface-hover, var(--ib-card)); color: var(--text); }
+.ch-next kbd { padding: 1px 5px; border: 1px solid var(--ib-card-border); border-radius: 5px; font: inherit; font-size: 11px; }
+@media (hover: none) { .ch-next kbd { display: none; } .ch-next { min-height: 40px; } }
+@media (hover: hover) { .ch-next span { display: none; } }
+.ch-picture { display: block; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: zoom-in; }
+.ch-acts { display: grid; gap: 8px; width: 100%; list-style: none; }
+.ch-act { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; border-radius: 10px; background: var(--ib-card); overflow-wrap: anywhere; }
+.ch-act[data-state="open"] { border: 1px solid var(--border-focus); }
+.ch-act-tasks { list-style: none; font-size: 13px; }
+.ch-act-why { font-size: 12.5px; color: var(--ib-muted); }
+.ch-act-btns { display: flex; gap: 8px; margin-top: 4px; }
+.ch-act q { color: var(--text-secondary); quotes: '“' '”'; }
+.ch-results { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; list-style: none; }
+.ch-results li { min-width: 0; max-width: 100%; }
+.ch-made { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 40px; padding: 8px 12px; overflow: hidden; border: 1px solid var(--ib-card-border); border-radius: 10px; background: var(--ib-card); color: var(--text); text-decoration: none; }
+.ch-made.is-picture { flex-wrap: wrap; width: 260px; padding: 0 0 8px; }
+.ch-made.is-picture img { width: 100%; height: 150px; object-fit: cover; }
+.ch-made.is-picture > :not(img) { margin-left: 12px; }
+.ch-kind { flex: none; font-size: 12px; color: var(--ib-muted); }
 .ch-ideas { width: 100%; border: 1px solid var(--ib-card-border); border-radius: 12px; background: var(--ib-card); }
 .ch-idea { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 10px 12px; }
 .ch-idea + .ch-idea { border-top: 1px solid var(--ib-card-border); }
@@ -302,14 +343,14 @@ span.ch-chip { padding-right: 12px; cursor: default; }
 .ts-added p { margin-top: 4px; white-space: pre-wrap; }
 .ts-next { display: flex; flex-wrap: wrap; gap: 6px; }
 .ts-next .ui-btn { max-width: 100%; height: auto; min-height: 30px; white-space: normal; text-align: left; }
-#ts-ask:not([hidden]) { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--tint-wait-fg); border-radius: 12px; background: var(--ib-card); font-size: 13.5px; }
-#ts-ask h3, #ts-ask legend { font-size: 14px; font-weight: 650; white-space: pre-wrap; }
-#ts-ask p { color: var(--text-secondary); white-space: pre-wrap; }
-#ts-ask p[data-tone="fail"] { color: var(--tint-fail-fg); }
-#ts-ask p[data-tone="wait"] { color: var(--tint-wait-fg); }
-#ts-ask pre { max-height: 240px; padding: 10px 12px; overflow: auto; border-radius: 8px; background: var(--ib-pill); font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-#ts-ask fieldset { display: grid; gap: 6px; border: 0; }
-#ts-ask fieldset + fieldset { margin-top: 8px; }
+.ts-ask:not([hidden]) { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--tint-wait-fg); border-radius: 12px; background: var(--ib-card); font-size: 13.5px; }
+.ts-ask h3, .ts-ask legend { font-size: 14px; font-weight: 650; white-space: pre-wrap; }
+.ts-ask p { color: var(--text-secondary); white-space: pre-wrap; }
+.ts-ask p[data-tone="fail"] { color: var(--tint-fail-fg); }
+.ts-ask p[data-tone="wait"] { color: var(--tint-wait-fg); }
+.ts-ask pre { max-height: 240px; padding: 10px 12px; overflow: auto; border-radius: 8px; background: var(--ib-pill); font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ts-ask fieldset { display: grid; gap: 6px; border: 0; }
+.ts-ask fieldset + fieldset { margin-top: 8px; }
 #confirm-body { white-space: pre-line; }
 .ts-choices { display: grid; gap: 6px; }
 .ts-choice { display: grid; gap: 2px; width: 100%; min-height: 40px; padding: 9px 12px; border: 1px solid var(--ib-card-border); border-radius: 10px; background: var(--ib-card); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
@@ -569,6 +610,10 @@ label.ts-choice > span { display: grid; gap: 2px; }
   .pt-foot { font-size: 13px; }
   .ch-chip { min-height: 40px; }
   .pp-tabs button { min-height: 40px; }
+  .ch-act-btns .ui-btn { min-height: 40px; }
+  .ch-act-tasks, .ch-act-why, .ch-decided, .ch-link { font-size: 13.5px; }
+  .ch-link, .ch-decided summary { min-height: 40px; }
+  .ts-ask > .ch-link { margin: -8px 0; }
   .pp :is(.ui-count, .ui-chip, .ui-status.is-pill), .ch-chip .ui-status.is-pill, .pj-count-n, .pp-rail-row .pj-counts, .pp-rail-ago { font-size: 12px; }
   .pp :is(.ch-say, .ch-text), #ts-posts :is(.ch-say, .ch-text) { font-size: 16px; }
   .ch-who, .ch-line, #ts-meta, .ts-added, .ts-host { font-size: 13px; }
@@ -756,13 +801,15 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
           <p>여기에 말하면 프로젝트가 바로 답하거나, 하던 작업에 이어서 시키거나, 새 작업을 만들어 시킵니다. 작업이 끝나거나 질문하면 여기에 알려 줍니다.</p>
         </section>
         <ul id="ch-posts" role="log" aria-live="polite" aria-relevant="additions" data-md="/dashboard/ui/ai-answer.js?v=${UI_LIB_VERSION}"></ul>
+        <ul id="ch-asks" aria-label="답이 필요한 요청" aria-live="polite" aria-relevant="additions" hidden></ul>
       </div>
     </div>
     <div class="ch-foot">
       <button type="button" class="ui-btn is-sm" id="ch-down" data-act="chDown" hidden>새 글 보기</button>
       <div id="ch-note" role="status"></div>
       <div id="ch-about"></div>
-      <div class="ui-tok"><ui-composer id="ch-composer" lang="ko"></ui-composer></div>
+      <div id="ch-heard" role="status"></div>
+      <div class="ui-tok"><ui-composer id="ch-composer" lang="ko"><div class="pf-controls" slot="end"><span id="ch-next"></span><ui-model-picker id="ch-picker" lang="ko" side="top" hidden></ui-model-picker></div></ui-composer></div>
     </div>
   </main>
   <div class="pp-tabs" id="pp-tabs" role="tablist" aria-label="프로젝트 보기">
@@ -790,13 +837,14 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
           <div id="ts-loading" role="status" hidden><span class="ui-sr-only">불러오는 중…</span><div class="ui-skeleton is-block"></div><div class="ui-skeleton is-block"></div></div>
           <div id="ts-trouble"></div>
           <ul id="ts-posts" role="log" aria-live="polite" aria-relevant="additions"></ul>
-          <section id="ts-ask" aria-label="작업이 묻는 것" hidden></section>
+          <section id="ts-ask" class="ts-ask" data-asks="" aria-label="작업이 묻는 것" hidden></section>
         </div>
         <div class="ts-foot">
           <button type="button" class="ui-btn is-sm" id="ts-down" data-act="tsDown" hidden>새 글 보기</button>
           <div id="ts-note" role="status"></div>
           <div id="ts-about"></div>
-          <div class="ui-tok"><ui-composer id="ts-composer" lang="ko"></ui-composer></div>
+          <div id="ts-heard" role="status"></div>
+      <div class="ui-tok"><ui-composer id="ts-composer" lang="ko"><div class="pf-controls" slot="end"><span id="ts-next"></span><ui-model-picker id="ts-picker" lang="ko" side="top" hidden></ui-model-picker></div></ui-composer></div>
         </div>
       </div>
       <div id="ts-body" hidden></div>
@@ -969,7 +1017,7 @@ export function renderProjectsPage(): string {
 export function renderProjectPage(): string {
   return shell({
     title: '프로젝트 · soma-work',
-    css: PROJECT_CSS,
+    css: PROJECT_CSS + IMAGE_MARKS_CSS,
     body: PROJECT_BODY,
     js:
       PROJECTS_COMMON_JS +
@@ -977,11 +1025,17 @@ export function renderProjectPage(): string {
       PROJECT_PEOPLE_JS +
       PROJECT_CRONS_JS +
       PROJECT_USAGE_JS +
+      DICTATION_PREF_JS +
+      DICTATION_SERVER_JS +
+      DICTATION_BROWSER_JS +
+      DICTATION_JS +
+      IMAGE_MARKS_JS +
+      PROJECT_FIELD_JS +
       PROJECT_SHEET_JS +
       `var CH_LIMITS = ${JSON.stringify(NEW_TASK_LIMITS)};` +
       PROJECT_CHAT_JS +
       PROJECT_TASKS_JS,
-    elements: ['toaster', 'elapsed', 'menu', 'composer'],
+    elements: ['toaster', 'elapsed', 'menu', 'composer', 'model-picker'],
   });
 }
 

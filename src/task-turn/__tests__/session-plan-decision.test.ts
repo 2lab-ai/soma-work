@@ -64,6 +64,18 @@ describe('createSlackPlanDecider (#853)', () => {
     expect(h.session.taskPlan).toMatchObject({ state: 'approved', decidedBy: 'UADMIN' });
   });
 
+  it('a yes that may be taken back is asked for once more where the plan goes in, and then nothing has started', async () => {
+    const stands = vi.fn(() => false);
+    const sendPlan = vi.fn(async (_k: string, _t: string, _u: string, opts?: { stands?: () => boolean }) =>
+      (opts?.stands ?? (() => true))(),
+    );
+    const h = harness({ sendPlan });
+    const start = { sessionKey: KEY, decision: 'start' as const, revision: 2, actorUserId: 'UOWNER' };
+    expect((await h.decide({ ...start, stands })).status).toBe(502);
+    expect(stands).toHaveBeenCalled();
+    expect(h.session.taskPlan).toMatchObject({ state: 'awaiting' });
+  });
+
   it('without the mode the same admin is refused by the owner gate, and nothing is sent', async () => {
     const mayDecide = vi.fn(
       (_k: string, _s: unknown, _a: string, opts?: { adminMode?: true }) => opts?.adminMode === true,

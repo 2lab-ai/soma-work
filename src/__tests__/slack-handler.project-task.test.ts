@@ -16,6 +16,7 @@ import { instructionProgressOf, resetInstructionProgressForTests } from '../conv
 import * as turnsLeft from '../conversation/turns-left';
 import { InstructionApprovals } from '../instruction-approval';
 import { getMetricsEmitter } from '../metrics/event-emitter';
+import { setProjectChats } from '../projects/chat/active';
 import { archiveProject, setTaskSessions } from '../projects/lifecycle';
 import { putIntoProject } from '../projects/task';
 import { projectMembershipOf, projectRefusal } from '../projects/turn';
@@ -686,6 +687,154 @@ describe('SlackHandler — a project’s task', () => {
       expect([handler.queuedSend(KEY, 'o-1'), handler.queuedSend(KEY, 'o-2')]).toEqual([true, false]);
       items[0].state = 'cancelled';
       expect(handler.queuedSend(KEY, 'o-1')).toBe(false);
+    });
+
+    it('that somebody has written anew in the thread’s queue is that order no more', async () => {
+      const queue = (handler as any).followupQueue;
+      for (const ref of ['o-1', 'panel-1']) {
+        queue.enqueue(KEY, message({ ts: `9.${ref}`, dashboardClientRef: ref }));
+        const { id: itemId, epoch } = queue.list(KEY).find((item: any) => item.message.ts === `9.${ref}`);
+        const edit = { sessionKey: KEY, itemId, op: 'edit' as const, epoch, turnEpoch: 0, text: 'Do not.' };
+        expect(await handler.handleDashboardFollowupAction({ ...edit, actorUserId: OWNER })).toEqual({ ok: true });
+      }
+      expect([handler.queuedSend(KEY, 'o-1'), handler.queuedSend(KEY, 'panel-1')]).toEqual([false, true]);
+    });
+
+    it('that waits in the thread’s queue is taken out of it again, and one a turn has is not', async () => {
+      const queue = (handler as any).followupQueue;
+      for (const ref of ['o-1', 'o-2']) queue.enqueue(KEY, message({ ts: `9.${ref}`, dashboardClientRef: ref }));
+      const states = () => queue.list(KEY).map((item: any) => [item.message.dashboardClientRef, item.state]);
+      expect(await handler.recallSend(KEY, 'o-3')).toBe(false);
+      expect(await handler.recallSend(KEY, 'o-2')).toBe(true);
+      expect(queue.claimNext(KEY).ok).toBe(true);
+      expect(await handler.recallSend(KEY, 'o-1')).toBe(false);
+      expect(states()).toEqual([
+        ['o-1', 'claimed'],
+        ['o-2', 'cancelled'],
+      ]);
+    });
+
+    it.each([
+      'failed',
+      'uncertain',
+    ])('that %s is nothing its sender can send once more, and is not said to be taken out', async (state) => {
+      const queue = (handler as any).followupQueue;
+      queue.enqueue(KEY, message({ ts: '9.1', dashboardClientRef: 'o-1' }));
+      const row = () => queue.list(KEY)[0];
+      queue.claimNext(KEY);
+      queue.markDispatched(KEY, row().id, row().epoch);
+      if (state === 'failed') queue.settle(KEY, row().id, row().epoch, 'failed', 'x');
+      else queue.markInterrupted(KEY, row().id, row().epoch, 'x');
+      const now = () => queue.list(KEY).map((item: any) => item.state);
+      expect(now()).toEqual([state]);
+      expect(await handler.recallSend(KEY, 'o-1')).toBe(false);
+      expect(now()).toEqual(['cancelled']);
+    });
+
+    it.each([
+      ['withdrawn', true],
+      ['unreachable', true],
+      ['already-dequeued', false],
+    ] as const)('that went into the running turn is taken out while the model has not come to it: %s', async (verdict, out) => {
+      const { end } = await startTurn();
+      await handler.handleMessage(message({ ts: '9.1', text: 'Merge it', dashboardClientRef: 'o-1' }), say);
+      await tick();
+      expect(queued()[0].state).toBe('steered');
+      inner.claudeHandler.cancelSteeredMessage = vi.fn(async () => verdict);
+      expect(await handler.recallSend(KEY, 'o-1')).toBe(out);
+      expect(handler.queuedSend(KEY, 'o-1')).toBe(!out);
+      await end();
+    });
+
+    it('that is dropped where nothing else ran is no end of work', async () => {
+      const ends: unknown[] = [];
+      handler.setChainSettledListener((_key, outcome) => ends.push(outcome.result));
+      const passed = vi.fn((_project: string, ref: string) =>
+        ref === 'o-old' ? '승인한 지 하루가 지났습니다' : undefined,
+      );
+      setProjectChats({ passed, gave: () => true } as never);
+      try {
+        await handler.handleMessage(message({ ts: '9.1', dashboardClientRef: 'o-old' }), say);
+        await tick();
+        expect(ends).toEqual([]);
+        await handler.handleMessage(message({ ts: '9.2', dashboardClientRef: 'o-new' }), say);
+        await tick();
+        expect(ends).toEqual(['safe']);
+      } finally {
+        setProjectChats(undefined);
+      }
+    });
+
+    it('that the SDK gave back and the line could not write down is not taken for read: it may still run', async () => {
+      const { end } = await startTurn();
+      await handler.handleMessage(message({ ts: '9.1', text: 'Merge it', dashboardClientRef: 'o-1' }), say);
+      await tick();
+      inner.claudeHandler.cancelSteeredMessage = vi.fn(async () => 'withdrawn');
+      const failing = vi.spyOn((handler as any).followupQueue, 'cancelSteered').mockReturnValue({ ok: false });
+      await expect(handler.recallSend(KEY, 'o-1')).rejects.toThrow();
+      failing.mockRestore();
+      expect(await handler.recallSend(KEY, 'o-1')).toBe(true);
+      await end();
+    });
+
+    it('whose approval passed is not pushed into a turn that runs either: it waits, and is dropped in its turn', async () => {
+      const passed = vi.fn(() => '승인한 지 하루가 지났습니다');
+      const { end } = await startTurn();
+      setProjectChats({ passed, gave: () => true } as never);
+      try {
+        steerTurn.mockClear();
+        await handler.handleMessage(message({ ts: '9.1', text: 'Merge it', dashboardClientRef: 'o-1' }), say);
+        await tick();
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(queued()[0].state).toBe('queued');
+        // Only asked: what becomes of it is written down when its turn comes.
+        expect(passed.mock.calls[0]).toEqual([project.id, 'o-1', true]);
+        await end();
+        await tick();
+      } finally {
+        setProjectChats(undefined);
+      }
+      expect(turn).toHaveBeenCalledTimes(1);
+      expect(told()).toEqual([expect.stringContaining('하루가 지났습니다')]);
+    });
+
+    it('whose approval passed while it waited starts no turn, and the thread says so; any other does', async () => {
+      const passed = vi.fn((_project: string, ref: string) =>
+        ref === 'o-old' ? '승인한 지 하루가 지났습니다' : undefined,
+      );
+      setProjectChats({ passed, gave: () => true } as never);
+      try {
+        for (const ref of ['o-old', 'o-new', 'panel-1']) {
+          await handler.handleMessage(message({ ts: `9.${ref}`, dashboardClientRef: ref }), say);
+          await tick();
+        }
+      } finally {
+        setProjectChats(undefined);
+      }
+      expect(passed.mock.calls).toEqual([
+        [project.id, 'o-old', false],
+        [project.id, 'o-new', false],
+      ]);
+      expect(turn).toHaveBeenCalledTimes(2);
+      expect(told()).toEqual([expect.stringContaining('하루가 지났습니다')]);
+    });
+
+    it('that waited in the line and was not run is not found there as one that arrived: it may go anew', async () => {
+      const passed = vi.fn(() => '그 뒤에 새로 쓴 말을 먼저 읽습니다');
+      const { end } = await startTurn();
+      setProjectChats({ passed, gave: () => true } as never);
+      try {
+        await handler.handleMessage(message({ ts: '9.1', text: 'Merge it', dashboardClientRef: 'o-1' }), say);
+        await tick();
+        expect(handler.queuedSend(KEY, 'o-1')).toBe(true);
+        await end();
+        await tick();
+      } finally {
+        setProjectChats(undefined);
+      }
+      expect(turn).toHaveBeenCalledTimes(1);
+      expect(handler.queuedSend(KEY, 'o-1')).toBe(false);
+      expect((handler as any).followupQueue.list(KEY)).toMatchObject([{ state: 'resolved' }]);
     });
   });
 

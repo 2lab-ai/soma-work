@@ -623,6 +623,7 @@ export class SessionInitializer {
     }
 
     if (isNewSession && event.taskTitle) session.title = event.taskTitle;
+    if (isNewSession && event.forkFrom) session.forkFrom = event.forkFrom;
 
     // Incident ownership is stamped BEFORE anything can query the model, so
     // the restriction is in place for the session's very first turn. Only the

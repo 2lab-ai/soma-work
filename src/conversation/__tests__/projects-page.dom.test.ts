@@ -395,7 +395,7 @@ async function openPage(html: string, pathname: string, hash = ''): Promise<void
     somaThemeNow: () => ({}),
     SOMA_DESIGNS: [],
   };
-  const inside = `${js}\n;return typeof _ch === 'undefined' ? {} : { chat: _ch, paint: chPaint, ts: _ts, sure: confirmDialog };`;
+  const inside = `${js}\n;return typeof _ch === 'undefined' ? {} : { chat: _ch, paint: chPaint, ts: _ts, sure: confirmDialog, spoken: pfSpoken, hear: function (id) { _ntDictation = { host: pfDictationHost(id) }; }, hears: function () { return _ntDictation && _ntDictation.host.id; } };`;
   page = new Function(...Object.keys(globals), inside)(...Object.values(globals));
   push = async (message) => {
     sockets[0].onmessage?.({ data: JSON.stringify(message) });
@@ -420,6 +420,7 @@ const open = (
     hash?: string;
     talks?: Record<string, Json>;
     meGone?: boolean;
+    context?: Json;
   } = {},
 ) => {
   server = { view, memory, context: CONTEXT, reads: [], ...more };
@@ -553,12 +554,23 @@ describe('the project’s chat', () => {
           { taskId: '2', how: 'again' },
           { threadKey: 'C0-9', how: 'new' },
           { taskId: 'gone', how: 'report' },
+          { taskId: '1', how: 'approved' },
+          { taskId: '2', how: 'held' },
+          { taskId: '2', how: 'waiting' },
         ],
       }),
     ]);
-    expect(texts('#ch-posts .ch-chip')).toEqual(['새 작업Task 1진행 중', '이어서Task 2쉬는 중', '새 작업시작하는 중']);
+    expect(texts('#ch-posts .ch-chip')).toEqual([
+      '새 작업Task 1진행 중',
+      '이어서Task 2쉬는 중',
+      '새 작업시작하는 중',
+      '승인 전달Task 1진행 중',
+      '앞 병합 뒤 전달Task 2쉬는 중',
+      '새 말에 답한 뒤 전달Task 2쉬는 중',
+    ]);
     await newView(viewOf([task('1', 'answer', { note: 'question' }), task('2', 'resting')]));
     expect(texts('#ch-posts .ch-chip')[0]).toBe('새 작업Task 1질문');
+    expect(all('#ch-posts .ch-line')).toEqual([]);
     $('#ch-posts .ch-chip').click();
     expect([shown('#ts-talk'), $('#ts-name').textContent]).toEqual([true, 'Task 1']);
     expect(shown('#ch-posts')).toBe(true);
@@ -591,6 +603,11 @@ describe('the project’s chat', () => {
     expect(lines()[0]).toBe('앞의 말에 답한 뒤 이어서 답합니다');
     await chat([mine('u1', { state: 'failed', error: 'llmux가 답하지 않습니다' })]);
     expect(lines()).toEqual(['llmux가 답하지 않습니다 다시 묻기']);
+    await chat([mine('u1', { state: 'failed', holdsUp: true })]);
+    expect(lines()[1]).toContain('다시 승인할 때까지');
+    // Cut short it was answered, and can be asked again all the same.
+    await chat([mine('u1', { state: 'answered', holdsUp: true })]);
+    expect(lines()).toEqual([expect.stringMatching(/다시 승인할 때까지.*다시 묻기$/)]);
     // Someone else's is theirs to ask again: it is answered on their account.
     await chat([mine('u1', { state: 'failed', mine: undefined })]);
     expect(all('[data-act="chAgain"]')).toEqual([]);
@@ -1550,6 +1567,46 @@ describe('a task beside the chat', () => {
     await open(viewOf([task('t1', 'running', row)]), memoryOf(), { hash: '#task=t1', talks: { t1: talk } });
   };
 
+  it('a microphone that writes into a field is off as soon as that field is not seen', async () => {
+    const mic = () => page as unknown as { hear(id: string): void; hears(): string | null };
+    const write = (words: string) => {
+      ($('#ts-composer') as unknown as { value: string }).value = words;
+    };
+    await openOne({ posts: [asked('a')] });
+    write('so far');
+    mic().hear('ts');
+    $('#ts-card').click();
+    expect(mic().hears()).toBeNull();
+    expect($('#ts-composer').value).toBe('so far');
+    const win = dom.window as unknown as { matchMedia: (query: string) => object };
+    const asks = vi.spyOn(win, 'matchMedia');
+    asks.mockImplementation((query) => ({ matches: query.includes('max-width'), addEventListener: () => {} }));
+    try {
+      await open(viewOf([task('t1', 'running')]));
+      mic().hear('ch');
+      click('#pp-tab-tasks');
+      expect(mic().hears()).toBeNull();
+      click('#pp-tab-chat');
+      mic().hear('ch');
+      click('#pp-tab-chat');
+      expect(mic().hears()).toBe('ch');
+    } finally {
+      asks.mockRestore();
+    }
+  });
+
+  it('a note is this person’s own word when it was spoken on this page, and not when it was attached', async () => {
+    await openOne({ posts: [] });
+    const { spoken } = page as unknown as { spoken(file: object): boolean };
+    const file = () => ({ name: 'voice-20270101-120000.m4a', lastModified: Date.now() + 5 });
+    const [made, attached] = [file(), file()];
+    for (const detail of [{ state: 'start' }, { state: 'stop', file: made }]) {
+      $('#ch-composer').dispatchEvent(new dom.CustomEvent('ui-record', { bubbles: true, detail }));
+    }
+    // By the file itself: a name and a time anybody can give.
+    expect([spoken(made), spoken(attached)]).toEqual([true, false]);
+  });
+
   it('is drawn at the press by the page itself: its name, its field and what was read before; no other page is loaded', async () => {
     await open(viewOf([task('t1', 'running'), task('t2', 'resting')]), memoryOf(), {
       talks: { t1: { posts: [asked('a'), said('b')], working: true, stops: true } },
@@ -1678,6 +1735,339 @@ describe('a task beside the chat', () => {
     click('.pt-title');
     await flush();
     expect(posts()).toEqual(['KimGo on']);
+  });
+
+  it('a request stands in the chat with the buttons of its task, and is answered there', async () => {
+    const choices = [
+      { id: '1', label: 'Yes' },
+      { id: '2', label: 'No' },
+    ];
+    const question = (text: string) => ({ type: 'user_choice', question: text, choices });
+    const ask = (id: string, text: string) => ({
+      taskId: id,
+      sessionKey: `C0PRIVATE-${id}`,
+      ask: { kind: 'question', question: question(text), seen: `q-${id}` },
+    });
+    const permit = {
+      taskId: 't3',
+      sessionKey: 'C0PRIVATE-t3',
+      ask: { kind: 'permission', approvalId: 'approval_1', tool: 'Bash', mine: true, advice: 'approve' },
+    };
+    await open(viewOf([task('t1', 'answer'), task('t2', 'answer'), task('t3', 'answer')]), memoryOf(), {
+      chat: { posts: [], more: false, requests: [ask('t1', 'Merge it?'), ask('t2', 'Deploy it?'), permit] },
+    });
+    await flush();
+    expect(texts('#ch-asks h3')).toEqual(['Merge it?', 'Deploy it?', 'Bash 실행을 승인할까요?']);
+    expect($('#ch-asks pre').textContent).toBe('rm -r build');
+    // Each button answers the request it stands in.
+    $('[data-asks="t2"] .ts-choice[data-id="2"]').click();
+    expect(last()).toMatchObject({
+      url: '/api/dashboard/session/C0PRIVATE-t2/answer-choice',
+      body: { choiceId: '2', label: 'No', question: 'Deploy it?', seen: 'q-t2' },
+    });
+    const own = $('[data-asks="t1"] [data-own="one"]');
+    own.value = 'after the tests';
+    own.dispatchEvent(new dom.Event('input', { bubbles: true }));
+    $('[data-asks="t1"] .pj-actions [data-act="tsChoose"]').click();
+    expect(last()).toMatchObject({
+      url: '/api/dashboard/session/C0PRIVATE-t1/answer-choice',
+      body: { label: 'after the tests' },
+    });
+    $('[data-asks="t3"] [data-decision="approve"]').click();
+    await flush();
+    expect(last()).toMatchObject({
+      url: '/api/dashboard/session/C0PRIVATE-t3/permission',
+      body: { approvalId: 'approval_1', decision: 'approve' },
+    });
+    // Answered, it goes; what is typed for another one stays.
+    server.chat = { posts: [], more: false, requests: [ask('t1', 'Merge it?')] };
+    await last().answer(200, { ok: true });
+    expect(texts('#ch-asks h3')).toEqual(['Merge it?']);
+    expect($('[data-asks="t1"] [data-own="one"]').value).toBe('after the tests');
+    await push({ type: 'chat', chat: { posts: [], more: false } });
+    expect(shown('#ch-asks')).toBe(false);
+  });
+
+  it('a plan is started and a goal is given up in the chat itself, by the numbers that were on the screen', async () => {
+    const plan = { kind: 'card', what: 'plan', revision: 3, about: 'Paint the door', may: true };
+    const goal = {
+      kind: 'card',
+      what: 'goal',
+      goalId: 'g1',
+      decisionId: 'd1',
+      about: 'Ship it',
+      why: 'No tests yet',
+      may: true,
+    };
+    const byHand = { kind: 'card', what: 'user-action' };
+    const request = (taskId: string, ask: object) => ({ taskId, sessionKey: `C0PRIVATE-${taskId}`, ask });
+    await open(viewOf([task('t1', 'answer'), task('t2', 'answer'), task('t3', 'answer')]), memoryOf(), {
+      chat: { posts: [], more: false, requests: [request('t1', plan), request('t2', goal), request('t3', byHand)] },
+    });
+    await flush();
+    expect(texts('#ch-asks h3').slice(0, 2)).toEqual(['이 계획대로 시작할까요?', '목표를 계속할까요?']);
+    expect($('[data-asks="t1"]').textContent).toContain('Paint the door');
+    expect($('[data-asks="t2"]').textContent).toContain('No tests yet');
+    expect(attr('[data-asks="t1"] p a', 'href')).toBe('/dashboard/plan/C0PRIVATE-t1');
+    expect(all('#ch-asks [data-act="tsCard"]')).toHaveLength(1);
+    $('[data-asks="t1"] [data-decision="start"]').click();
+    expect(last()).toMatchObject({
+      url: '/api/dashboard/session/C0PRIVATE-t1/plan',
+      body: { decision: 'start', revision: 3 },
+    });
+    $('[data-asks="t2"] [data-decision="cancel"]').click();
+    expect(last()).toMatchObject({
+      url: '/api/dashboard/session/C0PRIVATE-t2/goal-decision',
+      body: { goalId: 'g1', decisionId: 'd1', decision: 'cancel' },
+    });
+  });
+
+  it('another plan of the same task is another request: nothing of the one before stays in its row', async () => {
+    const plan = (revision: number) => ({
+      taskId: 't1',
+      sessionKey: 'C0PRIVATE-t1',
+      ask: { kind: 'card', what: 'plan', revision, about: `Plan ${revision}`, may: true },
+    });
+    await open(viewOf([task('t1', 'answer')]), memoryOf(), {
+      chat: { posts: [], more: false, requests: [plan(1)] },
+    });
+    await flush();
+    const start = () => $('[data-asks="t1"] [data-decision="start"]');
+    start().focus();
+    const before = start();
+    await push({ type: 'chat', chat: { posts: [], more: false, requests: [plan(2)] } });
+    expect(start()).not.toBe(before);
+    expect(dom.document.activeElement).not.toBe(start());
+  });
+
+  it('a recording stops when its field goes out of sight or shuts', async () => {
+    await open(viewOf([task('t1', 'running')]), memoryOf(), { hash: '#task=t1', talks: { t1: { posts: [] } } });
+    const record = (id: string, state: string) =>
+      $(id).dispatchEvent(new dom.CustomEvent('ui-record', { bubbles: true, detail: { state } }));
+    const cancels = ['#ts-composer', '#ch-composer'].map((id) => {
+      const cancel = vi.fn(() => record(id, 'stop'));
+      Object.assign($(id), { cancelRecording: cancel });
+      return cancel;
+    });
+    // The card covers the task's field.
+    record('#ts-composer', 'start');
+    $('#ts-card').click();
+    expect(cancels.map((cancel) => cancel.mock.calls.length)).toEqual([1, 0]);
+    record('#ch-composer', 'start');
+    await newView(viewOf([task('t1', 'running')], { status: 'archived' }));
+    expect(cancels.map((cancel) => cancel.mock.calls.length)).toEqual([1, 1]);
+  });
+
+  it('a request that is answered hands the focus to no other request’s button', async () => {
+    const permit = (id: string) => ({
+      taskId: id,
+      sessionKey: `C0PRIVATE-${id}`,
+      ask: { kind: 'permission', approvalId: `approval_${id}`, tool: 'Bash', mine: true, advice: 'approve' },
+    });
+    await open(viewOf([task('t1', 'answer'), task('t2', 'answer')]), memoryOf(), {
+      chat: { posts: [], more: false, requests: [permit('t1'), permit('t2')] },
+    });
+    await flush();
+    const yes = (id: string) => $(`[data-asks="${id}"] [data-decision="approve"]`);
+    yes('t1').focus();
+    expect(dom.document.activeElement).toBe(yes('t1'));
+    await push({ type: 'chat', chat: { posts: [], more: false, requests: [permit('t2')] } });
+    expect(yes('t2')).toBeTruthy();
+    expect(dom.document.activeElement).toBe($('#ch-scroll'));
+  });
+
+  it('what it did and what it offers: a yes and a no for who may, and nothing to press once it is over', async () => {
+    const act = (id: string, over: Json) => ({
+      id,
+      act: 'close',
+      name: '작업 종료',
+      tasks: [{ taskId: 't1', title: 'Paint <b>' }],
+      because: 'It is over.',
+      state: 'done',
+      ...over,
+    });
+    const chat = (state: Json) => ({
+      more: false,
+      posts: [
+        {
+          id: 'a1',
+          at: 1,
+          by: 'project',
+          text: '',
+          acts: [
+            act('x-1', { said: { words: '종료해', at: 1 } }),
+            act('x-2', {
+              act: 'take_in',
+              name: '프로젝트에 추가',
+              tasks: [{ title: 'One' }, { title: 'Two' }],
+              ...state,
+            }),
+          ],
+        },
+      ],
+    });
+    await open(viewOf([task('t1', 'running')]), memoryOf(), { chat: chat({ state: 'open', may: true }) });
+    await flush();
+    expect(texts('.ch-act strong')).toEqual(['작업 종료', '2개 작업을 프로젝트에 추가할까요?']);
+    expect(texts('.ch-act-why')).toEqual(['시킨 말: “종료해”', 'It is over.']);
+    expect(texts('.ch-act-tasks li')).toEqual(['Paint <b>', 'One', 'Two']);
+    expect(texts('.ch-act-btns button')).toEqual(['추가하기', '안 함']);
+    $('[data-fk="yes:x-2"]').click();
+    expect(last()).toMatchObject({ url: '/api/projects/prj_1/chat/acts/x-2', body: { yes: true } });
+    await last().answer(409, { error: 'busy' });
+    $('[data-fk="no:x-2"]').click();
+    expect(last().body).toEqual({ yes: false });
+    server.chat = chat({ state: 'declined' });
+    await last().answer(200, { ok: true });
+    await flush();
+    expect(all('.ch-act-btns')).toEqual([]);
+    expect(texts('.ch-act').join()).toContain('하지 않기로 했습니다');
+  });
+
+  it('what they may say next stands in grey, and Tab writes it into the empty field', async () => {
+    const chat = { more: false, posts: [{ id: 'a1', at: 1, by: 'project', text: 'Done.' }], next: '머지하고 배포해' };
+    await open(viewOf([]), memoryOf(), { chat });
+    await flush();
+    const box = $('#ch-composer') as El & { data: { placeholder?: string } };
+    expect(box.data.placeholder).toBe('머지하고 배포해');
+    const area = dom.document as unknown as { createElement(name: string): El };
+    const field = area.createElement('textarea');
+    (box as unknown as { appendChild(el: El): void }).appendChild(field);
+    const tab = (init: object = {}) =>
+      !field.dispatchEvent(
+        new dom.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, composed: true, ...init }),
+      );
+    // Back is back, and what is written is theirs.
+    expect(tab({ shiftKey: true })).toBe(false);
+    box.value = 'mine';
+    expect(tab()).toBe(false);
+    expect(box.value).toBe('mine');
+    box.value = '';
+    expect(tab()).toBe(true);
+    expect(box.value).toBe('머지하고 배포해');
+    expect(writes.filter(({ method }) => method === 'POST')).toEqual([]);
+    // While it answers there is none.
+    box.value = '';
+    await push({ type: 'chat', chat: { ...chat, busy: { turn: 't', kind: 'person', at: 1 } } });
+    expect(box.data.placeholder).not.toBe('머지하고 배포해');
+    // Nor in a field that nobody may write in any more.
+    await push({ type: 'chat', chat });
+    expect(box.data.placeholder).toBe('머지하고 배포해');
+    await push({ type: 'view', view: viewOf([], { status: 'archived' }) });
+    expect(tab()).toBe(false);
+    expect(box.value).toBe('');
+  });
+
+  it('a task is switched between the models it can take, and one that waits for the conversation to shrink says so', async () => {
+    const own = { nickname: 'claude-own-1', model: 'claude-own-1', label: 'Own' };
+    await open(viewOf([task('t1', 'resting')]), memoryOf(), {
+      hash: '#task=t1',
+      talks: { t1: { posts: [asked('a')], model: 'opus', effort: 'high', switches: true } },
+      context: { ...CONTEXT, models: [own, ...CONTEXT.models] },
+    });
+    await flush();
+    const names = (id: string) => ($(id) as unknown as { data: { models: Json[] } }).data.models.map(({ id: n }) => n);
+    expect(names('#ch-picker')).toEqual(['claude-own-1', 'opus', 'haiku']);
+    expect(names('#ts-picker')).toEqual(['opus', 'haiku']);
+    $('#ts-picker').dispatchEvent(
+      new dom.CustomEvent('ui-change', { cancelable: true, detail: { changed: 'model', model: 'haiku' } }),
+    );
+    expect(last()).toMatchObject({ body: { model: 'haiku' } });
+    await last().answer(200, { ok: true, result: { status: 'compacting', nickname: 'haiku' } });
+    await flush();
+    expect(toasts()).toContain('대화를 압축한 뒤 모델을 바꿉니다');
+  });
+
+  it('what is written right after another model was picked goes once that is saved, in both fields', async () => {
+    await open(viewOf([task('t1', 'resting')]), memoryOf(), {
+      hash: '#task=t1',
+      talks: { t1: { posts: [asked('a')], model: 'opus', effort: 'high', switches: true } },
+      chat: { posts: [], more: false },
+    });
+    await flush();
+    $('#ts-picker').dispatchEvent(
+      new dom.CustomEvent('ui-change', { cancelable: true, detail: { changed: 'model', model: 'haiku' } }),
+    );
+    const saving = last();
+    expect(saving.body).toEqual({ model: 'haiku' });
+    await write('Go on');
+    expect(last()).toBe(saving);
+    await saving.answer(200, { ok: true, result: { status: 'ok' } });
+    await flush();
+    expect(last()).toMatchObject({ body: { message: 'Go on' } });
+  });
+
+  it('the chat’s model and effort are changed at the field, by the project’s owner', async () => {
+    await open(viewOf([]), memoryOf(), { chat: { posts: [], more: false } });
+    await flush();
+    const picker = $('#ch-picker') as El & { data: { value: Json; models: Json[]; disabled?: string } };
+    expect(picker.hidden).toBe(false);
+    expect(picker.data.disabled).toBeUndefined();
+    const nickname = picker.data.models[0].id;
+    picker.dispatchEvent(
+      new dom.CustomEvent('ui-change', { cancelable: true, detail: { changed: 'model', model: nickname } }),
+    );
+    await flush();
+    expect(last()).toMatchObject({
+      method: 'PATCH',
+      url: '/api/projects/prj_1',
+      body: { patch: { chatModel: nickname } },
+    });
+    expect(picker.data.value.model).toBe(nickname);
+  });
+
+  it('a picture in the chat opens large, and nothing goes to the field before something is marked', async () => {
+    const file = { id: 'f-1', name: 'shot.png', mimetype: 'image/png', size: 1 };
+    const chat = {
+      more: false,
+      posts: [{ id: 'u1', at: 1, by: 'person', text: '', state: 'answered', files: [file] }],
+    };
+    await open(viewOf([]), memoryOf(), { chat });
+    await flush();
+    $('.ch-picture').click();
+    expect($('#im-img').getAttribute('src')).toBe('/api/projects/prj_1/chat/files/f-1');
+    expect($('#im-put').disabled).toBe(true);
+  });
+
+  it('what the project answered by itself is one quiet line that opens, and results are under the post', async () => {
+    const decided = (what: string, more: Json = {}) => ({
+      taskId: 't1',
+      kind: 'question',
+      what,
+      answer: 'blue',
+      because: 'The logo is blue.',
+      at: 1,
+      state: 'done',
+      ...more,
+    });
+    const post = (id: string, more: Json) => ({ id, at: 1, by: 'project', text: '', ...more });
+    const chat = {
+      more: false,
+      posts: [
+        post('a1', { decided: [decided('Colour?')] }),
+        post('a2', {
+          decided: [decided('Bash', { kind: 'permission', answer: 'approve', said: { words: '배포해', at: 1 } })],
+        }),
+        post('a3', {
+          text: 'Done.',
+          results: [
+            { taskId: 't1', kind: 'pr', title: 'The fix', url: 'https://github.com/o/r/pull/1', state: 'merged' },
+            { taskId: 't1', kind: 'image', title: 'Shot', artifact: { id: 'f 1', conversationId: 'c1' } },
+            { taskId: 't1', kind: 'link', title: 'Bad', url: 'javascript:alert(1)' },
+          ],
+        }),
+      ],
+    };
+    await open(viewOf([task('t1', 'running')]), memoryOf(), { chat });
+    await flush();
+    expect(all('#ch-posts > li')).toHaveLength(2);
+    expect(texts('.ch-decided summary')).toEqual(['작업의 요청 2건을 대신 처리했습니다']);
+    expect(texts('.ch-decided li')).toEqual([
+      'Task t1Colour?질문에 답했습니다: blueThe logo is blue.',
+      'Task t1Bash실행을 승인했습니다시킨 말: “배포해”',
+    ]);
+    expect(texts('.ch-made')).toEqual(['PRThe fix병합됨', '그림Shot']);
+    expect($('.ch-made img').getAttribute('src')).toBe('/api/dashboard/session/c1/artifacts/f%201/content');
   });
 
   it('a question is answered with a press, and a form only when it is whole', async () => {
@@ -2601,7 +2991,10 @@ describe('a task beside the chat', () => {
   it('what people and tasks wrote is text, and what the project added is apart from the person’s words', async () => {
     const evil = '<img src=x onerror=alert(1)>';
     await openOne({
-      posts: [asked('a', { text: evil, name: evil, fromChat: true, added: evil }), said('b', { text: evil })],
+      posts: [
+        asked('a', { text: evil, name: evil, fromChat: true, approved: `yes ${evil}`, added: evil }),
+        said('b', { text: evil }),
+      ],
       ask: {
         kind: 'question',
         question: { type: 'user_choice', question: evil, choices: [{ id: evil, label: evil }] },
@@ -2609,7 +3002,7 @@ describe('a task beside the chat', () => {
     });
     expect(all('#ts img')).toEqual([]);
     expect($('#ts-posts .ch-say').textContent).toBe(evil);
-    expect($('#ts-posts .ts-added p').textContent).toBe(evil);
+    expect(texts('#ts-posts .ts-added p')).toEqual([`yes ${evil}`, evil]);
     expect($('#ts-posts .ch-who').textContent).toContain('프로젝트 채팅에서');
   });
 
@@ -3011,6 +3404,36 @@ describe('what stands beside the chat', () => {
       resize(320, 100);
       fold.resized('ch-scroll');
       expect(list.scrollTop).toBe(250);
+    });
+  });
+
+  it('a request that is read under the posts stays at the top when the page is turned, and is not taken for the next', async () => {
+    await folding(async (fold) => {
+      await open();
+      const { list, at, resize, scrolled } = laidOut();
+      $('#ch-asks').innerHTML = '<li data-k="r1"></li><li data-k="r2"></li>';
+      $('#ch-asks').hidden = false;
+      // Two of them under the nine posts, each as high as four.
+      const most = () => 17 * at.post - at.tall;
+      Object.defineProperty(list, 'scrollHeight', { configurable: true, get: () => 17 * at.post });
+      Object.defineProperty(list, 'scrollTop', {
+        configurable: true,
+        get: () => Math.min(at.top, most()),
+        set: (to: number) => (at.top = Math.max(0, Math.min(to, most()))),
+      });
+      all('#ch-asks > li').forEach((li, i) => {
+        li.getBoundingClientRect = () => {
+          const top = (9 + 4 * i) * at.post - at.top;
+          return { top, bottom: top + 4 * at.post, height: 4 * at.post };
+        };
+      });
+      fold.resized('ch-scroll');
+      list.scrollTop = 1000;
+      scrolled();
+      resize(320, 200);
+      at.top = 1000;
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(2000);
     });
   });
 

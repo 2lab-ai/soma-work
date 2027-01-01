@@ -57,6 +57,11 @@ export interface PendingApproval {
   thread_ts?: string;
   user?: string;
   created_at: number;
+  /**
+   * Permission prompts: `false` while its card is on its way to Slack. Should that fail the call is turned down, whatever
+   * was answered by then: only a person's press counts so early. Absent: an older record.
+   */
+  posted?: boolean;
   expires_at: number;
   /**
    * Overridable dangerous-rule ids matched by this approval request.

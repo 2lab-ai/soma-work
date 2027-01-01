@@ -22,6 +22,9 @@ vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({
   })),
 }));
 
+const { stageForkMock } = vi.hoisted(() => ({ stageForkMock: vi.fn(async () => {}) }));
+vi.mock('../session/task-fork', async (original) => ({ ...(await original<object>()), stageFork: stageForkMock }));
+
 import { decodeContextAnchor, encodeContextAnchor, turnStartAnchor } from '@soma/slack/context-anchor';
 import { ClaudeHandler } from '../claude-handler';
 import type { McpManager } from '../mcp-manager';
@@ -320,5 +323,67 @@ describe('ClaudeHandler — context rollback', () => {
     await drain(handler, session);
     expect(queryMock.mock.calls).toHaveLength(2);
     expect(queryMock.mock.calls[1][0].options.resumeSessionAt).toBeUndefined();
+  });
+
+  it('a copy of a task goes on from the other one’s conversation, once, as a session of its own', async () => {
+    const from = { sessionId: 'b1b2c3d4-0000-4000-8000-000000000002', uuid: U(5) };
+    const session: any = { ownerId: 'U1', channelId: 'C1', threadTs: '1.1', forkFrom: from };
+    installTurn((opening) => opened(opening, 10));
+    const handler = new ClaudeHandler({ getPluginManager: () => null } as unknown as McpManager);
+    await drain(handler, session);
+    expect(stageForkMock).toHaveBeenCalledWith(from, expect.any(String));
+    expect(queryMock.mock.calls[0][0].options).toMatchObject({
+      resume: from.sessionId,
+      forkSession: true,
+      resumeSessionAt: U(5),
+    });
+    expect(session.sessionId).toBe(SID);
+    expect(session.forkFrom).toBeUndefined();
+    installTurn((opening) => opened(opening, 11));
+    await drain(handler, session);
+    expect(queryMock.mock.calls[1][0].options).not.toHaveProperty('forkSession');
+  });
+
+  it('a copy whose first turn did not open brings what it was made for with the next one', async () => {
+    const from = {
+      sessionId: 'b1b2c3d4-0000-4000-8000-000000000002',
+      uuid: U(5),
+      opening: 'Try it without deploying.',
+    };
+    const session: any = { ownerId: 'U1', channelId: 'C1', threadTs: '1.1', forkFrom: from };
+    let given: unknown;
+    queryMock.mockImplementationOnce(({ prompt }: any) => {
+      const read = (async function* () {
+        for await (const each of prompt) {
+          given = each;
+          break;
+        }
+        throw new Error('exited with code 1');
+      })();
+      return Object.assign(read, { close: vi.fn(), interrupt: vi.fn() });
+    });
+    const handler = new ClaudeHandler({ getPluginManager: () => null } as unknown as McpManager);
+    await drain(handler, session).catch(() => {});
+    expect(JSON.stringify(given)).toMatch(/Try it without deploying\.\\n\\n/);
+    expect(session.forkFrom.opening).toBe('Try it without deploying.');
+  });
+
+  it('a first turn that has what it was made for somewhere in it does not get it twice', async () => {
+    const from = { sessionId: 'b1b2c3d4-0000-4000-8000-000000000002', uuid: U(5), opening: 'h' };
+    const session: any = { ownerId: 'U1', channelId: 'C1', threadTs: '1.1', forkFrom: from };
+    let given: unknown;
+    queryMock.mockImplementationOnce(({ prompt }: any) => {
+      const read = (async function* () {
+        for await (const each of prompt) {
+          given = each;
+          break;
+        }
+        throw new Error('exited with code 1');
+      })();
+      return Object.assign(read, { close: vi.fn(), interrupt: vi.fn() });
+    });
+    const handler = new ClaudeHandler({ getPluginManager: () => null } as unknown as McpManager);
+    await drain(handler, session).catch(() => {});
+    expect(JSON.stringify(given)).not.toContain('h\\n\\nhi');
   });
 });

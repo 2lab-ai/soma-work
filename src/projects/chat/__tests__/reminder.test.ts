@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { registerDisplayCatalog } from '@soma/common/i18n';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setOpenQuestions } from '../../../slack/asked-question';
 import { translateBlockTree } from '../../../slack/display-translate';
 import { openTestVault, type TestVault } from '../../../test-utils/project-vault';
 import type { Project } from '../../vault';
@@ -144,6 +145,22 @@ describe('it goes', () => {
     expect(JSON.stringify(told)).not.toContain('Which colour?');
   });
 
+  it('of a form that is answered in part by then only the rest', async () => {
+    open = [];
+    const questions = ['Which colour?', 'Which size?'].map((each) => ({ id: each, question: each, choices: [] }));
+    const question = { type: 'user_choices', question: '', questions };
+    const pendingChoice = { turnId: 'q1', kind: 'multi', formIds: ['f2'], question };
+    asked = { activityState: 'waiting', actionPanel: { pendingChoice } };
+    setOpenQuestions((_session, all) => all.filter(({ id }) => id === 'Which size?'));
+    try {
+      await host(() => true).remind(project, OWNER, [asks()]);
+    } finally {
+      setOpenQuestions(undefined);
+    }
+    expect(JSON.stringify(told)).toContain('Which size?');
+    expect(JSON.stringify(told)).not.toContain('Which colour?');
+  });
+
   it('nor another question that has taken its place, nor anything of a project that was put away', async () => {
     open = [];
     const pendingChoice = {
@@ -152,10 +169,10 @@ describe('it goes', () => {
       question: { type: 'user_choice', question: 'Next?', choices: [] },
     };
     asked = { activityState: 'waiting', actionPanel: { pendingChoice } };
-    await host(() => true).remind(project, OWNER, [asks({ at: 1 })]);
-    await host(() => true).remind(project, OWNER, [asks({ at: 2 })], () => false);
+    await host(() => true).remind(project, OWNER, [asks({ wait: 'q1@1', at: 1 })]);
+    await host(() => true).remind(project, OWNER, [asks({ wait: 'q1@2', at: 2 })], () => false);
     expect(told).toEqual([]);
-    await host(() => true).remind(project, OWNER, [asks({ at: 2 })]);
+    await host(() => true).remind(project, OWNER, [asks({ wait: 'q1@2', at: 2 })]);
     expect(told).toHaveLength(1);
   });
 

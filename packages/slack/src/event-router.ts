@@ -368,6 +368,7 @@ export const HOST_ONLY_EVENT_FIELDS = [
   'meantFor',
   'projectId',
   'taskTitle',
+  'forkFrom',
   'cron',
   'saidBy',
 ] as const;

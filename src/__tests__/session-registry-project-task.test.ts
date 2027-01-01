@@ -213,7 +213,7 @@ describe('SessionRegistry — a project’s task', () => {
 
   it('a new conversation of the same task stays in the project and reads it anew', () => {
     const { session, taskId } = task('300.002');
-    session.projectPrompt = { userRevision: '1.0', text: 'ORBITAL-LANTERN block' };
+    session.projectPrompt = { projectId: 'p1', userRevision: '1.0', text: 'ORBITAL-LANTERN block' };
     expect(registry.resetSessionContext(CHANNEL, '300.002')).toBe(true);
     expect(session.projectPrompt).toBeUndefined();
     expect(session.taskId).toBe(taskId);
@@ -222,7 +222,7 @@ describe('SessionRegistry — a project’s task', () => {
 
   it('what its prompt said of the project is in neither the saved sessions nor the archive', () => {
     const { session, key } = task('300.003');
-    session.projectPrompt = { userRevision: '1.0', text: 'ORBITAL-LANTERN block' };
+    session.projectPrompt = { projectId: 'p1', userRevision: '1.0', text: 'ORBITAL-LANTERN block' };
     session.systemPrompt = 'You are…\nORBITAL-LANTERN block';
     registry.saveSessions();
     expect(fs.readFileSync(SESSIONS_FILE, 'utf8')).toContain('sdk-300.003');

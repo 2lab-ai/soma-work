@@ -30,7 +30,11 @@ vi.mock('../viewer', () => ({
   renderConversationListPage: vi.fn().mockReturnValue('<html></html>'),
   renderConversationViewPage: vi.fn().mockReturnValue('<html></html>'),
 }));
+const { heard } = vi.hoisted(() => ({ heard: vi.fn(async (): Promise<string | undefined> => undefined) }));
+vi.mock('../../a2t/voice-note', () => ({ saidInVoiceNote: heard }));
 vi.mock('../../session-archive', () => ({ getArchiveStore: () => ({ listRecent: () => [] }) }));
+
+import { ownWords } from '../../projects/chat/approvals';
 
 const OWNER = 'U0OWNER1';
 const OTHER = 'U0OTHER1';
@@ -51,6 +55,7 @@ describe('a project’s chat', () => {
   let think: Host['think'];
   let leave: ReturnType<Host['leaveFor']>;
   let started: import('../../projects/chat/store').ChatOrder[];
+  let waits: Map<string, ReturnType<Host['waitsOf']>>;
   let id = 0;
   const env = { ...process.env };
 
@@ -74,14 +79,26 @@ describe('a project’s chat', () => {
     const { boardsOnce } = await import('../project-views');
     active = await import('../../projects/chat/active');
     const { ProjectChats } = await import('../../projects/chat/service');
+    const { taskNowOf } = await import('../../projects/chat/task-now');
     leave = undefined;
     started = [];
+    waits = new Map();
     think = async () => ({ end: 'done', text: 'Hello.' });
     const host: Host = {
       board: (at) => boardsOnce()(at),
       goesOn: () => false,
-      waitsFor: () => undefined,
-      waitsOf: () => [],
+      waitsFor: (taskId) => waits.get(taskId)?.[0],
+      callOf: async () => undefined,
+      answerCall: async () => ({ ok: true }),
+      now: (task) => taskNowOf(task, undefined),
+      request: async () => ({ ok: true, body: {} }),
+      outside: async () => [],
+      takeIn: async () => ({ ok: true, body: {} }),
+      takeOut: () => ({ ok: true, body: {} }),
+      madeBy: () => [],
+      waitsOf: (taskId) => waits.get(taskId) ?? [],
+      permitsOf: async () => [],
+      permit: async () => undefined,
       lastAnswer: async () => undefined,
       lastSaid: async () => [],
       linkOf: () => '/task',
@@ -90,6 +107,9 @@ describe('a project’s chat', () => {
         return { state: 'sent', threadKey: 'C0WORK-1' };
       },
       sendToTask: async () => ({ state: 'sent' }),
+      recall: () => false,
+      inLine: () => false,
+      pullState: () => undefined,
       findOrder: async () => undefined,
       reopen: async () => ({ ok: false, message: 'no' }),
       leaveFor: () => leave,
@@ -97,6 +117,7 @@ describe('a project’s chat', () => {
       langOf: () => 'ko',
       account: async () => ({ env: {}, model: 'm' }),
       think: (input) => think(input),
+      ask: async () => ({ end: 'failed', text: '' }),
       remind: async () => {},
       reads: () => true,
       changed: (projectId) => active.projectChatChanged(projectId, false),
@@ -226,6 +247,77 @@ describe('a project’s chat', () => {
       expect(chats.chat(project.id).read().posts[2]).toMatchObject({ letInBy: ADMIN });
     });
 
+    it('what they spoke on the page is their word; any other recording is read as what they quote', async () => {
+      heard.mockResolvedValue('Publish the release.\nToday.');
+      const note = { name: 'voice-20270101-120000.m4a', mimetype: 'audio/mp4', data: DOT };
+      await say(OWNER, 'listen', { attachments: [{ ...note, spoken: true }] });
+      await answered(2);
+      await say(OWNER, 'listen', { attachments: [{ ...note, name: 'meeting.m4a' }] });
+      await answered(4);
+      const own = chats
+        .chat(project.id)
+        .read()
+        .posts.filter(({ by }) => by === 'person');
+      expect(own.map(({ text }) => ownWords(text).text)).toEqual(['listen\n\nPublish the release.\nToday.', 'listen']);
+      expect(own[1].text).toBe('listen\n\n> meeting.m4a\n> Publish the release.\n> Today.');
+    });
+
+    it('an approval on its way says that it arrived once it has', async () => {
+      const chat = chats.chat(project.id);
+      const { post } = chat.say({ userId: OWNER, text: 'merge it' });
+      const order = {
+        ...{ key: 'k', runId: 'r#1', rootPostId: post.id, words: 'merge it', userId: OWNER, how: 'again' as const },
+        ...{
+          title: 'T',
+          text: 'x',
+          taskId: 't-1',
+          approval: { quote: 'merge it', at: 1, asOf: post.id, other: ['x'] },
+        },
+      };
+      const { order: made } = chat.beginOrder(order);
+      const turn = chat.startTurn({ kind: 'person', userId: OWNER, postIds: [post.id], eventIds: [] });
+      const tasks = [{ taskId: 't-1', how: 'passing' as const }];
+      chat.endTurn(turn.id, { post: { id: 'a-1', text: 'Passed on.', tasks }, posts: 'answered' });
+      const how = async () =>
+        (await seen(OWNER)).flatMap(({ tasks: each = [] }: any) => each.map((ref: any) => ref.how));
+      test.join(project, 't-1');
+      expect(await how()).toEqual(['passing']);
+      chat.settleOrder(made.id, 'sent');
+      expect(await how()).toEqual(['approved']);
+    });
+
+    it('a spoken word comes before what was written after it, and holds up what goes by earlier ones until it is there', async () => {
+      let heardIt = (_text: string) => {};
+      heard.mockReturnValueOnce(new Promise<string>((resolve) => (heardIt = resolve)));
+      const note = { name: 'voice-20270101-120000.m4a', mimetype: 'audio/mp4', data: DOT, spoken: true };
+      const spoken = say(OWNER, '', { attachments: [note] });
+      await vi.waitFor(() => expect(chats.chat(project.id).hasNewWords()).toBe(true));
+      const typed = say(OWNER, 'No, hold it.');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(chats.chat(project.id).read().posts).toEqual([]);
+      heardIt('Merge it.');
+      await Promise.all([spoken, typed]);
+      const words = chats
+        .chat(project.id)
+        .read()
+        .posts.filter(({ by }) => by === 'person');
+      expect(words.map(({ text }) => text)).toEqual(['Merge it.', 'No, hold it.']);
+      expect(chats.chat(project.id).isAwaiting(OWNER)).toBe(false);
+    });
+
+    it('whoever was taken out of the project while their note was written down has said nothing', async () => {
+      let heardIt = (_text: string) => {};
+      heard.mockReturnValueOnce(new Promise<string>((resolve) => (heardIt = resolve)));
+      const note = { name: 'voice-20270101-120000.m4a', mimetype: 'audio/mp4', data: DOT, spoken: true };
+      const spoken = say(OWNER, '', { attachments: [note] });
+      await vi.waitFor(() => expect(chats.chat(project.id).hasNewWords()).toBe(true));
+      test.vault.setArchived(project.id, true);
+      heardIt('Merge it.');
+      expect((await spoken).status).toBe(409);
+      expect(chats.chat(project.id).read().posts).toEqual([]);
+      expect(chats.chat(project.id).isAwaiting(OWNER)).toBe(false);
+    });
+
     it('a chat of a project they cannot see is a 404, whatever they ask for and however real it is', async () => {
       // A post with a file, a suggestion, one that failed, and a reply that is being written.
       think = async (input) => {
@@ -265,6 +357,25 @@ describe('a project’s chat', () => {
       expect((await call(OWNER, 'GET', `/files/${asked.files[0].id}`)).status).toBe(200);
     });
 
+    it('what was offered to be done with a task they cannot see is not told, not even what it is', async () => {
+      const chat = chats.chat(project.id);
+      const { post } = chat.say({ userId: OWNER, text: 'tidy up' });
+      const turn = chat.startTurn({ kind: 'person', userId: OWNER, postIds: [post.id], eventIds: [] });
+      test.join(project, 't-open');
+      test.join(project, 't-shut', { channelId: 'C0SHUT', title: 'The merger' });
+      const act = (id: string, taskId: string) => ({
+        ...{ id, act: 'close' as const, tasks: [{ taskId, title: taskId }], because: `why ${id}` },
+        ...{ at: 1, state: 'open' as const },
+      });
+      const acts = [act('x-1', 't-open'), act('x-2', 't-shut')];
+      chat.endTurn(turn.id, { post: { id: 'a-1', text: 'Shall I?', acts }, posts: 'answered' });
+      const ids = async (who: string) =>
+        (await seen(who)).flatMap(({ acts: each = [] }: any) => each.map((x: any) => x.id));
+      expect(await ids(OWNER)).toEqual(['x-1', 'x-2']);
+      expect(await ids(OTHER)).toEqual(['x-1']);
+      expect(JSON.stringify(await seen(OTHER))).not.toContain('why x-2');
+    });
+
     it('a post about a task in a private conversation, and its chip, are not sent to them (S12)', async () => {
       test.join(project, 'open1', { channelId: 'C0WORK' });
       test.join(project, 'secret1', { channelId: 'C0SECRET' });
@@ -277,6 +388,9 @@ describe('a project’s chat', () => {
             id: `a-${text}`,
             text,
             tasks: tasks.map((taskId) => ({ taskId, how: 'report' as const })),
+            asked: tasks.flatMap((taskId) =>
+              ['p1', 'p2'].map((id) => ({ id, taskId, kind: 'permission' as const, text: `Bash ${taskId}` })),
+            ),
             suggestions: [
               { id: `s-${text}`, title: 'Go on', context: '', state: 'open', taskId: tasks[tasks.length - 1], ...said },
             ],
@@ -511,5 +625,167 @@ describe('a project’s chat', () => {
     expect(other.of('reply').map(({ reply }) => reply?.text ?? null)).toEqual(other.of('reply').map(() => null));
     own.socket.terminate();
     other.socket.terminate();
+  });
+
+  it('a request that is left to its person comes with the chat, for who may answer it and nobody else', async () => {
+    const key = 'C0WORK-100.000';
+    const question = {
+      type: 'user_choice' as const,
+      question: 'Merge it?',
+      choices: [
+        { id: '1', label: 'Yes' },
+        { id: '2', label: 'No' },
+      ],
+    };
+    const session = {
+      sessionId: 'sid-1',
+      taskId: 'task_1',
+      ownerId: OWNER,
+      channelId: 'C0WORK',
+      threadTs: '100.000',
+      state: 'MAIN',
+      activityState: 'waiting',
+      title: 'Release',
+      lastActivity: new Date(),
+      actionPanel: { channelId: 'C0WORK', userId: OWNER, waitingForChoice: true, pendingQuestion: question },
+    };
+    test.join(project, 'task_1', { sessionKey: key });
+    (await import('../dashboard')).setDashboardSessionAccessor(() => new Map([[key, session]]) as never);
+    const { setTaskSessions } = await import('../../projects/lifecycle');
+    setTaskSessions({ keyOf: (task) => (task === 'task_1' ? key : undefined), halt: () => undefined });
+    waits.set('task_1', [{ kind: 'question', id: 'q1', text: 'Merge it?' }]);
+    think = async () => ({ end: 'done', text: 'NOTHING_NEW' });
+    chats.open(project.id);
+    const requests = async (who: string) => (await call(who, 'GET')).body.requests;
+    // The project has not looked at it yet.
+    expect(await requests(OWNER)).toBeUndefined();
+    chats.look();
+    await vi.waitFor(() => expect([...chats.requests(project.id).keys()]).toEqual(['task_1']), 5_000);
+    expect(await requests(OWNER)).toEqual([
+      { taskId: 'task_1', sessionKey: key, ask: { kind: 'question', question, seen: expect.any(String) } },
+    ]);
+    expect(await requests(OTHER)).toBeUndefined();
+    setTaskSessions(undefined);
+  });
+
+  it('what the project answered, with the words it rests on for who may read them, and what tasks made', async () => {
+    const link = {
+      kind: 'pr' as const,
+      url: 'https://github.com/o/r/pull/1',
+      label: 'o/r#1',
+      state: 'merged' as const,
+    };
+    test.join(project, 'task_1', { links: [link] });
+    test.join(project, 'secret', { channelId: 'G0SECRET' });
+    think = async () => ({ end: 'done', text: 'Hidden.' });
+    await say(OWNER, '배포해');
+    await answered(2);
+    const chat = chats.chat(project.id);
+    const [post] = chat.read().posts;
+    const decided = (taskId: string) => ({
+      taskId,
+      kind: 'permission' as const,
+      what: 'Bash',
+      answer: 'approve',
+      because: 'It runs /srv/secret-place.',
+      asked: OWNER,
+      said: { postId: post.id, words: '배포해', at: 5 },
+      at: 6,
+      state: 'done' as const,
+    });
+    const turn = chat.startTurn({ kind: 'report', userId: OWNER, postIds: [], eventIds: [] });
+    chat.endTurn(turn.id, {
+      posts: 'answered',
+      post: {
+        id: 'a-1',
+        text: '',
+        decided: [decided('task_1'), decided('secret')],
+        results: [{ taskId: 'task_1', kind: 'pr', title: 'The fix', url: link.url }],
+      },
+    });
+    const last = async (who: string) => (await seen(who)).slice(-1)[0];
+    expect(await last(OTHER)).toMatchObject({
+      decided: [{ taskId: 'task_1', what: 'Bash', said: { at: 5, words: '배포해' } }],
+      results: [{ title: 'The fix', url: link.url, state: 'merged' }],
+    });
+    expect((await last(OTHER)).decided).toHaveLength(1);
+    // What a command would run is for whoever was asked about it, and so is what may tell of it.
+    expect(JSON.stringify(await last(OTHER))).not.toContain('/srv/secret-place');
+    expect((await last(OWNER)).decided[0].because).toContain('/srv/secret-place');
+    // Where they wrote it is not for the other one.
+    chat.read().posts[0].about = ['secret'];
+    expect((await last(OTHER)).decided[0].said).toEqual({ at: 5 });
+    expect((await last(OWNER)).decided).toHaveLength(2);
+  });
+
+  describe('what the project offers to do (O29, O30)', () => {
+    const offer = async (act = 'take_out') => {
+      test.vault.join(project.id, {
+        taskId: 'task_1',
+        sessionKey: 'C0WORK-1',
+        channelId: 'C0WORK',
+        ownerId: OWNER,
+        title: 'Paint',
+        request: '',
+        result: '',
+        lastActivityAt: 0,
+        costUsd: 0,
+        links: [],
+      });
+      think = async (input) => {
+        const tool = input.tools.find(({ name }) => name === 'act_on_tasks');
+        await tool?.run({ act, tasks: ['task_1'], because: 'It is other work.' });
+        return { end: 'done', text: '' };
+      };
+      await say(OWNER, 'how is it');
+      await answered(2);
+      return (await seen(OWNER))[1].acts[0];
+    };
+
+    it('whoever may instruct the project says yes or no, once; others see it and cannot', async () => {
+      const act = await offer();
+      expect(act).toMatchObject({
+        act: 'take_out',
+        name: '프로젝트에서 빼기',
+        state: 'open',
+        may: true,
+        tasks: [{ taskId: 'task_1', title: 'Paint' }],
+      });
+      expect((await seen(OTHER))[1].acts[0]).not.toHaveProperty('may');
+      expect((await call(OTHER, 'POST', `/acts/${act.id}`, { yes: true })).status).toBe(409);
+      expect((await call(OWNER, 'POST', `/acts/${act.id}`, {})).status).toBe(400);
+      expect((await call(OWNER, 'POST', `/acts/${act.id}`, { yes: false })).status).toBe(200);
+      expect((await call(OWNER, 'POST', `/acts/${act.id}`, { yes: true })).status).toBe(409);
+      expect((await seen(OWNER))[1].acts[0]).toMatchObject({ state: 'declined', by: expect.any(String) });
+    });
+  });
+
+  describe('the bot asks its own routes for a person', () => {
+    it('with their rights, never an admin’s, and nobody else can say so', async () => {
+      const url = `/api/projects/${project.id}`;
+      expect((await web.requestAs(OWNER, 'GET', url)).status).toBe(200);
+      expect((await web.requestAs(OWNER, 'POST', `${url}/chat`, { requestId: 'req-00000abc', text: 'x' })).status).toBe(
+        200,
+      );
+      const { setDashboardSessionAccessor } = await import('../dashboard');
+      const session = { ownerId: OWNER, channelId: 'C0WORK', threadTs: '1', taskId: 't', lastActivity: new Date() };
+      setDashboardSessionAccessor(() => new Map([['C0WORK-1', session]]) as never);
+      const stop = (who: string) => web.requestAs(who, 'POST', '/api/dashboard/session/C0WORK-1/stop', { task: 't' });
+      expect((await stop(ADMIN)).status).toBe(403);
+      expect((await stop(OTHER)).status).toBe(403);
+      expect((await stop(OWNER)).status).not.toBe(403);
+      // Outside of it a request without a sign-in is nobody's.
+      expect((await inject({ method: 'GET', url })).statusCode).toBe(401);
+    });
+
+    it('never over a connection, whoever is asked for around it', async () => {
+      const { Socket } = await import('node:net');
+      const { actAs, hostActorOf } = await import('../host-actor');
+      const over = (socket: unknown) => actAs(OWNER, async () => hostActorOf({ raw: { socket } } as never));
+      expect(await over({})).toBe(OWNER);
+      expect(await over(new Socket())).toBeUndefined();
+      expect(hostActorOf({ raw: { socket: {} } } as never)).toBeUndefined();
+      expect(() => actAs('', async () => 1)).toThrow();
+    });
   });
 });

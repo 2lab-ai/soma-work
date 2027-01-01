@@ -173,6 +173,64 @@ describe('the answer in the work log (T1)', () => {
     expect(entry.text).toContain('rm -rf ~/work');
   });
 
+  it('records the words of a yes that came through the project’s chat', async () => {
+    const id = await seed();
+    const said = 'go ahead';
+    await answerPermissionPrompt({ approvalId: id, actor: 'U_REQ', decision: 'approve', sessions: sessions(), said });
+    const [, entry] = vi.mocked(recordConversationWorkLog).mock.calls[0];
+    expect(entry).toMatchObject({ permission: { decision: 'approve', by: 'U_REQ' }, chatQuote: said });
+  });
+
+  it('a yes from the chat that is let go of again leaves the prompt to whoever pressed meanwhile', async () => {
+    for (const holds of [false, true]) {
+      const id = await seed();
+      let deny: ReturnType<typeof answerPermissionPrompt> | undefined;
+      const claims = vi.spyOn(sharedStore, 'claimPermissionResponse');
+      const release = sharedStore.releasePermissionClaim.bind(sharedStore);
+      // It lets go only once the press has found the prompt taken.
+      const releases = vi.spyOn(sharedStore, 'releasePermissionClaim').mockImplementation(async (which) => {
+        await vi.waitFor(() => expect(claims).toHaveBeenCalledTimes(2));
+        expect(await claims.mock.results[1].value).toBe(false);
+        return release(which);
+      });
+      // The card is pressed once the chat has the prompt, and before it looks whether its yes still holds.
+      const stands = () => {
+        deny = answerPermissionPrompt({ approvalId: id, actor: 'U_REQ', decision: 'deny' });
+        return holds;
+      };
+      const yes = await answerPermissionPrompt({ approvalId: id, actor: 'U_REQ', decision: 'approve', stands });
+      expect(yes, `${holds}`).toMatchObject(holds ? { ok: true } : { ok: false, reason: 'taken_back' });
+      expect(await deny, `${holds}`).toMatchObject(holds ? { ok: false, reason: 'already_answered' } : { ok: true });
+      claims.mockRestore();
+      releases.mockRestore();
+    }
+  });
+
+  it('a second yes from the chat that came too late does not hide the first from whoever pressed', async () => {
+    const id = await seed();
+    let second: ReturnType<typeof answerPermissionPrompt> | undefined;
+    let deny: ReturnType<typeof answerPermissionPrompt> | undefined;
+    const release = sharedStore.releasePermissionClaim.bind(sharedStore);
+    const claims = vi.spyOn(sharedStore, 'claimPermissionResponse');
+    const releases = vi.spyOn(sharedStore, 'releasePermissionClaim').mockImplementation(async (which) => {
+      // The second has lost, and the card is pressed after that.
+      expect(await second).toMatchObject({ ok: false, reason: 'already_answered' });
+      deny = answerPermissionPrompt({ approvalId: id, actor: 'U_REQ', decision: 'deny' });
+      await vi.waitFor(() => expect(claims).toHaveBeenCalledTimes(3));
+      expect(await claims.mock.results[2].value).toBe(false);
+      return release(which);
+    });
+    const from = { approvalId: id, actor: 'U_REQ', decision: 'approve' as const };
+    const stands = () => {
+      second ??= answerPermissionPrompt({ ...from, stands: () => true });
+      return false;
+    };
+    expect(await answerPermissionPrompt({ ...from, stands })).toMatchObject({ ok: false, reason: 'taken_back' });
+    expect(await deny).toMatchObject({ ok: true });
+    claims.mockRestore();
+    releases.mockRestore();
+  });
+
   it('records a confirmed approve against the AI advice, saying so', async () => {
     const id = await seed({ advice: DENY });
     await answerPermissionPrompt({ approvalId: id, actor: 'U_REQ', decision: 'approve', sessions: sessions() });

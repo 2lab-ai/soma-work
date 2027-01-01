@@ -86,7 +86,7 @@ For work that takes many tasks over days: one chat that hands it out and reports
 - **Say it once.** The project starts the tasks, or continues the one that already has the background.
 - **Hear back in one place.** When tasks finish or need you, it tells you in the same chat.
 - **It remembers.** Every task starts from the project's goal, instructions and memory.
-- **You stay in charge.** It approves nothing for you, and a colleague's request waits until you allow it.
+- **You stay in charge.** It approves nothing by itself. Say "merge it" in the chat, and your approval goes to the task. A colleague's request waits until you allow it.
 
 ▶ [Projects film, 52 s](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-en.mp4) ([Korean UI](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-ko.mp4)), on example data: the replies are scripted and the tasks are stand-ins. **[What projects are and how to try them](docs/misc/guides/projects.md)**. Off by default: send the bot `projects on`.
 

@@ -127,16 +127,25 @@ export function groupOf(task: {
   return { group: links.some(isMergedPr) ? 'done' : 'resting' };
 }
 
+/** How these pull requests stand, as far as the link cache knows; it looks again for the next time. */
+function seenStates(urls: readonly string[]): (ProjectTaskLink['state'] | undefined)[] {
+  warmLinkMetadata(
+    urls.flatMap((url) =>
+      /^https:\/\/github\.com\//i.test(url) ? [{ url, type: 'pr' as const, provider: 'github' as const }] : [],
+    ),
+  );
+  return urls.map((url) => linkStateKey('pr', peekLinkMetadata(url)?.status));
+}
+
+/** `seenStates` of one, whether a card shows it or not. */
+export const pullStateOf = (url: string): string | undefined => seenStates([url])[0];
+
 /** The recorded links with what the link cache knows since; a merge never goes back. */
 function fresh(links: readonly ProjectTaskLink[]): ProjectTaskLink[] {
   const unsettled = links.filter((link) => link.kind === 'pr' && link.state !== 'merged');
-  warmLinkMetadata(
-    unsettled.flatMap(({ url }) =>
-      /^https:\/\/github\.com\//i.test(url) ? [{ url, type: 'pr', provider: 'github' }] : [],
-    ),
-  );
+  const states = seenStates(unsettled.map(({ url }) => url));
   return links.map((link) => {
-    const state = unsettled.includes(link) ? linkStateKey('pr', peekLinkMetadata(link.url)?.status) : undefined;
+    const state = states[unsettled.indexOf(link)];
     return state ? { ...link, state } : link;
   });
 }

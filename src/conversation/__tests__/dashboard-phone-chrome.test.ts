@@ -18,6 +18,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { dictationFn } from '../__fixtures__/dictation-fn';
 
 const TEMPLATE = readFileSync(join(__dirname, '..', 'dashboard.ts'), 'utf-8');
 
@@ -28,7 +29,7 @@ function cook(fragment: string): string {
 }
 function clientFn(name: string): string {
   const start = TEMPLATE.indexOf(`\nfunction ${name}(`);
-  if (start < 0) throw new Error(`client function ${name} not found`);
+  if (start < 0) return dictationFn(name);
   const end = TEMPLATE.indexOf('\n}\n', start);
   return cook(TEMPLATE.slice(start + 1, end + 2));
 }

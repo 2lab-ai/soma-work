@@ -61,7 +61,11 @@ export interface TaskPost {
   mine?: true;
   /** The project's chat sent it: `text` is the person's words, `added` what the project wrote with them. */
   fromChat?: true;
+  /** … and `text` is the project's own: its answer to a question of the task. */
+  decided?: true;
   added?: string;
+  /** What the person approved with these words, as the host wrote it for the task. */
+  approved?: string;
   /** Names of the files that came with it. */
   files?: string[];
   /** The number the page gave it when it sent it: for who sent it. */
@@ -92,7 +96,10 @@ export type TaskAsk =
       others?: number;
     }
   /** It is answered on the task's card. */
-  | { kind: 'card'; what: 'goal' | 'plan' | 'user-action' };
+  /** `about`, `why`: what it is. `may`: the viewer is who decides, and by these numbers the answer names what they saw. */
+  | { kind: 'card'; what: 'goal'; goalId: string; decisionId: string; about: string; why?: string; may?: true }
+  | { kind: 'card'; what: 'plan'; revision: number; about?: string; may?: true }
+  | { kind: 'card'; what: 'user-action' };
 
 type HeldSend = ReturnType<typeof heldSendsOf>[number];
 
@@ -106,6 +113,10 @@ export interface TaskStanding {
   /** The viewer may stop it. */
   stops?: true;
   ask?: TaskAsk;
+  /** What its next turn runs on, and whether the viewer may change it. */
+  model?: string;
+  effort?: string;
+  switches?: true;
   /** What waits in it for the turn that runs, the oldest first. */
   waiting?: {
     ref?: string;
@@ -199,14 +210,32 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean,
     name: (turn.userId ? ownerNameOf(turn.userId) : '') || turn.userName || '',
     ...(turn.userId === viewer.userId ? { mine: true as const } : {}),
     ...(order ? { fromChat: true as const } : {}),
+    ...(order?.decided ? { decided: true as const } : {}),
     ...(order?.added ? { added: order.added } : {}),
+    ...(order?.approved ? { approved: order.approved } : {}),
     ...(turn.attachments?.length ? { files: turn.attachments.map(({ name }) => name) } : {}),
     ...refOf(turn, viewer),
   };
 }
 
-function askOf(live: NonNullable<ReturnType<typeof liveCardOf>>, viewer: ProjectViewer): TaskAsk | undefined {
-  const { card } = live;
+/** What a task asks now, as this viewer gets it, and the session an answer goes to. None: nothing, or it is closed. */
+export function askOfTask(
+  viewer: ProjectViewer,
+  project: Project,
+  taskId: string,
+): { sessionKey: string; ask: TaskAsk } | undefined {
+  const sessionKey = sessionKeyOfTask(taskId);
+  const live = sessionKey ? liveCardOf(sessionKey) : undefined;
+  const ask = live && live.session.trashed !== true ? askOf(live, viewer, project) : undefined;
+  return sessionKey && ask ? { sessionKey, ask } : undefined;
+}
+
+function askOf(
+  live: NonNullable<ReturnType<typeof liveCardOf>>,
+  viewer: ProjectViewer,
+  project: Project,
+): TaskAsk | undefined {
+  const { card, session } = live;
   const permissions = card.pendingPermissions ?? [];
   // The viewer's own first: an older one of someone else's would hide what only the viewer can answer.
   const permission = permissions.find(({ requesterId }) => requesterId === viewer.userId) ?? permissions[0];
@@ -233,8 +262,30 @@ function askOf(live: NonNullable<ReturnType<typeof liveCardOf>>, viewer: Project
         : asked;
     return { kind: 'question', question, seen: questionSeen(live) };
   }
-  if (card.pendingGoalDecision) return { kind: 'card', what: 'goal' };
-  if (card.taskPlan?.state === 'awaiting' && card.activityState !== 'working') return { kind: 'card', what: 'plan' };
+  const { pendingGoalDecision: goal, taskPlan: plan } = card;
+  if (goal) {
+    const { goalId, decisionId, objective, reason, ownerId } = goal;
+    const may = ownerId === viewer.userId ? { may: true as const } : {};
+    return {
+      kind: 'card',
+      what: 'goal',
+      goalId,
+      decisionId,
+      about: objective,
+      ...(reason ? { why: reason } : {}),
+      ...may,
+    };
+  }
+  if (plan?.state === 'awaiting' && card.activityState !== 'working') {
+    const may = projectVault().mayInstruct(project, viewer.userId, session.taskId) ? { may: true as const } : {};
+    return {
+      kind: 'card',
+      what: 'plan',
+      revision: plan.revision,
+      ...(plan.summary ? { about: plan.summary } : {}),
+      ...may,
+    };
+  }
   if (card.activityState !== 'working' && card.userActions?.some(({ status }) => status === 'pending')) {
     return { kind: 'card', what: 'user-action' };
   }
@@ -261,7 +312,7 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
   // Also while it waits for a permission: the board shows it as waiting, but its turn goes on.
   const working = column === 'working' || card.turnBusy === true || session.activityState === 'working';
   const turn = turnOf(key);
-  const ask = askOf(live, viewer);
+  const ask = askOf(live, viewer, project);
   const waiting: NonNullable<TaskStanding['waiting']> = (card.followups?.items ?? []).map(
     ({ clientRef, text, state, files, authorId = session.ownerId }) => ({
       ...(clientRef && authorId === viewer.userId ? { ref: clientRef } : {}),
@@ -289,6 +340,9 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
     ...(working ? { working: true as const, ...(turn === undefined ? {} : { turn }) } : {}),
     ...(stops ? { stops: true as const } : {}),
     ...(ask ? { ask } : {}),
+    ...(card.model ? { model: card.model } : {}),
+    ...(card.effort ? { effort: card.effort } : {}),
+    ...(record.ownerId === viewer.userId ? { switches: true as const } : {}),
     ...(waiting.length ? { waiting } : {}),
     ...(held.length ? { held } : {}),
   };

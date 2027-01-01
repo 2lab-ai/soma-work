@@ -391,6 +391,7 @@ export class LocalProcessMonitor implements ProcessHost {
           sampledAt: this.now(),
           sessions,
           unattributed: tree.unattributed,
+          ...(tree.partial ? { partial: true as const } : {}),
         };
         this.snapshot = snapshot;
         this.noteTurns(snapshot, new Map(roots.map((r) => [r.pid, r.turnId])));
