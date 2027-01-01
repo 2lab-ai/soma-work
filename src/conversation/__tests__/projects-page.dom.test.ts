@@ -3310,7 +3310,7 @@ describe('what stands beside the chat', () => {
       fold.resized('ch-scroll');
       list.scrollTop = 1000;
       scrolled();
-      resize(300, 200);
+      resize(320, 200);
       at.top = 1000;
       fold.resized('ch-scroll');
       expect(list.scrollTop).toBe(2000);
