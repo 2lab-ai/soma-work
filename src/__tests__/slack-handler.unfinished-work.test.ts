@@ -1436,10 +1436,14 @@ describe('SlackHandler — work a summary left unfinished', () => {
         text: '그거 말고 이거',
       });
       summary(REASON);
+      session.endOwed = true;
+      const ended = waits();
       sweep();
       await wait();
       expect(turns).toHaveLength(0);
       expect(handler.unfinishedWorkGoesOn(KEY)).toBe(false);
+      // It will run, and nothing refused it: no end yet.
+      expect(ended).not.toHaveBeenCalled();
     });
 
     it('a look that fails (the queue cannot be read) is no crash: the next one goes on', async () => {
