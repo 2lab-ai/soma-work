@@ -177,30 +177,30 @@ describe('it does not repeat for ever', () => {
   });
 
   it('a goal a person added is their word as its first turn starts; one nobody signed, or another goal’s, is not', () => {
-    const after = (goal: object, goalOpeningId = 'g1') => {
+    const runsAfter = (goal: object, goalOpeningId = 'g1') => {
       const s = idle({ goal, autoContinue: { since: WORD, runs: 3, reason: 'x', same: 1 } });
       noteTurnFor(s, { user: 'U1', routeContext: { goalOpeningId } }, NOW);
       return s.autoContinue.runs;
     };
-    expect(after({ goalId: 'g1', signedBy: 'U1' })).toBe(0);
-    expect(after({ goalId: 'g1' })).toBe(3);
-    expect(after({ goalId: 'g2', signedBy: 'U1' })).toBe(3);
+    expect(runsAfter({ goalId: 'g1', signedBy: 'U1' })).toBe(0);
+    expect(runsAfter({ goalId: 'g1' })).toBe(3);
+    expect(runsAfter({ goalId: 'g2', signedBy: 'U1' })).toBe(3);
   });
 
   it('whose work it is: whoever wrote last, signed or not; a host turn carries on what was there', () => {
     const s = idle({ autoContinue: undefined });
     const count = { since: 0, runs: 3, reason: 'x', same: 1 };
-    const after = (event: object) => {
+    const turnFor = (event: object) => {
       s.autoContinue = { ...count, by: 'U1' };
       noteTurnFor(s, event, NOW);
       return s.autoContinue;
     };
-    expect(after({ user: 'U2', saidBy: 'U2' })).toEqual({ since: NOW, runs: 0, by: 'U2' });
+    expect(turnFor({ user: 'U2', saidBy: 'U2' })).toEqual({ since: NOW, runs: 0, by: 'U2' });
     // An instruction the project's chat gave by itself, for a guest: their work, no new count.
-    expect(after({ user: 'U2', routeContext: { userTaskSameWorkOk: true } })).toEqual({ ...count, by: 'U2' });
+    expect(turnFor({ user: 'U2', routeContext: { userTaskSameWorkOk: true } })).toEqual({ ...count, by: 'U2' });
     // An emergency compaction replays a guest's words as the owner.
-    expect(after({ user: 'U1', saidBy: 'U2' })).toMatchObject({ by: 'U2' });
-    expect(after({ user: 'U2', synthetic: true, routeContext: FOLLOW_UP_TURN_ROUTE })).toEqual({ ...count, by: 'U1' });
+    expect(turnFor({ user: 'U1', saidBy: 'U2' })).toMatchObject({ by: 'U2' });
+    expect(turnFor({ user: 'U2', synthetic: true, routeContext: FOLLOW_UP_TURN_ROUTE })).toEqual({ ...count, by: 'U1' });
   });
 
   it('the second run for one reason is told that the first came back with it', () => {
