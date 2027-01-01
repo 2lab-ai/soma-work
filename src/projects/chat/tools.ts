@@ -248,7 +248,7 @@ export class TurnTools {
   }
 
   /** Kept before the model has the answer. An order that went is not called a failure because of it. */
-  private keepReads(tool: string): void {
+  keepReads(tool = ''): void {
     const read = [...this.about, ...this.unnamed, ...this.unmade];
     if (read.length <= this.kept) return;
     try {

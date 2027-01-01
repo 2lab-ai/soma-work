@@ -63,6 +63,9 @@ const SHUT = '프로젝트를 보관해서 보내지 않았습니다';
 const UNSURE = '닿았는지 확인하지 못했습니다';
 const NOT_ASKED = '이 작업은 지금 다른 것에 대한 답을 기다립니다. 작업에서 먼저 답해 주세요';
 
+/** What an order takes along, and from which messages. */
+type Sent = Pick<ChatOrder, 'rootPostId' | 'posts' | 'words' | 'read'> & { id?: string };
+
 export class OrderDesk {
   /** The orders that are being sent now: what becomes of them is not to be guessed at. */
   private readonly flying = new Set<string>();
@@ -77,7 +80,7 @@ export class OrderDesk {
     const { task, answers, context } = input;
     if (!task) return this.once(project, input);
     const about = [...input.about];
-    const no = this.refusal(project, { about, answers }, task) ?? this.letIn(project, input, task);
+    const no = this.refusal(project, { ...input, about, answers }, task) ?? this.letIn(project, input, task);
     if (no) return { state: 'refused', message: no };
     if (task.sessionKey && !task.over) return this.once(project, input);
     // A closed one comes back with its conversation; when it cannot, a new task gets what is on record of it.
@@ -103,11 +106,37 @@ export class OrderDesk {
   /** Why an order may not go into this task now. */
   private refusal(
     project: Project,
-    order: Pick<ChatOrder, 'about' | 'answers'>,
+    order: Sent & Pick<ChatOrder, 'about' | 'answers'>,
     task: ProjectTaskView,
   ): string | undefined {
-    if (!this.mayRead(project, order.about, task)) return OTHERS_READ;
+    if (!this.mayRead(project, order.about, task) || this.wentPrivate(project, order, task)) return OTHERS_READ;
     return fitsWait(order, this.host.waitsFor(task.taskId)) ? undefined : NOT_ASKED;
+  }
+
+  /**
+   * Whether all of a message would go where others read it, though it went to a private task. Asked of every order, for
+   * also a press, what the project goes on with and what is sent again after a restart take the words of a message along.
+   */
+  private wentPrivate(project: Project, order: Sent, room: Room): boolean {
+    const { orders, posts } = this.chat.read();
+    const from = order.posts ?? [order.rootPostId];
+    const all = posts.some(({ id, text }) => from.includes(id) && text.trim() === order.words.trim());
+    // The part that is for there has been looked at.
+    if (order.read && !all) return false;
+    const { tasks } = this.host.board(project);
+    const others = orders
+      .filter((each) => each.id !== order.id && (each.posts ?? [each.rootPostId]).some((id) => from.includes(id)))
+      .map((each) => ({ each, task: tasks.find((task) => isOrderOf(each, task)) }));
+    const known = others.some(
+      ({ each, task }) => each.state === 'sent' && each.words === order.words && !!task && !isPrivate(task),
+    );
+    if (known) return false;
+    const quiet = others.filter(({ each, task }) => each.hidden || (!!task && isPrivate(task)));
+    return !this.mayRead(
+      project,
+      quiet.map(({ each, task }) => task?.taskId ?? hiddenName(each)),
+      room,
+    );
   }
 
   /** Whether others read this task who may not know of all that was read: only a person's own words go there. */
@@ -197,7 +226,9 @@ export class OrderDesk {
       if (order.hidden && order.channelId && order.channelId !== channelId) return OTHERS_READ;
       // Before a word of it is there: whatever becomes of it, what is said of it here is not for everyone.
       if (isPrivate(room)) this.chat.settleOrder(order.id, 'begun', { hidden: true, channelId });
-      return this.mayRead(project, order.about, room) ? undefined : OTHERS_READ;
+      return this.mayRead(project, order.about, room) && !this.wentPrivate(project, order, room)
+        ? undefined
+        : OTHERS_READ;
     };
     this.flying.add(order.id);
     try {

@@ -641,6 +641,8 @@ export class ProjectChats {
           ? this.message(project, posts, given)
           : [{ type: 'text' as const, text: await this.news(project, chat, events, given, tools) }]),
       ];
+      // What it starts with may be of private tasks, too.
+      tools.keepReads();
       live.growing = { text: '', userId: turn.userId };
       result = await host.think({
         ...account,

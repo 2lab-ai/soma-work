@@ -1395,12 +1395,13 @@ describe('private tasks (O17, S12)', () => {
 
     it.each([
       ['- Paint it blue.', 'Private:\n- It costs five.\n\nPublic:\n- Paint it blue.'],
+      ['Legal only:\nThe offer is $9m.\n\nFooter.', 'Legal only:\nThe offer is $9m.\n\nFooter.'],
       ['### Draft\n- We hire Kim.', '## HR only\n### Draft\n- We hire Kim.'],
       ['The offer is $9m.', 'Do not forward\nThe offer is $9m.'],
       ['계약 금액은 5억 원입니다.', '외부에 공유하지 마세요.\n계약 금액은 5억 원입니다.'],
       ['## Finance only\nThe offer is $9m.', '## Finance only\nThe offer is $9m.\n\nUpdate the footer.'],
     ])('nor from below any heading, whatever it says: %s', async (words, both) => {
-      const given = await calls('instruct_task', { task: 'open', context: '', words }, {}, both);
+      const given = await calls('instruct_task', { task: 'open', context: '', words, all_of_it: true }, {}, both);
       expect(given.why).toContain('message of its own');
       expect(arrived).toEqual([]);
     });
@@ -1562,6 +1563,88 @@ describe('private tasks (O17, S12)', () => {
         ['open', ids],
         ['next', ids],
       ]);
+    });
+
+    it('what a reply starts with of a private channel is kept before the model has it', async () => {
+      const saved = vault.update(project.id, project.rev, { channelId: CLOSED });
+      if (!saved.ok) throw new Error(saved.message);
+      project = saved.project;
+      script = async ({ call }) => {
+        await call('read_task', { task: 'secret' });
+        return 'The plan is ready.';
+      };
+      await say('how is the plan?');
+      let kept: string[] | undefined;
+      script = () => {
+        kept = posts().find(({ text }) => text === 'go on')?.about;
+        return 'ok';
+      };
+      await say('go on');
+      expect(kept).toEqual(['secret']);
+    });
+
+    describe('once a message went to a private task, all of it goes to no other one that more people read', () => {
+      const given = async (items: object[]) => {
+        script = async ({ call }) => {
+          await call('suggest_tasks', { items });
+          return 'Shall I?';
+        };
+        await say(WORDS);
+        return last().suggestions ?? [];
+      };
+
+      it('by a press on the next suggestion', async () => {
+        const [quiet, loud, fresh] = await given([
+          { title: 'Plan', context: '', task: 'secret' },
+          { title: 'Page', context: '', task: 'open' },
+          { title: 'More', context: '' },
+        ]);
+        // Each was written by a turn that had met the private task; that it is private is not what stops them here.
+        chats.chat(project.id).read().posts[1].about = undefined;
+        expect((await chats.start(project, quiet.id, OWNER)).state).toBe('sent');
+        for (const each of [loud, fresh]) {
+          expect(await chats.start(project, each.id, OWNER)).toMatchObject({ state: 'refused' });
+        }
+        expect(arrived.map(({ order }) => order.taskId)).toEqual(['secret']);
+      });
+
+      it('by what the project goes on with; but the part that is known there already does', async () => {
+        put('next');
+        script = async ({ call }) => {
+          await call('instruct_task', { task: 'secret', context: '' });
+          await call('instruct_task', { task: 'open', context: '', words: 'Paint the login page blue.' });
+          return 'ok';
+        };
+        await say(WORDS);
+        script = async ({ call }) => {
+          await call('instruct_task', { task: 'next', context: '', after_task: 'open' });
+          return 'ok';
+        };
+        await ended('open');
+        await settle(NEWS_QUIET_MS);
+        expect(arrived.map(({ order }) => [order.taskId, order.words])).toEqual([
+          ['secret', WORDS],
+          ['open', 'Paint the login page blue.'],
+          ['next', 'Paint the login page blue.'],
+        ]);
+      });
+
+      it('by what is sent again when the bot is back', async () => {
+        await say(WORDS);
+        const store = chats.chat(project.id);
+        const words = { words: WORDS, text: WORDS, userId: OWNER, rootPostId: posts()[0].id, how: 'again' as const };
+        store.beginOrder({ ...words, key: 'a', runId: 't-9#1', title: 'Page', taskId: 'open' });
+        const { order } = store.beginOrder({ ...words, key: 'b', runId: 'press:s-1', title: 'Plan', taskId: 'secret' });
+        store.settleOrder(order.id, 'sent', { taskId: 'secret' });
+        await killAndRestart();
+        expect(arrived).toEqual([]);
+        expect(
+          chats
+            .chat(project.id)
+            .read()
+            .orders.map(({ state }) => state),
+        ).toEqual(['refused', 'sent']);
+      });
     });
 
     it('nor what a follow-up of the project itself took to a private one', async () => {

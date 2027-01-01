@@ -185,7 +185,7 @@ export function partOf(
         return {
           text: original(index, index + text.length),
           whole: text === all.trim(),
-          below: hasHeading(before) || (text !== all.trim() && hasHeading(text)),
+          below: hasHeading(before) || hasHeading(text),
         };
       }
       cut = true;
