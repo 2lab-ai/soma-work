@@ -1289,7 +1289,10 @@ export class RemoteNodeHub {
         'abort',
         () => {
           const pending = state.pending.get(channelId);
-          if (pending) this.dropPending(state, pending, TURN_STOPPED_REASON);
+          if (!pending) return;
+          this.dropPending(state, pending, TURN_STOPPED_REASON);
+          // The node may wait with it for an earlier turn: told, it neither waits on nor dials with a void token.
+          if (waits) control.socket.send(encodeControlFrame({ type: 'channel-unwanted', channelId }));
         },
         { once: true },
       );

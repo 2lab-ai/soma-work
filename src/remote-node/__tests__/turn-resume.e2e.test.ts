@@ -510,11 +510,16 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     await new Promise((r) => setImmediate(r));
     expect(exits).toEqual([[null, 'SIGTERM']]);
     expect(second.exitConfirmed).toBe(true);
+    // The node is told: it does not wait on, and it does not dial with a void token when its time would have come.
+    const dials = vi.spyOn(main.services.hub, 'claimChannel');
+    const stoppedThere = () => agentLog.some((l) => l.includes('its turn was stopped while it waited'));
+    await waitFor(stoppedThere, 5_000, 'the node to end that wait');
     const third = await startEchoTurn('third', 'thread');
     third.input('line-3');
     first.channel.send({ type: 'stdin-end' });
     await waitFor(() => third.stdout().includes('line-3\n'), 15_000, 'the next turn to answer');
     expect(cliPid('second')).toBeUndefined();
+    expect(dials).toHaveBeenCalledTimes(1); // the third's
   });
 
   it('… also between the node’s dial and its first message: the node is free for the next turn at once', async () => {

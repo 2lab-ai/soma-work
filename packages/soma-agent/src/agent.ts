@@ -86,7 +86,7 @@ import { type Frame, fromWireData, isTurnChannelFrame, type RpcFrame } from '@so
 import { createNodeAuthFrame } from '@soma/remote-node/node-auth';
 import type { NodeExecutorEvent } from '@soma/remote-node/node-executor';
 import { decodePathFactsQuery } from '@soma/remote-node/path-facts';
-import { type ProcessRow, signalGroup, signalPids } from '@soma/remote-node/process-tree';
+import { isProcessAlive, type ProcessRow, signalGroup, signalPids } from '@soma/remote-node/process-tree';
 import { createTurnLink, decodeLinkMessage, RESUME_WINDOW_MS } from '@soma/remote-node/turn-link';
 import WebSocket from 'ws';
 import {
@@ -202,6 +202,8 @@ const PROFILE_CALL_FIRST_ID = 0x40000000;
 const STOP_BACKSTOP_MS = 5_000;
 /** RN-9 (#1540) — control `path-facts` questions read at once; past it, `busy` (each slot frees when its read settles). */
 const CONTROL_FACTS_AT_ONCE = 4;
+/** How soon what a running CLI has started goes on its record (ms): at most one write in that time. */
+const KEEP_NOTED_MS = 1_000;
 /** RN-9 — how long a control `path-facts` answer may take before it is given up (`path-facts-failed`). */
 const CONTROL_FACTS_TIMEOUT_MS = 20_000;
 /** The launch gate, in the run folder: holds a CLI's exec until the agent has recorded the process. */
@@ -704,17 +706,23 @@ export function startAgent(options: AgentOptions): RunningAgent {
       readonly record: Parameters<typeof ledger.record>[0];
       readonly noted: ReadonlyMap<number, string>;
       /** What of `noted` stands in the record. */
-      written?: string;
+      written?: ReadonlyMap<number, string>;
+      /** The next write of it, while the CLI runs. */
+      soon?: ReturnType<typeof setTimeout>;
     }
   >();
   /** The record may outlive its turn, and this process: a later agent knows only what stands there. */
   const keepNoted = (runId: string) => {
     const run = cliRuns.get(runId);
-    const names = JSON.stringify([...(run?.noted ?? [])]);
-    if (!run || run.noted.size === 0 || run.written === names) return;
+    if (!run) return;
+    clearTimeout(run.soon);
+    run.soon = undefined;
+    // Those that are there: a long turn has started thousands. Written again only for one the record does not name.
+    const living = [...run.noted].filter(([pid]) => isProcessAlive(pid));
+    if (living.every(([pid, started]) => run.written?.get(pid) === started)) return;
     try {
-      ledger.record({ ...run.record, noted: [...run.noted] });
-      run.written = names;
+      ledger.record({ ...run.record, noted: living });
+      run.written = new Map(living);
     } catch (error) {
       log(`turn ${run.record.turnId}: cannot add what its CLI had started to its record: ${(error as Error).message}`);
       try {
@@ -752,6 +760,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
     return true;
   };
 
+  /** The channels whose turn waits for an earlier one of its session; one the main side does not want any more leaves. */
+  const waitingChannels = new Set<string>();
+
   const openChannel = async (frame: OpenChannelFrame) => {
     // Now, and again after the wait below: an offer can come while the turn waits.
     if (!comesBeforeUpdate(frame)) return;
@@ -763,12 +774,14 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const from = accepted;
     const since = performance.now();
     let sweepsBefore: number | undefined;
+    waitingChannels.add(frame.channelId);
     for (;;) {
       const left = leftOfSession(frame.sessionKey);
       const waited = performance.now() - since;
       // Asked first: a look that comes late (this process was held up) opens nothing with a token about to expire either.
       // Not told: the token runs out right after, and the main side says why to the person.
       if (waited >= timing.earlierTurnWaitMs) {
+        waitingChannels.delete(frame.channelId);
         log(`channel ${frame.channelId}: an earlier turn of its session has not ended here in time; not opening it`);
         return;
       }
@@ -780,8 +793,16 @@ export function startAgent(options: AgentOptions): RunningAgent {
       }
       const pause = timing.earlierTurnLookMs * Math.min(10, 1 + waited / 10_000);
       await new Promise((resolve) => setTimeout(resolve, pause));
-      if (finishing || accepted !== from) return; // Its token went with that connection.
+      if (finishing || accepted !== from) {
+        waitingChannels.delete(frame.channelId);
+        return; // Its token went with that connection.
+      }
+      if (!waitingChannels.has(frame.channelId)) {
+        log(`channel ${frame.channelId}: its turn was stopped while it waited; not opening it`);
+        return;
+      }
     }
+    waitingChannels.delete(frame.channelId);
     if (!comesBeforeUpdate(frame)) return;
     // From the last look to `turns.set` below nothing is awaited (the CLI is fetched after it): the turn there is what the
     // next one of its session sees, so of two that wait, or come at once, one goes first.
@@ -1067,12 +1088,20 @@ export function startAgent(options: AgentOptions): RunningAgent {
           // nothing is paused after. Its pid is no longer the CLI's to root the tree at.
           turn.cliExited = true;
           processes.release();
-          // From here on what is left is known by these names only: an agent killed meanwhile leaves them to the next one.
+          // What is left is known by these names only: an agent killed meanwhile leaves them to the next one.
           keepNoted(runId);
           return;
-        case 'noted-late':
-          keepNoted(runId);
+        case 'noted': {
+          // At once when the end is under way, before its first signal. While the CLI runs, for an agent that is killed
+          // then: soon, and not for each command the CLI starts.
+          const run = cliRuns.get(runId);
+          if (turn.cliExited) keepNoted(runId);
+          else if (run && !run.soon) {
+            run.soon = setTimeout(() => keepNoted(runId), KEEP_NOTED_MS);
+            run.soon.unref?.();
+          }
           return;
+        }
         case 'exited':
           // RN-6 — the CLI is gone (its pid may be another program's soon); a release still owed is retried here.
           turn.cliExited = true;
@@ -1533,6 +1562,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
         case 'turn-ended-ack':
           if (!isAccepted) return abandon('protocol: turn-ended-ack before the node was accepted');
           acknowledged(frame);
+          return;
+        case 'channel-unwanted':
+          if (!isAccepted) return abandon('protocol: channel-unwanted before the node was accepted');
+          waitingChannels.delete(frame.channelId);
           return;
         case 'time-probe':
           // RN-10b (J3) — the main side's clock probe: this node's time now (its side-effecting calls' deadlines).

@@ -605,6 +605,26 @@ describe('channel tokens (C2 · C3)', () => {
     expect(peer.frames.filter((f) => f.type === 'open-channel')).toHaveLength(MAX_UNCONFIRMED_TURNS_PER_SESSION + 1);
   });
 
+  // Bot review of #1768 at eaa5bb5e.
+  it('… and the node is told, if its agent lets a turn wait: an older one would not know the frame', async () => {
+    for (const [agentVersion, told] of [
+      ['0.7.1', true],
+      ['0.7.0', false],
+    ] as const) {
+      const node = addNode();
+      const peer = await login(node, { agentVersion });
+      await peer.next('pong');
+      const stop = new AbortController();
+      const { promise, frame } = await asked(peer, node, { ...TURN, unwanted: stop.signal } as typeof TURN);
+      stop.abort();
+      await expect(promise).rejects.toThrow(/stopped/);
+      await new Promise((r) => setTimeout(r, 100));
+      const frames = peer.frames.filter((f) => f.type === 'channel-unwanted');
+      expect(frames).toEqual(told ? [{ type: 'channel-unwanted', channelId: frame.channelId }] : []);
+      expect(main.services.hub.isOnline(node.id)).toBe(true);
+    }
+  });
+
   it('… but a channel that is open stays open: its end is the turn’s', async () => {
     const node = addNode();
     const peer = await accepted(node);

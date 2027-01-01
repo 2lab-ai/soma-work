@@ -67,8 +67,9 @@ export interface CliProcessRecord {
   /** When the turn's CLI was started (ms since the epoch): a process older than that is not the turn's. */
   readonly turnStartedAt: number;
   /**
-   * Written once the record outlives its turn: the CLI's descendants its executor had noted (pid, start time). A helper
-   * with a session of its own and without the marker is found by these alone.
+   * The CLI's descendants its executor has noted (pid, start time), those that were there when this was written: about a
+   * second after one is seen while the CLI runs, and before its end is cleaned up. A helper with a session of its own and
+   * without the marker is found by these alone.
    */
   readonly noted?: ReadonlyArray<readonly [pid: number, started: string]>;
 }
@@ -193,7 +194,7 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
   };
   const unnamedFile = (runId: string) => file(runId).replace(/json$/, 'unnamed.json');
   // One line, `pid` before any other number and never last: the launch gate reads `"pid":<its own pid>,` in it. (The
-  // pids of `noted` have no name there, and come after the CLI ran.)
+  // pids of `noted` have no name there.)
   const write = (record: TurnRecord) => {
     makeDir(runDir, 0o700);
     writeFileAtomic(file(record.runId), `${JSON.stringify(record)}\n`, 0o600);
@@ -412,12 +413,18 @@ export async function sweepOrphanClis(
 ): Promise<SweepResult> {
   const result: SweepResult = { ended: [], reused: [], kept: [], cleared: [] };
   if (!fs.existsSync(runDir)) return result;
-  for (const name of fs.readdirSync(runDir).sort()) {
+  const names = fs.readdirSync(runDir).sort();
+  for (const name of names) {
     const match = name.match(RECORD);
     if (!match) continue;
     const runId = match[1];
     if (options.exclude?.has(runId)) continue;
     const full = path.join(runDir, name);
+    if (match[2] && names.includes(`turn-${runId}.json`)) {
+      // Its names were written after all, and the agent ended before it removed this one: the other record counts.
+      fs.rmSync(full, { force: true });
+      continue;
+    }
     let record: TurnRecord | undefined;
     let problem = 'is not a turn record of its own';
     try {

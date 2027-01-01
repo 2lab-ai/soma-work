@@ -64,6 +64,9 @@
  *                                               it (`turn-link.ts`: resume exchange, then what the other end missed)
  *   main → node   resume-refused {sessionKey, turnId, reason}
  *                                               that turn cannot be re-attached ({@link RESUME_REFUSALS}): end it
+ *   main → node   channel-unwanted {channelId}  nobody waits for the channel of that `open-channel` any more (its turn was
+ *                                               stopped): do not dial it. Only to an agent that lets a turn wait first
+ *                                               ({@link NODE_WAITS_AGENT_VERSION})
  *   main → node   time-probe {id}               RN-10b review R3 (J3): what time is it on the node? Asked on the main
  *                                               side's keep-alive rounds, only of an agent from 0.6.0 — the clock offset a
  *                                               side-effecting call's deadline is converted with stays fresh
@@ -297,6 +300,11 @@ export interface ResumeRefusedFrame {
   readonly turnId: string;
   readonly reason: ResumeRefusal;
 }
+/** #1768 — main → node: nobody waits for that channel any more; a turn that waits for an earlier one is not opened. */
+export interface ChannelUnwantedFrame {
+  readonly type: 'channel-unwanted';
+  readonly channelId: string;
+}
 export interface RevokedFrame {
   readonly type: 'revoked';
 }
@@ -330,6 +338,7 @@ export type ControlFrame =
   | ResumeTurnFrame
   | ResumeChannelFrame
   | ResumeRefusedFrame
+  | ChannelUnwantedFrame
   | TimeProbeFrame
   | TimeFrame;
 
@@ -361,6 +370,7 @@ export const CONTROL_FRAME_SENDER: Readonly<Record<ControlFrame['type'], Control
   'resume-turn': 'node',
   'resume-channel': 'main',
   'resume-refused': 'main',
+  'channel-unwanted': 'main',
   'time-probe': 'main',
   time: 'node',
 };
@@ -391,6 +401,7 @@ export const CONTROL_FRAME_FIELDS: Readonly<Record<ControlFrame['type'], readonl
   'resume-turn': ['sessionKey', 'turnId', 'resume'],
   'resume-channel': ['sessionKey', 'turnId', 'channelId', 'token'],
   'resume-refused': ['sessionKey', 'turnId', 'reason'],
+  'channel-unwanted': ['channelId'],
   'time-probe': ['id'],
   time: ['id', 'ts'],
 };
@@ -533,7 +544,8 @@ export const NODE_UPDATE_AGENT_VERSION = '0.5.0';
 export const NODE_RESUME_AGENT_VERSION = '0.6.0';
 /**
  * The first agent version that lets a turn wait for the CLI of an earlier turn of its session before it dials the data
- * connection (#1768): its channel token lives as long as it waits. A turn it cannot keep on its disk it answers with
+ * connection (#1768): its channel token lives as long as it waits, and it is told when nobody wants the channel any more
+ * (`channel-unwanted`). A turn it cannot keep on its disk it answers with
  * `turn-ended`, so nobody waits for that one. An older agent dials at once, or not at all.
  */
 export const NODE_WAITS_AGENT_VERSION = '0.7.1';
@@ -729,6 +741,9 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
       if (typeof ts !== 'number' || !Number.isSafeInteger(ts) || ts < 0) fail('time.ts must be a time in ms');
       return { type: 'time', id: pathFactsId(value), ts };
     }
+    case 'channel-unwanted':
+      only(value, ['type', ...CONTROL_FRAME_FIELDS['channel-unwanted']]);
+      return { type: 'channel-unwanted', channelId: matching(value, 'channelId', ID, 'an id') };
     case 'resume-refused': {
       only(value, ['type', ...CONTROL_FRAME_FIELDS['resume-refused']]);
       const reason = value.reason;

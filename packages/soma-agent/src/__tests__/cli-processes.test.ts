@@ -282,6 +282,12 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       ledger.unnamed(run(1));
       ledger.remove(run(1));
       expect(fs.readdirSync(dir)).toEqual([]);
+
+      // Both are there: the process ended between the write and the removal. The one with the names counts.
+      ledger.record(gone);
+      fs.copyFileSync(path.join(dir, `turn-${run(1)}.json`), file);
+      expect(await sweep()).toMatchObject({ kept: [], cleared: 1, errors: [] });
+      expect(fs.readdirSync(dir)).toEqual([]);
     });
 
     it.each([

@@ -189,8 +189,8 @@ export type NodeExecutorEvent =
    * the SIGKILL after the grace).
    */
   | { readonly type: 'cleanup-starting'; readonly pid: number }
-  /** A look that was under way when the CLI exited saw more of its descendants (`noted`). Before the first signal too. */
-  | { readonly type: 'noted-late'; readonly pid: number }
+  /** A look saw more of the CLI's descendants (`noted`): while it runs, or one under way at its exit, before the first signal. */
+  | { readonly type: 'noted'; readonly pid: number }
   | { readonly type: 'exited'; readonly pid: number; readonly code: number | null; readonly signal: string | null }
   | { readonly type: 'channel-lost'; readonly pid: number; readonly reason: string }
   /** `ps` failed while cleaning up: escaped descendants may survive (the CLI and its group were still signalled). */
@@ -445,10 +445,14 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
 
   const noteFrom = (rows: readonly ProcessRow[]) => {
     if (pid === undefined) return;
+    let more = false;
     for (const descendant of descendantPids(pid, rows)) {
       const row = rows.find((r) => r.pid === descendant);
-      if (row) noted.set(descendant, row.started);
+      if (!row || noted.get(descendant) === row.started) continue;
+      noted.set(descendant, row.started);
+      more = true;
     }
+    if (more) emit({ type: 'noted', pid });
   };
 
   /** Note the CLI's current descendants now (while it runs, the parent links still lead to them). */
@@ -544,9 +548,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     const sid = pid;
     const deadline = Date.now() + cleanupDeadlineMs;
     // A descendant list taken while the CLI ran may still be on its way: what it finds is part of the set.
-    const known = noted.size;
     await noting;
-    if (noted.size > known) emit({ type: 'noted-late', pid: sid });
     try {
       const end = await endTurnProcesses(
         { sid, marker, since: cliStartedAt, noted },

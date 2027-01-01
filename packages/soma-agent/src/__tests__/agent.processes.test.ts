@@ -212,30 +212,40 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(hello.frame.liveTurns).toEqual([{ sessionKey: 'sess-blind', turnId: 'blind-1' }]);
   });
 
-  it('…and writes down what the executor had seen the CLI start: the sweeps know of the turn only what stands there', async () => {
-    h.start({ processes: { listSession: failingList } });
+  // Bot review of #1768 at eaa5bb5e: the agent may be killed in the middle of a run.
+  it('…and writes down what the CLI starts while it runs: the next agent ends the helper of a killed one', async () => {
+    h.start();
     await h.main.waitFor('hello');
-    const { channel, turn } = await h.turn({ sessionKey: 'sess-helper', turnId: 'helper-1' });
-    channel.send({
-      type: 'spawn',
-      cwd: path.join(h.credentials.workRoot, 'helper'),
-      args: ['helper'],
-      env: {},
-      cliVersion: CLI,
-      turnId: channel.turnId,
-    });
-    await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
-    const { pid, child } = JSON.parse(turn.stdout()) as { pid: number; child: number };
-    strays.push(child);
-    const [before] = createCliProcessLedger(h.paths.run).list();
-    expect(before).toMatchObject({ pid });
-    expect(before).not.toHaveProperty('noted');
-    const started = processStartTime(child);
-    // The kill reads the CLI's tree first.
-    channel.send({ type: 'kill', signal: 'SIGKILL' });
-    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
-    expect(turn.exit()).toMatchObject({ cleared: false });
-    expect(createCliProcessLedger(h.paths.run).list()).toEqual([{ ...before, noted: [[child, started]] }]);
+    const { pid, child } = await stubbornHelper('helper-1', false);
+    const record = () => createCliProcessLedger(h.paths.run).list()[0] as { pid: number; noted?: unknown };
+    await waitFor(() => record().noted !== undefined, 5_000, 'the helper on record');
+    expect(record()).toMatchObject({ pid, noted: [[child, processStartTime(child)]] });
+    expect([isProcessAlive(pid), isProcessAlive(child)]).toEqual([true, true]);
+    // What the next agent does at its start, with nothing but the record.
+    const left = fs.mkdtempSync(path.join(os.tmpdir(), 'left-by-an-agent-'));
+    try {
+      for (const name of fs.readdirSync(h.paths.run)) {
+        if (name.startsWith('turn-')) fs.copyFileSync(path.join(h.paths.run, name), path.join(left, name));
+      }
+      const swept = await sweepOrphanClis(left, { graceMs: 200, hooks: { findMarked: noMarked } });
+      expect(swept).toMatchObject({ ended: [expect.any(String)], kept: [] });
+      expect([isProcessAlive(pid), isProcessAlive(child)]).toEqual([false, false]);
+    } finally {
+      fs.rmSync(left, { recursive: true, force: true });
+    }
+  });
+
+  it('… not for each command: a write only for one that is still there and not on record yet', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    await stubbornHelper('helper-5', false, 'busy');
+    const file = () =>
+      path.join(h.paths.run, fs.readdirSync(h.paths.run).find((name) => name.startsWith('turn-')) as string);
+    const named = () => (createCliProcessLedger(h.paths.run).list()[0] as { noted?: unknown }).noted !== undefined;
+    await waitFor(named, 5_000, 'the helper on record');
+    const written = fs.statSync(file()).ino; // each write is a new file
+    await new Promise((r) => setTimeout(r, 7_000)); // three commands come and go, each seen by a look
+    expect(fs.statSync(file()).ino).toBe(written);
   });
 
   // Bot review of #1768 at 81d8b134.
@@ -269,7 +279,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     await new Promise((r) => setTimeout(r, 200));
     expect(record()).not.toHaveProperty('noted');
     look();
-    await waitFor(() => record().noted !== undefined, 5_000, 'the helper on record');
+    await waitFor(() => record().noted !== undefined, 700, 'the helper on record at once, not with the next write');
     expect(record().noted).toEqual([[child, processStartTime(child)]]);
     expect(isProcessAlive(child)).toBe(true); // the end is still under way
     process.kill(child, 'SIGKILL');
@@ -283,7 +293,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     const left = fs.mkdtempSync(path.join(os.tmpdir(), 'left-by-an-agent-'));
     try {
       const record = () => createCliProcessLedger(h.paths.run).list()[0] as { noted?: unknown };
-      await waitFor(() => record().noted !== undefined, 5_000, 'the helper on record');
+      await waitFor(() => record().noted !== undefined, 500, 'the helper on record at once');
       expect([isProcessAlive(pid), isProcessAlive(child)]).toEqual([false, true]);
       for (const name of fs.readdirSync(h.paths.run)) {
         if (name.startsWith('turn-')) fs.copyFileSync(path.join(h.paths.run, name), path.join(left, name));
@@ -302,12 +312,16 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
   });
 
   /** A CLI with a helper in a session of its own, without the marker, that ignores SIGTERM; `ended`: the CLI just went. */
-  async function stubbornHelper(turnId: string, ended = true): Promise<{ pid: number; child: number }> {
+  async function stubbornHelper(
+    turnId: string,
+    ended = true,
+    kind = 'stubborn',
+  ): Promise<{ pid: number; child: number }> {
     const { channel, turn } = await h.turn({ sessionKey: 'sess-helper', turnId });
     channel.send({
       type: 'spawn',
       cwd: path.join(h.credentials.workRoot, 'helper'),
-      args: ['helper', 'stubborn'],
+      args: ['helper', kind],
       env: {},
       cliVersion: CLI,
       turnId: channel.turnId,

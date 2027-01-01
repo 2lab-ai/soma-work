@@ -246,6 +246,7 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | `resume-turn` | 노드 → 메인 | `sessionKey` · `turnId` · `resume` |
 | `resume-channel` | 메인 → 노드 | `sessionKey` · `turnId` · `channelId` · `token` |
 | `resume-refused` | 메인 → 노드 | `sessionKey` · `turnId` · `reason` |
+| `channel-unwanted` | 메인 → 노드 | `channelId` |
 | `time-probe` | 메인 → 노드 | `id` |
 | `time` | 노드 → 메인 | `id` · `ts` |
 <!-- control-frames:end -->
