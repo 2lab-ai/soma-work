@@ -280,9 +280,15 @@ export function registerProjectChatRoutes(
       if (!text.trim() && !files.value.length) return refuse(400, '보낼 내용을 적어 주세요');
       const refused = newTaskRefusal(viewer, project.id, {});
       if (refused) return refuse(refused.status, refused.message);
-      // What they said aloud is theirs as what they write: the project reads it, and it counts as their word.
+      // What they said aloud on this page is theirs as what they write: the project reads it, and it counts as their word.
+      // Of any other recording nobody knows who speaks: the project reads that as what they quote (`ownWords`).
       const spoken = await Promise.all(
-        files.value.filter(({ mimetype }) => mimetype.startsWith('audio/')).map((file) => saidInVoiceNote(file)),
+        files.value.map(async (file, at) => {
+          if (!file.mimetype.startsWith('audio/')) return undefined;
+          const words = await saidInVoiceNote(file);
+          if (!words || (attachments as { spoken?: unknown }[])[at].spoken === true) return words;
+          return [file.name, ...words.split('\n')].map((line) => `> ${line}`).join('\n');
+        }),
       );
       const may = projectVault().mayInstruct(project, viewer.userId);
       const said = chats.say(project, {

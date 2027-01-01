@@ -3111,5 +3111,15 @@
   "그 뒤로 대화가 압축되었거나 새로 시작되어 이 시점에서 복제할 수 없습니다": "The conversation was compacted or started over since, so it cannot be forked from here",
   "링크 추가": "Link added",
   "링크를 추가할까요?": "Add the link?",
-  "그사이 달라져서 하지 않았습니다. 지금 것을 보고 다시 정해 주세요": "It has changed since, so nothing was done. Look at it as it is now and decide again."
+  "그사이 달라져서 하지 않았습니다. 지금 것을 보고 다시 정해 주세요": "It has changed since, so nothing was done. Look at it as it is now and decide again.",
+  "그사이 멈췄거나 새로 하신 말이 있어 하지 않았습니다": "Nothing was done: it was stopped meanwhile, or you wrote something new.",
+  "그사이 달라져서 다시 물었습니다": "It has changed since, so it was asked anew",
+  "시작했는지 아직 확인하지 못했습니다. 새 작업의 스레드에서 확인해 주세요": "It is not known yet whether it started. Look in the new task’s thread.",
+  "이 작업의 Slack 채널에 더는 작업을 시작할 수 없습니다. 본인과 봇이 그 채널에 있는지 확인해 주세요": "No task can be started in this task’s Slack channel any more. Check that you and the bot are both in it.",
+  "같은 작업이 이미 진행 중이거나 대기 중이라 시작하지 않았습니다. 그래도 시작하려면 새로 생긴 Slack 스레드에서 누르세요": "Not started: the same work is running or waiting already. To start it all the same, press the button in the new Slack thread.",
+  "그 스레드에서 새 작업이 이어지고 있습니다. 그 작업을 넣어 주세요": "A newer task goes on in that thread. Add that one.",
+  "표시한 그림을 붙이지 못했습니다. 붙인 파일의 수와 크기를 줄인 뒤 다시 해 주세요": "The marked picture could not be attached. Attach fewer or smaller files and try again.",
+  "이 그림을 만든 작업을 먼저 열어 주세요": "Open the task that made this picture first",
+  "표시한 그림과 말은 열린 작업의 지시창에 들어갑니다": "The marked picture and your words go into the field of the task that is open",
+  "작업에 닿았는지 아직 확인하지 못했습니다": "Not known yet whether it reached the task"
 }

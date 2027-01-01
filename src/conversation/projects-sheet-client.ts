@@ -250,6 +250,8 @@ PJ_ACTS.tsCard = function (btn) {
   var id = asks && asks.getAttribute('data-asks');
   if (id) tsOpen(id);
   _ts.card = id ? true : !_ts.card;
+  // The card covers the field, and with it the button that stops the microphone.
+  if (_ts.card) ntDictateStopIn('ts');
   tsPaint();
   if (!_ts.card && _ts.told) tsLoad(_ts.told);
 };

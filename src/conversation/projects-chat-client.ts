@@ -172,7 +172,11 @@ function chFile(file) {
   return new Promise(function (resolve, reject) {
     var reader = new FileReader();
     reader.onerror = function () { reject(reader.error); };
-    reader.onload = function () { resolve({ name: file.name, mimetype: file.type || 'application/octet-stream', data: String(reader.result).split(',')[1] || '' }); };
+    reader.onload = function () {
+      var out = { name: file.name, mimetype: file.type || 'application/octet-stream', data: String(reader.result).split(',')[1] || '' };
+      if (pfSpoken(file)) out.spoken = true;
+      resolve(out);
+    };
     reader.readAsDataURL(file);
   });
 }
@@ -344,7 +348,7 @@ function chDecided(d) {
   var t = chTaskOf(d);
   var name = t ? '<button type="button" class="ch-link" data-act="chOpen" data-task="' + escAttr(t.taskId) + '">' + esc(ppTaskName(t)) + '</button>' : '';
   var what = d.kind === 'permission' ? (d.answer === 'deny' ? '실행을 거절했습니다' : '실행을 승인했습니다') : '질문에 답했습니다';
-  var lost = d.state === 'lost' ? ' <span data-tone="fail">전달하지 못했습니다</span>' : '';
+  var lost = d.state === 'lost' ? ' <span data-tone="fail">전달하지 못했습니다</span>' : d.state === 'begun' ? ' <span data-tone="wait">작업에 닿았는지 아직 확인하지 못했습니다</span>' : '';
   return '<li>' + name + '<p>' + esc(d.what) + '</p><p><strong>' + what + '</strong>' + (d.kind === 'question' ? ': ' + esc(d.answer) : '') + lost + '</p>'
     + '<p>' + (d.said ? (d.said.words ? '시킨 말: “' + esc(d.said.words) + '”' : '이미 시킨 일입니다') : esc(d.because)) + '</p></li>';
 }
@@ -478,10 +482,14 @@ function chPaintRequests() {
     return {
       // Another question is another row: what was typed for one is not there for the next.
       k: 'ask:' + r.taskId + ':' + (r.ask.seen || r.ask.approvalId || r.ask.what || ''),
-      h: '<section class="ts-ask" data-asks="' + escAttr(r.taskId) + '"><button type="button" class="ch-link" data-act="chOpen" data-task="' + escAttr(r.taskId) + '">' + esc(ppTaskName(t)) + '</button>' + tsAskHtml(t, r.ask, 'ch-' + r.taskId) + '</section>',
+      // Its buttons are its own: what is pressed here never hands the focus to the same button of another request.
+      h: '<section class="ts-ask" data-asks="' + escAttr(r.taskId) + '"><button type="button" class="ch-link" data-act="chOpen" data-task="' + escAttr(r.taskId) + '">' + esc(ppTaskName(t)) + '</button>' + tsAskHtml(t, r.ask, 'ch-' + r.taskId).split(' data-fk="').join(' data-fk="' + escAttr(r.taskId + ' ' + (r.ask.seen || r.ask.approvalId || r.ask.what || '') + ' ')) + '</section>',
     };
   });
+  var inside = pjEl('ch-asks').contains(document.activeElement);
   pjPaintRows(pjEl('ch-asks'), rows);
+  // The one that had it is answered: on to the conversation, not to the next one's yes.
+  if (inside) pjFocusIfLost('#ch-scroll');
   pjShow('ch-asks', rows.length > 0);
 }
 function chEnd() {

@@ -30702,11 +30702,18 @@ function artMark(cid, a) {
   artViewerEl().close();
   var page = null;
   try { page = window.parent !== window && typeof window.parent.pfTakeMark === 'function' ? window.parent : null; } catch (_e) { page = null; }
+  // The board shows pictures of other tasks too: the field is that of the one that is open.
+  if (!page && !ansSession(cid)) {
+    dashToast({ title: '이 그림을 만든 작업을 먼저 열어 주세요', description: '표시한 그림과 말은 열린 작업의 지시창에 들어갑니다', tone: 'warning' });
+    return;
+  }
   imOpen({
     src: url,
     name: a.name || a.title,
-    composer: document.getElementById('pc-composer'),
-    take: page ? function (file, text) { page.pfTakeMark(file, text); } : null,
+    take: function (file, text) {
+      if (page) return page.pfTakeMark(file, text);
+      return ansSession(cid) ? imInto(document.getElementById('pc-composer'), file, text) : false;
+    },
   });
 }
 

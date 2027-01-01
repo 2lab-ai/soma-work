@@ -16,11 +16,19 @@ var _recording = [];
 document.addEventListener('ui-record', function (e) {
   var i = _recording.indexOf(e.target);
   if (e.detail && e.detail.state === 'start') {
+    _pfSpokeFrom = Math.min(_pfSpokeFrom, Date.now());
     if (i < 0) _recording.push(e.target);
     // One microphone.
     if (_ntDictation) ntDictateStop(true);
   } else if (i >= 0) _recording.splice(i, 1);
 });
+
+// A note that was spoken on this page, and not a recording from elsewhere that was attached: only that is this person's own
+// word. The field names what it records so, and nothing it made is older than its first recording.
+var _pfSpokeFrom = Infinity;
+function pfSpoken(file) {
+  return /^voice-\d{8}-\d{6}\.[a-z0-9]+$/.test(file.name) && file.lastModified >= _pfSpokeFrom;
+}
 
 // ── 받아쓰기 ──
 // Where it writes. The words are kept as typed ones are: a value the page sets sends no event.
@@ -161,10 +169,10 @@ function pfPicked(id, save) {
 
 // From the open task's card, which is a page of its own in this one: a marked picture for that task.
 function pfTakeMark(file, text) {
-  if (!_ts.id) return;
+  if (!_ts.id || !imInto(pjEl('ts-composer'), file, text)) return false;
   _ts.card = false;
   tsPaint();
-  imInto(pjEl('ts-composer'), file, text);
+  return true;
 }
 
 function pfInitField(id, save) {

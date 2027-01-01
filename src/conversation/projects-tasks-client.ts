@@ -311,6 +311,9 @@ function ppTab(id, focus) {
     tabs[i].tabIndex = on ? 0 : -1;
     if (on && focus) tabs[i].focus();
   }
+  // Nobody can stop a microphone they do not see.
+  if (shown !== 'chat' && !PP_WIDE.matches) ntDictateStopIn('ch');
+  if (shown !== 'tasks') ntDictateStopIn('ts');
   ppShowTab();
   pjMeasureClamps();
   if (shown === 'chat' && _ch.follow) chEnd();

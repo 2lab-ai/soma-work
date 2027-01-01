@@ -395,7 +395,7 @@ async function openPage(html: string, pathname: string, hash = ''): Promise<void
     somaThemeNow: () => ({}),
     SOMA_DESIGNS: [],
   };
-  const inside = `${js}\n;return typeof _ch === 'undefined' ? {} : { chat: _ch, paint: chPaint, ts: _ts, sure: confirmDialog };`;
+  const inside = `${js}\n;return typeof _ch === 'undefined' ? {} : { chat: _ch, paint: chPaint, ts: _ts, sure: confirmDialog, spoken: pfSpoken, hear: function (id) { _ntDictation = { host: pfDictationHost(id) }; }, hears: function () { return _ntDictation && _ntDictation.host.id; } };`;
   page = new Function(...Object.keys(globals), inside)(...Object.values(globals));
   push = async (message) => {
     sockets[0].onmessage?.({ data: JSON.stringify(message) });
@@ -1559,6 +1559,46 @@ describe('a task beside the chat', () => {
     await open(viewOf([task('t1', 'running', row)]), memoryOf(), { hash: '#task=t1', talks: { t1: talk } });
   };
 
+  it('a microphone that writes into a field is off as soon as that field is not seen', async () => {
+    const mic = () => page as unknown as { hear(id: string): void; hears(): string | null };
+    const write = (words: string) => {
+      ($('#ts-composer') as unknown as { value: string }).value = words;
+    };
+    await openOne({ posts: [asked('a')] });
+    write('so far');
+    mic().hear('ts');
+    $('#ts-card').click();
+    expect(mic().hears()).toBeNull();
+    expect($('#ts-composer').value).toBe('so far');
+    const win = dom.window as unknown as { matchMedia: (query: string) => object };
+    const asks = vi.spyOn(win, 'matchMedia');
+    asks.mockImplementation((query) => ({ matches: query.includes('max-width'), addEventListener: () => {} }));
+    try {
+      await open(viewOf([task('t1', 'running')]));
+      mic().hear('ch');
+      click('#pp-tab-tasks');
+      expect(mic().hears()).toBeNull();
+      click('#pp-tab-chat');
+      mic().hear('ch');
+      click('#pp-tab-chat');
+      expect(mic().hears()).toBe('ch');
+    } finally {
+      asks.mockRestore();
+    }
+  });
+
+  it('a note is this person’s own word when it was spoken on this page, and not when it was attached', async () => {
+    await openOne({ posts: [] });
+    const spoken = (name: string, lastModified: number) =>
+      (page as unknown as { spoken(file: object): boolean }).spoken({ name, lastModified });
+    const name = 'voice-20270101-120000.m4a';
+    expect(spoken(name, Date.now())).toBe(false);
+    $('#ch-composer').dispatchEvent(new dom.CustomEvent('ui-record', { bubbles: true, detail: { state: 'start' } }));
+    expect(spoken(name, Date.now() + 5)).toBe(true);
+    expect(spoken(name, Date.now() - 60_000)).toBe(false);
+    expect(spoken('meeting.m4a', Date.now() + 5)).toBe(false);
+  });
+
   it('is drawn at the press by the page itself: its name, its field and what was read before; no other page is loaded', async () => {
     await open(viewOf([task('t1', 'running'), task('t2', 'resting')]), memoryOf(), {
       talks: { t1: { posts: [asked('a'), said('b')], working: true, stops: true } },
@@ -1720,12 +1760,12 @@ describe('a task beside the chat', () => {
     const own = $('[data-asks="t1"] [data-own="one"]');
     own.value = 'after the tests';
     own.dispatchEvent(new dom.Event('input', { bubbles: true }));
-    $('[data-asks="t1"] [data-fk="ask-one"]').click();
+    $('[data-asks="t1"] .pj-actions [data-act="tsChoose"]').click();
     expect(last()).toMatchObject({
       url: '/api/dashboard/session/C0PRIVATE-t1/answer-choice',
       body: { label: 'after the tests' },
     });
-    $('[data-asks="t3"] [data-fk="ask-yes"]').click();
+    $('[data-asks="t3"] [data-decision="approve"]').click();
     await flush();
     expect(last()).toMatchObject({
       url: '/api/dashboard/session/C0PRIVATE-t3/permission',
@@ -1738,6 +1778,24 @@ describe('a task beside the chat', () => {
     expect($('[data-asks="t1"] [data-own="one"]').value).toBe('after the tests');
     await push({ type: 'chat', chat: { posts: [], more: false } });
     expect(shown('#ch-asks')).toBe(false);
+  });
+
+  it('a request that is answered hands the focus to no other request’s button', async () => {
+    const permit = (id: string) => ({
+      taskId: id,
+      sessionKey: `C0PRIVATE-${id}`,
+      ask: { kind: 'permission', approvalId: `approval_${id}`, tool: 'Bash', mine: true, advice: 'approve' },
+    });
+    await open(viewOf([task('t1', 'answer'), task('t2', 'answer')]), memoryOf(), {
+      chat: { posts: [], more: false, requests: [permit('t1'), permit('t2')] },
+    });
+    await flush();
+    const yes = (id: string) => $(`[data-asks="${id}"] [data-decision="approve"]`);
+    yes('t1').focus();
+    expect(dom.document.activeElement).toBe(yes('t1'));
+    await push({ type: 'chat', chat: { posts: [], more: false, requests: [permit('t2')] } });
+    expect(yes('t2')).toBeTruthy();
+    expect(dom.document.activeElement).toBe($('#ch-scroll'));
   });
 
   it('what it did and what it offers: a yes and a no for who may, and nothing to press once it is over', async () => {

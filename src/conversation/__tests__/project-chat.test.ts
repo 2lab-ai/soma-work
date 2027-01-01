@@ -30,7 +30,11 @@ vi.mock('../viewer', () => ({
   renderConversationListPage: vi.fn().mockReturnValue('<html></html>'),
   renderConversationViewPage: vi.fn().mockReturnValue('<html></html>'),
 }));
+const { heard } = vi.hoisted(() => ({ heard: vi.fn(async (): Promise<string | undefined> => undefined) }));
+vi.mock('../../a2t/voice-note', () => ({ saidInVoiceNote: heard }));
 vi.mock('../../session-archive', () => ({ getArchiveStore: () => ({ listRecent: () => [] }) }));
+
+import { ownWords } from '../../projects/chat/approvals';
 
 const OWNER = 'U0OWNER1';
 const OTHER = 'U0OTHER1';
@@ -238,6 +242,21 @@ describe('a project’s chat', () => {
       expect(body).toMatchObject({ ok: true });
       expect(body).not.toHaveProperty('held');
       expect(chats.chat(project.id).read().posts[2]).toMatchObject({ letInBy: ADMIN });
+    });
+
+    it('what they spoke on the page is their word; any other recording is read as what they quote', async () => {
+      heard.mockResolvedValue('Publish the release.\nToday.');
+      const note = { name: 'voice-20270101-120000.m4a', mimetype: 'audio/mp4', data: DOT };
+      await say(OWNER, 'listen', { attachments: [{ ...note, spoken: true }] });
+      await answered(2);
+      await say(OWNER, 'listen', { attachments: [{ ...note, name: 'meeting.m4a' }] });
+      await answered(4);
+      const own = chats
+        .chat(project.id)
+        .read()
+        .posts.filter(({ by }) => by === 'person');
+      expect(own.map(({ text }) => ownWords(text).text)).toEqual(['listen\n\nPublish the release.\nToday.', 'listen']);
+      expect(own[1].text).toBe('listen\n\n> meeting.m4a\n> Publish the release.\n> Today.');
     });
 
     it('a chat of a project they cannot see is a 404, whatever they ask for and however real it is', async () => {

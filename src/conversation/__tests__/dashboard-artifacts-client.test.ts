@@ -826,6 +826,40 @@ describe('T3 — the viewer: @2lab.ai/ui <ui-artifact-viewer tiles="none"> over 
       artViewItem(cid: string, a: Art): Record<string, unknown>;
     }>([...BASE_FNS, 'umMissingReason', 'artViewItem'], BASE_VARS, { _artDocCache: docs });
 
+  it('a marked picture goes into the field of the task that made it, also when another was opened meanwhile', () => {
+    const field = { id: 'pc-composer' };
+    const given: unknown[] = [];
+    const toasts: unknown[] = [];
+    let open: { take(file: string, text: string): unknown } | undefined;
+    const cache = { k: { conversationId: 'c' }, other: { conversationId: 'd' } };
+    const mark = (panelSessionKey: string) => {
+      const vars = {
+        window: {},
+        panelSessionKey,
+        _sessionCache: cache,
+        document: { getElementById: () => field },
+        artViewerEl: () => ({ close() {} }),
+        imOpen: (o: typeof open) => (open = o),
+        imInto: (box: unknown, ...rest: unknown[]) => given.push([box, ...rest]) > 0,
+        dashToast: (toast: unknown) => toasts.push(toast),
+      };
+      load<{ artMark(cid: string, a: Art): void }>(
+        [...BASE_FNS, 'umMissingReason', 'artViewItem', 'ansSession', 'artMark'],
+        BASE_VARS,
+        { _artDocCache: {}, ...vars },
+      ).artMark('c', png);
+    };
+    mark('other');
+    expect([open, toasts.length]).toEqual([undefined, 1]);
+    mark('k');
+    expect(open?.take('file', 'here')).toBe(true);
+    expect(given).toEqual([[field, 'file', 'here']]);
+    // The card shows another task by the time it is marked.
+    cache.k.conversationId = 'e';
+    expect(open?.take('file', 'here')).toBe(false);
+    expect(given).toHaveLength(1);
+  });
+
   it('is one element with no tiles of its own; the page keeps no dialog, no body renderer, no keys', () => {
     expect(TEMPLATE).toContain('<ui-artifact-viewer id="art-viewer" tiles="none" lang="ko"></ui-artifact-viewer>');
     for (const gone of [

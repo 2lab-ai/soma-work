@@ -8,7 +8,7 @@ const page = new Function('document', `${IMAGE_MARKS_JS}\nreturn { imMarkOf, imT
   imMarkOf(from: object, to: object, box: object): { x: number; y: number; w: number; h: number };
   imText(name: string, width: number, height: number, marks: object[]): string;
   imName(name: string): string;
-  imInto(box: object, file: unknown, text: string, replace?: unknown): void;
+  imInto(box: object, file: unknown, text: string, replace?: unknown): boolean;
 };
 const box = { width: 200, height: 100 };
 
@@ -46,5 +46,23 @@ describe('a mark', () => {
     expect(field.value).toBe('look\nhere');
     expect(files).toEqual(['a', 'b-marked']);
     expect(events).toEqual(['ui-input']);
+  });
+
+  it('a field that does not take it keeps what it has: the picture it was made of, and no words', () => {
+    const files: unknown[] = ['a', 'b'];
+    const field = {
+      value: 'look',
+      files,
+      removeFile: (at: number) => files.splice(at, 1),
+      // Too large, all together.
+      addFiles: (more: unknown[]) => files.push(...more.filter((each) => each !== 'b-marked')),
+      dispatchEvent: () => {
+        throw new Error('nothing changed');
+      },
+      focus() {},
+    };
+    expect(page.imInto(field, 'b-marked', 'here', 'b')).toBe(false);
+    expect(field.value).toBe('look');
+    expect(files).toEqual(['a', 'b']);
   });
 });

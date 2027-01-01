@@ -195,31 +195,41 @@ async function imPut() {
     var blob = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/png'); });
     if (!blob) throw new Error('no picture');
     var file = new File([blob], imName(it.name), { type: 'image/png' });
+    // Closed while it was drawn: nothing goes anywhere.
+    if (_im !== it) return;
     var say = document.getElementById('im-say').value.trim();
     var text = (say ? say + '\n' : '') + imText(it.name, width, height, it.marks);
-    if (it.take) it.take(file, text);
-    else imInto(it.composer, file, text, it.replace);
+    var went = it.take ? it.take(file, text) : imInto(it.composer, file, text, it.replace);
+    if (went === false) { imStays(it, '표시한 그림을 붙이지 못했습니다. 붙인 파일의 수와 크기를 줄인 뒤 다시 해 주세요'); return; }
     imClose();
   } catch (_e) {
-    it.busy = false;
-    imPaint();
-    var p = document.querySelector('#im header p');
-    p.textContent = '이 그림에는 표시할 수 없습니다. 그림을 내려받아 붙인 뒤 다시 해 주세요';
+    if (_im === it) imStays(it, '이 그림에는 표시할 수 없습니다. 그림을 내려받아 붙인 뒤 다시 해 주세요');
   }
 }
+function imStays(it, why) {
+  it.busy = false;
+  imPaint();
+  document.querySelector('#im header p').textContent = why;
+}
 // Into the field: the marked copy, in the place of the file it was made of, and the words after those that are there.
+// False: the field did not take it, and everything in it is as it was.
 function imInto(box, file, text, replace) {
-  if (!box) return;
-  if (replace && box.removeFile) {
-    var at = Array.prototype.indexOf.call(box.files || [], replace);
-    if (at >= 0) box.removeFile(at);
+  if (!box || !box.addFiles) return false;
+  function has(one) { return Array.prototype.indexOf.call(box.files || [], one) >= 0; }
+  var old = !!replace && !!box.removeFile && has(replace);
+  // First: together they may be more than the field takes.
+  if (old) box.removeFile(Array.prototype.indexOf.call(box.files, replace));
+  box.addFiles([file]);
+  if (!has(file)) {
+    if (old) box.addFiles([replace]);
+    return false;
   }
-  if (box.addFiles) box.addFiles([file]);
   var had = String(box.value || '').replace(/\s+$/, '');
   box.value = had ? had + '\n' + text : text;
   // A value the page sets says nothing by itself: whoever keeps drafts hears of it.
   box.dispatchEvent(new CustomEvent('ui-input', { bubbles: true, composed: true, detail: { value: box.value } }));
   if (box.focus) box.focus();
+  return true;
 }
 // The thumbnail of a picture that waits to be sent.
 document.addEventListener('click', function (e) {
