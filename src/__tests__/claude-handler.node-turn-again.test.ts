@@ -620,10 +620,10 @@ describe('what happens to a card while its turn waits for its node', () => {
     expect(asked).toHaveLength(3); // the words of a try that was on its way, which the port then keeps
 
     // The next turn's answer is its own, though the one before takes its back only now.
-    handler.beforeNodeTurn(KEY, () => true);
+    handler.beforeNodeTurn(KEY, () => false);
     takeBack();
-    wanted = false;
-    expect(prepared[1].stillWanted?.()).toBe(true);
+    wanted = true;
+    expect(prepared[1].stillWanted?.()).toBe(false);
   });
 
   it('it counts as waiting until its first frame, and not after its end', async () => {
@@ -642,9 +642,15 @@ describe('what happens to a card while its turn waits for its node', () => {
     expect((runTurn(card()), await pass(100))).toBeUndefined();
     expect(handler.nodeTurnWaits(KEY)).toBe(false);
 
-    tries('is at work');
-    runTurn(card({ nodePlacement: undefined }));
-    expect(handler.nodeTurnWaits(KEY)).toBe(false); // a card of the main host waits for nothing
+    // A card of the main host waits for nothing.
+    for (const over of [{}, { nodePlacement: undefined }]) {
+      let waits: boolean | undefined;
+      whilePrepared = () => void (waits = handler.nodeTurnWaits(KEY));
+      tries('not-sent');
+      runTurn(card(over));
+      await pass(100);
+      expect(waits).toBe('nodePlacement' in over === false);
+    }
   });
 
   it('the card is pinned with the request whose turn it was, or with none', async () => {

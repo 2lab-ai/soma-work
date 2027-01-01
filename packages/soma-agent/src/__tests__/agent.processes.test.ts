@@ -569,6 +569,16 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(await held).toMatchObject({ code: 0 });
   });
 
+  it('… and one that a sweep found gone, though its result cannot be kept, holds back nothing', async () => {
+    leftTurn('marker-gone', 'sess-gone', 'gone-1');
+    const digest = createHash('sha256').update('sess-gone\0gone-1').digest('hex').slice(0, 32);
+    fs.mkdirSync(path.join(h.paths.run, `ended-${digest}.json`));
+    h.start({ timing: { ...FAST, orphanRetryMs: 300 }, processes: { findMarked: noMarked } });
+    await h.main.waitFor('hello');
+    await h.turn({ sessionKey: 'sess-gone', turnId: 'gone-2' });
+    expect(h.logs.join('\n')).toContain('could not be kept');
+  });
+
   // Bot review of #1768 at f5501e3a (P1): each waiting turn began a sweep of its own, beside the others.
   it('turns that wait for what an earlier agent left share the sweeps: one runs at a time', async () => {
     const children = new Map(['a', 'b', 'c'].map((name) => [`marker-${name}`, escapedChild(`marker-${name}`)]));

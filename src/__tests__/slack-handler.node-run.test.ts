@@ -1271,6 +1271,26 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
       }
     });
 
+    it('a card whose goal is at work: the loop leaves it to the request, whatever that is', async () => {
+      const { card, left } = await killedWhileItWaited({});
+      card.goal = { goalId: 'g1', objective: 'ship it', status: 'active', continuationCount: 1, maxContinuations: 5 };
+      restartFrom(left);
+      await recover(card);
+      const loop = vi.fn();
+      handler.setGoalTurnSettledHandler(loop);
+      handler.resumeActiveGoals();
+      expect(loop).not.toHaveBeenCalled();
+    });
+
+    it('a `%` directive goes with a skill again: that one is only looked up when it goes', async () => {
+      const fire = { keys: ['z'], invokedBlock: '<z>Plan first.</z>', banner: { text: 'z!' } };
+      const skill = { handled: true, continueWithPrompt: '$z start', deferredSkillFire: fire };
+      handlerAny.inputProcessor.routeCommand.mockResolvedValue(skill);
+      const { left } = await killedWhileItWaited({ text: '%nogoal $z start' });
+      expect(left.entries[0].left).toBeUndefined();
+      expect(replayEvent(left.entries[0]).text).toBe('%nogoal $z start');
+    });
+
     it('a `%` directive goes with the words again: nothing of them is taken for done', async () => {
       const { card, left } = await killedWhileItWaited({ text: '%nogoal fix the build' });
       expect(left.entries[0].left).toBeUndefined();

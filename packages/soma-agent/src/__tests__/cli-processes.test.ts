@@ -818,6 +818,15 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       expect(signalled).toContain(HELPER.pid);
     });
 
+    it('… and where a look is always under way, as of a CLI that lives on, it ends all the same', async () => {
+      let looks = 0;
+      // As long as it is asked, and for the test's sake not for ever.
+      const looking = () => (++looks < 50 ? new Promise<void>((resolve) => setImmediate(resolve)) : undefined);
+      const findMarked = () => Promise.reject(new Error('the scan failed'));
+      expect(await sweep({ noted: new Map(), looking }, {}, { findMarked })).toMatchObject({ kept: [run(4280)] });
+      expect(looks).toBe(1);
+    });
+
     it('… and where it saw nothing more, what was ended before it still counts', async () => {
       let asked = 0;
       const looking = () => (++asked === 1 ? Promise.resolve() : undefined);
