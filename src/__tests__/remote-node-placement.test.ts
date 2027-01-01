@@ -161,7 +161,8 @@ describe('pinned (R17)', () => {
     expect(pinNodePlacement(session, 5)).toBe(true);
     expect(session.nodePlacement).toMatchObject({ pinnedAt: 5 });
     expect(isPinnedPlacement(session.nodePlacement)).toBe(true);
-    expect(pinNodePlacement(session, 9)).toBe(false);
+    expect(pinNodePlacement(session, 9, 'e1')).toBe(false);
+    expect(session.nodePlacement).not.toHaveProperty('pinnedBy');
     expect(session.nodePlacement?.pinnedAt).toBe(5);
     const local: { nodePlacement?: NodePlacement } = {};
     expect(pinNodePlacement(local, 5)).toBe(false);
@@ -516,6 +517,24 @@ describe('review round 3 of #1571 — the plan and the node request’s state', 
     // golden: the pinned card's own message runs on its node as before.
     expect(planner.plan({ sessionKey: 'C1535:10.0', userId: OWNER, session, event: event(), admitted: false })).toEqual(
       { event: event(), offLimit: true },
+    );
+  });
+
+  // #1768 — another turn of the card came first after a restart (a follow-up, a scheduled fire) and pinned it: the request
+  // that waited never ran.
+  it.each([
+    ['its own turn', 'e1', true],
+    ['the turn of another request', 'e2', false],
+    ['a turn the line held nothing for', '', false],
+  ])('a node request carried to a card pinned by %s', (_whose, pinnedBy, started) => {
+    const { planner } = plannerOf(directory());
+    const session = { ownerId: OWNER, nodePlacement: { ...unpinned(), pinnedAt: 1, pinnedBy } };
+    const carried = event({ routeContext: { nodeRun: MINE.id, userTaskEntryId: 'e1' } });
+    const input = { sessionKey: 'C1535:10.0', userId: OWNER, session, event: carried, admitted: true };
+    expect(planner.plan(input)).toEqual(
+      started
+        ? { event: carried, offLimit: true, alreadyStarted: true }
+        : { event: event({ routeContext: { userTaskEntryId: 'e1' } }), offLimit: true },
     );
   });
 

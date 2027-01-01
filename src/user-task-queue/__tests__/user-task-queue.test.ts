@@ -83,7 +83,12 @@ function input(over: Partial<GateInput> = {}): GateInput {
     channel: 'C1',
     threadTs: '2.0',
     text: 'second task please',
-    message: { user: 'U1', channel: 'C1', ts: '2.0', text: 'second task please' },
+    message: {
+      user: 'U1',
+      channel: over.channel ?? 'C1',
+      ts: (over.sessionKey ?? 'C1:2.0').slice(3),
+      text: 'second task please',
+    },
     continuation: 'none',
     admitted: false,
     ...over,

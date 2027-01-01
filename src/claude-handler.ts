@@ -136,6 +136,7 @@ import {
 import type {
   ActivityState,
   ConversationSession,
+  SessionGoalFirstFailure,
   SessionIncidentRequest,
   SessionLink,
   SessionLinks,
@@ -1725,6 +1726,7 @@ export class ClaudeHandler implements TurnSteeringPort {
       run.rollbackTaken = undefined;
       const nodeId = session?.nodePlacement?.nodeId;
       let begun = false;
+      if (sessionKey && nodeId) this.unopenedNodeTurns.add(sessionKey);
       // Why nothing of the try reached its node, if nothing did — whoever ended it. The rollback it took is still owed then:
       // only one it really took (its owner may have taken it back while it was prepared), and to the same conversation.
       const neverStarted = () => {
@@ -1748,12 +1750,14 @@ export class ClaudeHandler implements TurnSteeringPort {
           run,
         )) {
           begun = true;
+          if (sessionKey) this.unopenedNodeTurns.delete(sessionKey);
           yield message;
         }
         neverStarted(); // A turn whose reader left it ends here, without an error.
         return;
       } catch (error) {
         const why = neverStarted();
+        if (why && !this.nodeTurnWanted(session, sessionKey, abortController)) return; // As a stopped turn.
         if (!why || why === 'not-sent' || !session) throw error;
         const over = () => new NodeTurnUnavailableError(nodeTurnNotStartedText(why), { whole: true });
         // A node that is away was not asked: no try of the three, but the hour goes on. Past it the gate has the words.
@@ -1776,8 +1780,34 @@ export class ClaudeHandler implements TurnSteeringPort {
         // Its files only for a next try: the bot's copies go with the turn, and a request sent again brings its own.
         if (nodeUploads) session.nodeUploads = run.givenBack = nodeUploads;
         run.nodeAskedBefore = true;
+      } finally {
+        if (sessionKey) this.unopenedNodeTurns.delete(sessionKey);
       }
     }
+  }
+
+  /** #1768 — the card's turn has had no word of its CLI yet: its request may still wait for its node. */
+  nodeTurnWaits(sessionKey: string): boolean {
+    return this.unopenedNodeTurns.has(sessionKey);
+  }
+
+  /** #1768 — asked right before the session's turn goes out to its node: false ends it unsent. The answer takes it back. */
+  beforeNodeTurn(sessionKey: string, stillWanted: () => boolean): () => void {
+    this.beforeNodeTurns.set(sessionKey, stillWanted);
+    return () => {
+      if (this.beforeNodeTurns.get(sessionKey) === stillWanted) this.beforeNodeTurns.delete(sessionKey);
+    };
+  }
+
+  /** A turn may wait an hour for its node: not wanted any more once its card is closed, or whoever it is for says so. */
+  private nodeTurnWanted(
+    session: ConversationSession | undefined,
+    sessionKey: string | undefined,
+    abort: AbortController | undefined,
+  ): boolean {
+    if (session?.terminated) abort?.abort('session-close');
+    else if (!sessionKey || this.beforeNodeTurns.get(sessionKey)?.() !== false) return true;
+    return false;
   }
 
   /**
@@ -1943,6 +1973,8 @@ export class ClaudeHandler implements TurnSteeringPort {
     // it opens the turn, so the context did not move and nothing may be stamped later.
     let rewindStamps: ContextRewindRecord[] | undefined;
     let rewindUndo: { spans: ContextRewindRecord[] | undefined; anchor: string | undefined } | undefined;
+    /** The goal's first failure, which lies on the branch the rollback drops (#745): the next failure starts a new one. */
+    let droppedFailure: SessionGoalFirstFailure | undefined;
     try {
       // llmux down: the turn ends here with one message that names the endpoint,
       // not after minutes of the CLI's own connection retries.
@@ -2034,7 +2066,10 @@ export class ClaudeHandler implements TurnSteeringPort {
           // ordinary path provably unchanged.
           ...(incident ? { getIncidentEvidenceConfig, onIncidentEvidence: incident.onEvidence } : {}),
           ...(dispatch.kind === 'node'
-            ? { nodeTurns: run?.nodeAskedBefore ? ownerToldBefore(dispatch.port) : dispatch.port }
+            ? {
+                nodeTurns: run?.nodeAskedBefore ? ownerToldBefore(dispatch.port) : dispatch.port,
+                nodeTurnWanted: () => this.nodeTurnWanted(session, sessionKey, abortController),
+              }
             : {}),
         },
       );
@@ -2065,9 +2100,7 @@ export class ClaudeHandler implements TurnSteeringPort {
         if (rewind) {
           if (run) run.rollbackTaken = { rewind: rewind.rewind, redo: redoBefore, sessionId: session.sessionId };
           options.resumeSessionAt = rewind.uuid;
-          // The goal's first failure lies on the dropped branch now (#745): the
-          // next failure starts a new one.
-          if (session.goal?.firstFailure) session.goal.firstFailure = undefined;
+          droppedFailure = session.goal?.firstFailure;
           // SSOT 2026-11-25: what it dropped leaves the dashboard chat for good — stamped once the CLI opens the
           // turn: every span the session knows, the one just applied and any the cap of 10 just let go.
           rewindStamps = [...new Set([...(spansBefore ?? []), ...(session.contextRewinds ?? [])])];
@@ -2676,6 +2709,9 @@ export class ClaudeHandler implements TurnSteeringPort {
               if (rewindStamps) this.stampRewoundSpans(session, rewindStamps);
               rewindStamps = undefined;
               rewindUndo = undefined;
+              if (droppedFailure && session.goal?.firstFailure === droppedFailure)
+                session.goal.firstFailure = undefined;
+              droppedFailure = undefined;
               if (session.rewindUnopened) {
                 // On disk at once: a restart from here must not roll back what this turn says.
                 session.rewindUnopened = undefined;
@@ -2691,9 +2727,12 @@ export class ClaudeHandler implements TurnSteeringPort {
               // #1535 (R17) — the node's CLI opened this card's first node turn: the card stays on that node now.
               // Review round 3 of #1571 — the line hears it first (its request `started`, persisted), then the pin is
               // saved: a restart between the two never enters the request again.
-              if (dispatch.kind === 'node' && session.nodePlacement && session.nodePlacement.pinnedAt === undefined) {
-                if (sessionKey) nodeRunStarted(sessionKey);
-                if (pinNodePlacement(session)) {
+              // Review round 4 — a request handed back to main from a node card is the line's until its main turn opens,
+              // too: this is that moment. #1768 — and one that runs on a card another turn has pinned. Nothing held:
+              // nothing happens.
+              const request = sessionKey ? nodeRunStarted(sessionKey) : undefined;
+              if (dispatch.kind === 'node') {
+                if (pinNodePlacement(session, Date.now(), request ?? '')) {
                   this.logger.info('Node card pinned to its node', { sessionKey });
                   // Review round 4 of #1571 — a save that says when it failed: the line's `started` then stays past
                   // the run, and the card is pinned from it (the run's end, or the boot).
@@ -2706,10 +2745,6 @@ export class ClaudeHandler implements TurnSteeringPort {
                     });
                   }
                 }
-              } else if (dispatch.kind === 'local' && sessionKey) {
-                // Review round 4 of #1571 — a request handed back to main from a node card is the line's until its main
-                // turn opens: this is that moment (nothing held for the card: nothing happens).
-                nodeRunStarted(sessionKey);
               }
               this.logger.info('Session initialized', {
                 sessionId: message.session_id,
@@ -3486,6 +3521,10 @@ export class ClaudeHandler implements TurnSteeringPort {
   /** #1473 — when each session's turn loop last ended, until the host reads it as the run settles. */
   /** #1473 — an abandoned run's end, by session key, while it settles and closes its query (`awaitPreviousRunEnd`). */
   private readonly runsEnding = new Map<string, Promise<void>>();
+
+  /** #1768 — `nodeTurnWaits` and `beforeNodeTurn`, by session key. */
+  private readonly unopenedNodeTurns = new Set<string>();
+  private readonly beforeNodeTurns = new Map<string, () => boolean>();
   private readonly turnLoopEndedAt = new Map<string, number>();
 
   /**

@@ -3493,6 +3493,39 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(processFiles.mock.calls[1][0].text).toBe('대신 이걸 해줘');
     });
 
+    it('#1768 — while the turn waits for its node it cuts nothing: that request would be lost; its own words keep their place', async () => {
+      const { settle } = await startBusyTurn();
+      let waits = true;
+      claudeHandler.nodeTurnWaits = vi.fn((key: string) => key === SESSION_KEY && waits);
+
+      await handler.handleMessage(message({ ts: '333.444', text: '!대신 이걸 해줘' }), say());
+      expect(abortSession).not.toHaveBeenCalled();
+      expect(items()).toMatchObject([{ state: 'queued', message: { text: '대신 이걸 해줘' } }]);
+      expect(postSystemMessage).toHaveBeenCalledWith(
+        CHANNEL,
+        expect.stringContaining('앞 요청이 아직 노드를 기다리고'),
+        expect.anything(),
+      );
+
+      // Started there: the button on that row does what it says.
+      waits = false;
+      const [row] = items();
+      const epoch = handlerAny.getFollowupQueue().getTurnEpoch(SESSION_KEY);
+      const sent = handlerAny.followupDispatcher.sendNow(SESSION_KEY, row.id, row.epoch, 'U_OWNER', epoch);
+      await tick();
+      expect(abortSession).toHaveBeenCalledWith(SESSION_KEY, 'user-interrupted');
+      await settle();
+      expect(await sent).toMatchObject({ status: 'dispatched' });
+    });
+
+    it('#1768 — a stop ends the wait for a node', async () => {
+      const { settle } = await startBusyTurn();
+      claudeHandler.nodeTurnWaits = vi.fn(() => true);
+      await handler.handleMessage(message({ ts: '333.444', text: '!' }), say());
+      expect(abortSession.mock.calls).toEqual([[SESSION_KEY]]); // 'user-stop', the default
+      await settle();
+    });
+
     it('never steers or aborts with a `/z goal` objective that starts with `!` — it queues as a turn (review P1, PR #305)', async () => {
       const { settle } = await startBusyTurn();
 
@@ -9132,6 +9165,109 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(startWithContinuation, 'a removed goal never runs').toHaveBeenCalledTimes(1);
       expect(items()[0].state).toBe('resolved');
       expect(postSystemMessage).toHaveBeenCalledWith(CHANNEL, expect.stringContaining('시작 전에'), expect.anything());
+    });
+
+    describe('#1768 — a goal’s turn that waits for its node', () => {
+      /** What the turn is asked as it goes out to its node. */
+      let look: (() => boolean) | undefined;
+      beforeEach(() => {
+        look = undefined;
+        claudeHandler.beforeNodeTurn = vi.fn((key: string, asked: () => boolean) => {
+          expect(key).toBe(SESSION_KEY);
+          look = asked;
+          return () => {
+            look = undefined;
+          };
+        });
+      });
+      const FIRST = { handled: true, continueWithPrompt: '릴리즈', verbatimPrompt: true };
+      const notices = (): string[] =>
+        [...postSystemMessage.mock.calls, ...goalNotices.mock.calls]
+          .map((call) => String(call[1]))
+          .filter((text) => text.startsWith('⏭️'));
+      /** Each is under way and waits: the goal's opening turn, one the loop goes on with, a card that began with its goal. */
+      async function waiting(kind: 'opening' | 'continuation' | 'first message') {
+        const gate = deferred<any>();
+        startWithContinuation.mockImplementationOnce(() => gate.promise);
+        let over: Promise<unknown>;
+        if (kind === 'opening') {
+          registrySession.goal = undefined;
+          over = handler.handleHostGoalAction(SESSION_KEY, { action: 'add', objective: '새 목표' });
+        } else {
+          registrySession.goal = activeGoal();
+          const first = { text: 'goal 릴리즈' };
+          if (kind === 'first message') routeCommand.mockResolvedValueOnce(FIRST);
+          over = handler.handleMessage(
+            message(kind === 'first message' ? first : { synthetic: true, routeContext: { goalContinuation: true } }),
+            say(),
+          );
+        }
+        await vi.waitFor(() => expect(look).toBeDefined());
+        return async () => {
+          gate.resolve({ hasPendingChoice: false });
+          await over;
+          await tick();
+        };
+      }
+
+      const DELETED = () => void (registrySession.goal = undefined);
+      const PAUSED = () => void (registrySession.goal = { ...registrySession.goal, status: 'paused' });
+      const REPLACED = () => void (registrySession.goal = activeGoal({ goalId: 'g9' }));
+      it.each([
+        ['opening', 'deleted', DELETED, '시작 전에'],
+        ['opening', 'paused', PAUSED, '시작 전에'],
+        ['opening', 'replaced', REPLACED, '시작 전에'],
+        ['continuation', 'deleted', DELETED, undefined], // nobody sent that one
+        ['continuation', 'replaced', REPLACED, undefined],
+        ['first message', 'deleted', DELETED, '시작 전에'],
+      ] as const)('%s, its goal %s meanwhile: it ends unsent, its sender is told, what waits runs', async (kind, _how, change, words) => {
+        const end = await waiting(kind);
+        const before = notices().length;
+        expect(look?.(), 'its goal is still the one').toBe(true);
+        expect(abortSession).not.toHaveBeenCalled();
+        await handler.handleMessage(message({ ts: '555.666', text: '그 다음 일' }), say());
+
+        change();
+        expect(look?.()).toBe(false);
+        expect(abortSession).toHaveBeenCalledWith(SESSION_KEY, 'supersede');
+        await end();
+        await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
+        expect(notices().slice(before)).toEqual(words ? [expect.stringContaining(words)] : []);
+        expect(items()).toMatchObject([{ state: 'resolved', message: { text: '그 다음 일' } }]);
+      });
+
+      it('a turn that is not the goal’s own is not asked about it', async () => {
+        registrySession.goal = activeGoal();
+        const { settle } = await startBusyTurn();
+        expect(look).toBeUndefined();
+        await settle();
+      });
+
+      it('a goal paused and taken up again while its opening ends: it is opened anew', async () => {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', text: 'goal 새 목표' }), say());
+        const gate = deferred<any>();
+        startWithContinuation.mockImplementationOnce(() => gate.promise);
+        const over = settle();
+        await vi.waitFor(() => expect(look).toBeDefined());
+        const { goalId } = registrySession.goal;
+        await handler.handleMessage(message({ ts: '333.555', text: 'goal pause' }), say());
+        look?.();
+        await handler.handleMessage(message({ ts: '333.666', text: 'goal resume' }), say());
+        gate.resolve({ hasPendingChoice: false });
+        await over;
+        await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(3));
+        expect(registrySession.goal).toMatchObject({ goalId, status: 'active' });
+      });
+
+      it('goes on when nothing happened to its goal, and nobody asks after its end', async () => {
+        const end = await waiting('opening');
+        look?.();
+        await end();
+        expect(look).toBeUndefined();
+        expect(notices()).toEqual([]);
+        expect(abortSession).not.toHaveBeenCalled();
+      });
     });
 
     it('`goal done` with a queued next goal promotes it at once and queues its opening turn behind the running one', async () => {

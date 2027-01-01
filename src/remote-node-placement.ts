@@ -560,12 +560,16 @@ export function hasRunOnNode(
 
 /**
  * The card's first node turn opened the CLI on its node (the node CLI's `system/init`): pin the card there, once. True
- * when it was pinned now (the caller saves the session).
+ * when it was pinned now (the caller saves the session). `by`: {@link NodePlacement.pinnedBy}.
  */
-export function pinNodePlacement(session: { nodePlacement?: NodePlacement }, now: number = Date.now()): boolean {
+export function pinNodePlacement(
+  session: { nodePlacement?: NodePlacement },
+  now: number = Date.now(),
+  by?: string,
+): boolean {
   const placement = session.nodePlacement;
   if (!placement || placement.pinnedAt !== undefined) return false;
-  session.nodePlacement = { ...placement, pinnedAt: now };
+  session.nodePlacement = { ...placement, pinnedAt: now, ...(by !== undefined ? { pinnedBy: by } : {}) };
   return true;
 }
 
@@ -586,7 +590,8 @@ export function pinIfRanOnNode(session: { nodePlacement?: NodePlacement; session
  */
 export interface NodeRunLine {
   handOff(session: object, sessionKey: string): boolean;
-  started(sessionKey: string): void;
+  /** The id of the request it held for that turn, if it held one. */
+  started(sessionKey: string): string | undefined;
   mainCard?(session: object, sessionKey: string): void;
 }
 
@@ -637,13 +642,13 @@ export function nodeOfflineFallbackText(handed: boolean): string {
 
 /**
  * The card's node turn opened its CLI on the node: the line hears it first (its request `started`, persisted — review
- * round 3 of #1571), before the caller saves the pin.
+ * round 3 of #1571), before the caller saves the pin. The request's id, for that pin.
  */
-export function nodeRunStarted(sessionKey: string): void {
+export function nodeRunStarted(sessionKey: string): string | undefined {
   try {
-    line?.started(sessionKey);
+    return line?.started(sessionKey);
   } catch {
-    // A line that cannot hear it: the pinned card still never runs the request again (`alreadyStarted`).
+    return undefined;
   }
 }
 
@@ -887,11 +892,13 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
       const placement = input.session?.nodePlacement;
       if (placement !== undefined && placement !== null) {
         if (hasRunOnNode(input.session)) {
-          // Review round 3 of #1571 — a request carried here is the one whose node turn pinned the card (a restart cut
-          // the line's word of it): not again.
-          return carried
+          if (!carried) return { event: input.event, offLimit: true };
+          // Review round 3 of #1571 — a request carried here whose own node turn pinned the card (a restart cut the
+          // line's word of it): not again. #1768 — pinned by another turn meanwhile, it runs as any message of the card.
+          const by = (placement as NodePlacement).pinnedBy;
+          return by === undefined || by === input.event.routeContext?.userTaskEntryId
             ? { event: input.event, offLimit: true, alreadyStarted: true }
-            : { event: input.event, offLimit: true };
+            : { event: withNodeRun(input.event, undefined), offLimit: true };
         }
         // Review round 3 of #1571 — the line handed the card's request back to main (a restart may have kept the
         // placement): the hand-off wins — the card is a main card, what is left of the placement goes (told already).

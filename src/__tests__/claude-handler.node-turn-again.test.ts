@@ -10,11 +10,11 @@ import { encodeContextAnchor } from '@soma/slack/context-anchor';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { queryMock, prepared, PORT } = vi.hoisted(() => {
-  const prepared: Array<{ ownerTold?: boolean }> = [];
+  const prepared: Array<{ ownerTold?: boolean; stillWanted?: () => boolean }> = [];
   return {
     queryMock: vi.fn(),
     prepared,
-    PORT: { prepare: (request: { ownerTold?: boolean }) => void prepared.push(request) },
+    PORT: { prepare: (request: (typeof prepared)[number]) => void prepared.push(request) },
   };
 });
 
@@ -29,13 +29,14 @@ vi.mock('../auth/query-env-builder', async (original) => ({
     env: { ANTHROPIC_BASE_URL: opts.llmuxTenant?.baseUrl, ANTHROPIC_API_KEY: opts.llmuxTenant?.secret },
   })),
 }));
+type Deps = { nodeTurns?: typeof PORT; nodeTurnWanted?: () => boolean };
 /** What each try was built with. As the real builder: the uploads are the node's from then on, the session has none. */
 const built: Array<{ uploads: unknown }> = [];
 /** What happens while a try is prepared. */
 let whilePrepared: (() => void) | undefined;
 vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({
-  buildStreamOptions: vi.fn(async ({ session }: { session: ConversationSession }, deps: { nodeTurns: typeof PORT }) => {
-    deps.nodeTurns.prepare({});
+  buildStreamOptions: vi.fn(async ({ session }: { session: ConversationSession }, deps: Deps) => {
+    deps.nodeTurns?.prepare({ stillWanted: deps.nodeTurnWanted });
     built.push({ uploads: session.nodeUploads });
     delete session.nodeUploads;
     whilePrepared?.();
@@ -486,6 +487,27 @@ describe('a turn that did not start on its node', () => {
     expect(asked.map((one) => one.resumeSessionAt)).toEqual([U(3), undefined]);
   });
 
+  // Bot review of #1768 at d5034312: taken back then, the rollback dropped nothing, and the stall goes on where it was.
+  it('… and the goal keeps its first failure until the CLI opens the turn that drops it', async () => {
+    tries('lost', 'opens');
+    const firstFailure = { anchor: 'x', at: 1, turns: 2, progressed: false };
+    const session = card({ ...rollback(), goal: { goalId: 'g1', status: 'active', firstFailure } as never });
+    runTurn(session);
+    await pass(1_000);
+    expect(asked).toHaveLength(1);
+    expect(session.goal?.firstFailure).toBe(firstFailure);
+    await pass(2_000);
+    expect(session.goal?.firstFailure).toBeUndefined();
+
+    // A newer one is not this rollback's.
+    tries('is at work');
+    const next = card({ ...rollback(), goal: { goalId: 'g1', status: 'active', firstFailure } as never });
+    whilePrepared = () => void (whilePrepared = undefined);
+    runTurn(next);
+    await pass(100);
+    expect(next.goal?.firstFailure).toBe(firstFailure);
+  });
+
   it('… and one its owner took back while the try was prepared is not put back', async () => {
     tries('lost', 'opens');
     const session = card(rollback());
@@ -564,5 +586,76 @@ describe('a turn that did not start on its node', () => {
     await pass(60_000);
     expect(turn.error?.message).toBe('refused on purpose');
     expect(asked).toHaveLength(1);
+  });
+});
+
+describe('what happens to a card while its turn waits for its node', () => {
+  it('the card is closed: nothing is sent any more', async () => {
+    tries('lost', 'opens');
+    const session = card();
+    const turn = runTurn(session);
+    await pass(1_500);
+    expect(prepared[0].stillWanted?.()).toBe(true); // what the port asks as the turn goes out
+    session.terminated = true;
+    expect(prepared[0].stillWanted?.()).toBe(false);
+    expect(turn.stop.signal.reason).toBe('session-close');
+    await pass(60_000);
+    expect(turn).toMatchObject({ over: true, error: undefined, frames: [] });
+    expect(asked).toHaveLength(1);
+  });
+
+  it('whoever it is for says that it is not wanted any more: it ends as a stopped one, and is not asked again', async () => {
+    tries('not-sent', 'lost', 'opens');
+    let wanted = true;
+    const takeBack = handler.beforeNodeTurn(KEY, () => wanted);
+    const before = runTurn(card());
+    await pass(100);
+    expect(before.error).toBeInstanceOf(Error); // refused on purpose, and wanted: its person hears it
+    const turn = runTurn(card());
+    await pass(100);
+    wanted = false;
+    expect(prepared[1].stillWanted?.()).toBe(false);
+    await pass(60_000);
+    expect(turn).toMatchObject({ over: true, error: undefined });
+    expect(asked).toHaveLength(3); // the words of a try that was on its way, which the port then keeps
+
+    // The next turn's answer is its own, though the one before takes its back only now.
+    handler.beforeNodeTurn(KEY, () => true);
+    takeBack();
+    wanted = false;
+    expect(prepared[1].stillWanted?.()).toBe(true);
+  });
+
+  it('it counts as waiting until its first frame, and not after its end', async () => {
+    tries('lost', 'is at work');
+    expect(handler.nodeTurnWaits(KEY)).toBe(false);
+    const turn = runTurn(card());
+    await pass(1_900);
+    expect(handler.nodeTurnWaits(KEY)).toBe(true);
+    await pass(200);
+    expect(turn.frames).toHaveLength(1);
+    expect(handler.nodeTurnWaits(KEY)).toBe(false);
+    turn.leave();
+    await pass(20_000);
+
+    tries('not-sent');
+    expect((runTurn(card()), await pass(100))).toBeUndefined();
+    expect(handler.nodeTurnWaits(KEY)).toBe(false);
+
+    tries('is at work');
+    runTurn(card({ nodePlacement: undefined }));
+    expect(handler.nodeTurnWaits(KEY)).toBe(false); // a card of the main host waits for nothing
+  });
+
+  it('the card is pinned with the request whose turn it was, or with none', async () => {
+    const held = ['e1', undefined];
+    setNodeRunLine({ handOff: () => false, started: () => held.shift() });
+    for (const pinnedBy of ['e1', '']) {
+      tries('opens');
+      const session = card({ sessionId: undefined }, false);
+      runTurn(session);
+      await pass(100);
+      expect(session.nodePlacement).toMatchObject({ pinnedAt: expect.any(Number), pinnedBy });
+    }
   });
 });

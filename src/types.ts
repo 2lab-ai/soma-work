@@ -282,6 +282,11 @@ export interface NodePlacement {
    */
   readonly pinnedAt?: number;
   /**
+   * #1768 — whose turn that was: the request the task queue held for it (its entry's id), '' when it held none. A request
+   * the queue sends again is taken for done only when its own turn pinned the card. Absent: a pin from before this.
+   */
+  readonly pinnedBy?: string;
+  /**
    * RN-9 (#1540, D6) — the existing checkout on the node its owner chose for this card (before its first node turn):
    * `path` is the checkout, `root` the node's allowed root it was chosen under. From then on the checkout is the card's
    * folder wherever the card's folder is used — the CLI's folder, the write boundary's root, the sandbox's writes —

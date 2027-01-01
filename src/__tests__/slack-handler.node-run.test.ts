@@ -5,7 +5,13 @@ vi.mock('../slack/autoskill-fire', () => ({
 }));
 
 import { getMetricsEmitter } from '../metrics/event-emitter';
-import { createNodeRunPlanner, fallBackToMain, nodeRunStarted, type UserNodeDirectory } from '../remote-node-placement';
+import {
+  createNodeRunPlanner,
+  fallBackToMain,
+  nodeRunStarted,
+  pinNodePlacement,
+  type UserNodeDirectory,
+} from '../remote-node-placement';
 import { SlackHandler } from '../slack-handler';
 import { userSettingsStore } from '../user-settings-store';
 import { replayEvent } from '../user-task-queue/host';
@@ -103,6 +109,7 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
       getSessionByKey: vi.fn((key: string) => sessions.get(key)),
       getAllSessions: vi.fn(() => sessions),
       saveSessions: vi.fn(),
+      saveSessionsOrThrow: vi.fn(),
       canInterrupt: vi.fn().mockReturnValue(true),
       setActivityStateByKey: vi.fn(),
       broadcastSessionUpdate: vi.fn(),
@@ -319,7 +326,7 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     expect(ledger.entries[0].node).toBeUndefined();
     // Review round 2 of #1571: the very request the click took — handed to the line (persisted) at the fallback.
     expect(ledger.entries[0].id).toBe(entryId);
-    expect((ledger.entries[0].message as any).routeContext?.mainFallback).toBe(true);
+    expect(replayEvent(ledger.entries[0]).routeContext).toMatchObject({ mainFallback: true });
     expect(sessions.get('C123:200.0').nodePlacement).toBeUndefined();
     // The card is a main card now: its main session folder is made, once.
     expect(handlerAny.sessionInitializer.giveMainFolder).toHaveBeenCalledTimes(1);
@@ -542,9 +549,7 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     const command = message('600.0', { ts: '600.01', text: 'goal ship it' });
     await handler.handleMessage(command, vi.fn());
     await vi.waitFor(() => expect(ledger.entries[0]?.state).toBe('waiting'));
-    const handedMessage = ledger.entries[0].message as any;
-    expect(handedMessage.text).toBe('ship it');
-    expect(handedMessage.routeContext?.mainFallback).toBe(true);
+    expect(replayEvent(ledger.entries[0])).toMatchObject({ text: 'ship it', routeContext: { mainFallback: true } });
     queue.release(OWNER);
     await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
     await tick();
@@ -1075,8 +1080,7 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
   });
 
   // Bot review of #1768 at 3f3a7689: a turn may wait long for its node, and the host may be killed meanwhile. The start
-  // after that finds a card that was at work and its first request in the line. What ran first would pin the card, and
-  // the request would be taken for one that already ran.
+  // after that finds a card that was at work and its first request in the line.
   describe('a restart while a card’s first request waits for its node', () => {
     const FILES = [{ id: 'F1', name: 'report.pdf' }];
     /** The records the killed host left: its ledger, and the cards as `sessions` has them. */
@@ -1121,12 +1125,15 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     it.each([
       ['in its own thread', undefined],
       ['in a work thread of its own', '801.0'],
-    ])('%s: the request runs, once, with its files; nothing of the host goes before it', async (_where, workThread) => {
+    ])('%s: the request runs, once, with its files, and the host sends no resume in its place', async (_where, workThread) => {
       const { card, left } = await killedWhileItWaited({}, workThread);
       const boot = restartFrom(left);
       await recover(card);
       expect(startWithContinuation).not.toHaveBeenCalled();
       expect(card.activityState).toBe('idle');
+      expect(handlerAny.app.client.chat.postMessage).not.toHaveBeenCalled();
+      // Slack sends the mention again: no second card.
+      await handler.handleMessage(message('800.0', { ts: '800.01', files: FILES }), vi.fn());
       boot.queue.release(OWNER);
       await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
       await vi.waitFor(() => expect(boot.ledger().entries).toEqual([]));
@@ -1144,6 +1151,13 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
       const { card, left } = await killedWhileItWaited({ text: 'goal ship it' });
       const boot = restartFrom(left);
       await recover(card);
+      const loop = vi.fn();
+      handler.setGoalTurnSettledHandler(loop);
+      handler.resumeActiveGoals();
+      expect(loop).not.toHaveBeenCalled(); // the loop judges that run as it ends
+      // Something else ran there first, and its end would have the goal go on: with the same words, before they are sent.
+      handlerAny.handleAssistantTurnCompleteForGoal(card, 'C123:800.0', ['done']);
+      expect(loop).not.toHaveBeenCalled();
       boot.queue.release(OWNER);
       await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
       await tick();
@@ -1152,36 +1166,114 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
       expect(handlerAny.inputProcessor.routeCommand).toHaveBeenCalledTimes(1);
     });
 
-    it('what its person sends meanwhile runs after it, though another task holds their only main slot', async () => {
+    it('a request that named a skill: it is looked up again, and goes with it', async () => {
+      const block = '<invoked_skills><z>Plan first.</z></invoked_skills>';
+      handlerAny.inputProcessor.routeCommand.mockImplementation(async (e: any) =>
+        e.text === '$z fix the build'
+          ? {
+              handled: true,
+              continueWithPrompt: e.text,
+              deferredSkillFire: { keys: ['z'], invokedBlock: block, banner: { text: 'z!' } },
+            }
+          : { handled: false },
+      );
+      const { card, left } = await killedWhileItWaited({ text: '$z fix the build' });
+      const boot = restartFrom(left);
+      await recover(card);
+      boot.queue.release(OWNER);
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
+      expect(startWithContinuation.mock.calls[0][0]).toBe(`$z fix the build\n\n${block}`);
+    });
+
+    // Bot review of #1768 at d5034312: whatever ran first pinned the card, and the request was taken for one that had run.
+    it.each([
+      [
+        'a message of its person',
+        () => handler.handleMessage(message('800.0', { ts: '800.05', text: '그 사이에' }), vi.fn()),
+      ],
+      [
+        'a scheduled fire',
+        () => handler.handleMessage(message('800.0', { ts: '800.05', text: '그 사이에', synthetic: true }), vi.fn()),
+      ],
+      [
+        'a row that was unread in the thread’s own queue',
+        async () => {
+          const row = message('800.0', { ts: '800.05', text: '그 사이에' });
+          handlerAny.getFollowupQueue().enqueue('C123:800.0', row, {});
+          handlerAny.drainIdleRestartRequeued(['C123:800.0']);
+        },
+      ],
+    ])('%s runs there first, and ends: the request still runs, once', async (_what, before) => {
       const main = await startBusy('100.0');
       const { card, left } = await killedWhileItWaited({});
       const boot = restartFrom(left);
       await recover(card);
-      expect(handler.isHostTurnFree(CHANNEL, '800.0')).toBe(false); // pr-watch and the like keep theirs
-      await handler.handleMessage(message('800.0', { ts: '800.05', text: 'and the totals' }), vi.fn());
-      expect(startWithContinuation).not.toHaveBeenCalled();
-      boot.queue.release(OWNER);
-      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
-      expect(initialize.mock.calls.map(([e]: any[]) => e.text)).toEqual(['할 일', 'and the totals']);
-      await vi.waitFor(() => expect(boot.ledger().entries).toEqual([]));
-      expect(handler.isHostTurnFree(CHANNEL, '800.0')).toBe(true);
+      // As the claude handler does when the CLI opens the turn.
+      const open = async () => {
+        pinNodePlacement(card, 1, nodeRunStarted('C123:800.0') ?? '');
+        return { hasPendingChoice: false };
+      };
+      startWithContinuation.mockImplementation(open);
+      await before();
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
+      await slotFree('C123:800.0');
+      expect(card.nodePlacement.pinnedAt).toBe(1);
+      for (let i = 0; i < 2; i += 1) {
+        boot.queue.release(OWNER);
+        await tick();
+        await slotFree('C123:800.0');
+      }
+      expect(initialize.mock.calls.map(([e]: any[]) => e.text)).toEqual(['그 사이에', '할 일']);
+      expect(boot.ledger().entries).toEqual([]);
       await main.settle();
     });
 
-    it('… and after it on the main host too, when the node did not come back', async () => {
+    it('its own turn pinned the card, and the line could not write that it started: it does not run again', async () => {
+      const { card, left } = await killedWhileItWaited({});
+      pinNodePlacement(card, 1, left.entries[0].id);
+      const boot = restartFrom(left);
+      boot.queue.release(OWNER);
+      await tick();
+      await tick();
+      expect(startWithContinuation).not.toHaveBeenCalled();
+      expect(boot.ledger().entries).toEqual([]);
+    });
+
+    it('the node away at the start, and back when the request goes: the card stays on it', async () => {
+      const { card, left } = await killedWhileItWaited({});
+      const boot = restartFrom(left);
+      online = false;
+      await recover(card);
+      online = true;
+      boot.queue.release(OWNER);
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
+      expect(card.nodePlacement).toMatchObject({ nodeId: NODE });
+      expect(notices).toEqual([]);
+    });
+
+    it('… and away still: it runs on the main host, and so does what its person sent meanwhile', async () => {
       const { card, left } = await killedWhileItWaited({});
       const boot = restartFrom(left);
       await recover(card);
-      await handler.handleMessage(message('800.0', { ts: '800.05', text: 'and the totals' }), vi.fn());
       online = false;
+      await handler.handleMessage(message('800.0', { ts: '800.05', text: '그 사이에' }), vi.fn());
       for (let i = 0; i < 4; i += 1) {
         boot.queue.release(OWNER);
         await tick();
         await tick();
       }
       await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
-      expect(initialize.mock.calls.map(([e]: any[]) => e.text)).toEqual(['할 일', 'and the totals']);
+      expect(initialize.mock.calls.map(([e]: any[]) => e.text)).toEqual(['할 일', '그 사이에']);
       expect(card.nodePlacement).toBeUndefined();
+      expect(boot.ledger().entries).toEqual([]);
+    });
+
+    it('the card could not be saved: the request stays as it was sent, to the thread it was sent in', async () => {
+      handlerAny.claudeHandler.saveSessionsOrThrow = () => {
+        throw new Error('ENOSPC');
+      };
+      const { left } = await killedWhileItWaited({}, '801.0');
+      expect(left.entries).toMatchObject([{ sessionKey: 'C123:800.0', threadTs: '800.0', nodeRequest: 'taken' }]);
     });
   });
 

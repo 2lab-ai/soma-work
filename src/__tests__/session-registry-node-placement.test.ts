@@ -10,6 +10,8 @@ vi.mock('../env-paths', () => ({
   ),
 }));
 
+import { assertNodePlacement } from '../agent-runtime/node-placement';
+import { pinNodePlacement } from '../remote-node-placement';
 import { SessionRegistry } from '../session-registry';
 
 const TEST_DATA_DIR = path.join(process.env.TMPDIR ?? os.tmpdir(), 'soma-work-session-registry-node-placement');
@@ -39,6 +41,26 @@ describe('SessionRegistry — nodePlacement survives a restart', () => {
     const reader = new SessionRegistry();
     reader.loadSessions();
     expect(reader.getSession('C1', '171.701')?.nodePlacement).toEqual(PLACEMENT);
+  });
+
+  // #1768 — without the name the request that never ran would be taken for the one whose turn pinned the card.
+  it('whose turn pinned the card is still known after two starts, with a turn between them', () => {
+    let registry = new SessionRegistry();
+    const session = registry.createSession('U1', 'Tester', 'C1', '171.704');
+    session.nodePlacement = PLACEMENT;
+    pinNodePlacement(session, 5, 'e1');
+    for (let start = 0; start < 2; start += 1) {
+      registry.saveSessions();
+      registry = new SessionRegistry();
+      registry.loadSessions();
+      const card = registry.getSession('C1', '171.704');
+      if (!card) throw new Error('no card');
+      const pinned = { ...PLACEMENT, pinnedAt: 5, pinnedBy: 'e1' };
+      expect(card.nodePlacement).toEqual(pinned);
+      expect(assertNodePlacement(card.nodePlacement)).toEqual(pinned); // what its turn runs with
+      expect(pinNodePlacement(card, 9, '')).toBe(false); // the CLI opens that turn
+    }
+    expect(() => assertNodePlacement({ ...PLACEMENT, pinnedBy: 7 })).toThrow();
   });
 
   it('a session without a placement restores without one', () => {

@@ -75,6 +75,11 @@ export interface UserTaskEntry extends UserTaskThread {
    * node turn starts, it comes back as a main request, or its run ends — so no restart loses it or runs it twice.
    */
   nodeRequest?: NodeRequestState;
+  /**
+   * #1768 — a node card's request whose card is there: the words left of it once the command it came with is done (the
+   * goal it set is set). `command`: they go through the router, as they came. Its message stays as it was sent.
+   */
+  left?: { readonly text: string; readonly command?: true };
 }
 
 export interface UserTaskLedger {
