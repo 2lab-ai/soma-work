@@ -222,7 +222,15 @@ export function waitsOf({ session, card }: { session: LiveSession; card: Card })
   const { pendingGoalDecision: goal } = card;
   if (goal) {
     const text = 'whether its goal goes on after so many turns';
-    waits.push({ kind: 'permission', id: goal.decisionId, text, card: 'goal', at: goal.askedAt, told: true });
+    waits.push({
+      kind: 'permission',
+      id: goal.decisionId,
+      text,
+      card: 'goal',
+      at: goal.askedAt,
+      by: goal.ownerId,
+      told: true,
+    });
   }
   const { taskPlan: plan } = session;
   if (plan?.state === 'awaiting' && session.activityState !== 'working') {

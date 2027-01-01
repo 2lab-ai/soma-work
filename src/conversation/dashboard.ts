@@ -4161,7 +4161,8 @@ function cardProject(taskId: string | undefined): Pick<KanbanSession, 'project'>
 function liveCardProject(s: ConversationSession): Pick<KanbanSession, 'project'> {
   if (!s.taskId) return {};
   if (projectMembershipOf(s.taskId)) return cardProject(s.taskId);
-  if (!projectsOn(s.ownerId) || getSandboxOffAllowed()) return {};
+  // Where the sandbox can be off, only a task at rest is taken; the route looks closer (`nothingLeftOf`).
+  if (!projectsOn(s.ownerId) || (getSandboxOffAllowed() && s.activityState !== 'idle')) return {};
   const special = s.incidentRequest || s.kind === 'epic' || s.parentTaskId || s.nodePlacement !== undefined;
   return special ? {} : { project: null };
 }
@@ -10099,7 +10100,7 @@ ${IMAGE_MARKS_CSS}
         <div id="stop-goal-body"></div>
         <div slot="footer" class="lc-actions"><button type="button" class="ui-btn" onclick="closeStopGoalDialog()">취소</button><button type="button" class="ui-btn is-danger" id="stop-goal-confirm" onclick="confirmStopGoal()">goal 일시정지하고 중지</button></div>
       </ui-dialog>
-      <!-- 프로젝트에 넣기: one of the owner's projects takes this task, for good (projectPutOpen → projectPutSend). -->
+      <!-- 프로젝트에 넣기: one of the owner's projects takes this task (projectPutOpen → projectPutSend). -->
       <ui-dialog id="project-put-dialog" class="rollback-dialog project-put-dialog" heading="프로젝트에 넣기" size="sm" lang="ko">
         <div id="project-put-body"></div>
         <p class="ui-status-line" id="project-put-status" role="status"></p>
@@ -18282,7 +18283,7 @@ function panelHeadData(s, col) {
   if (s.slackThreadUrl) d.link = { id: 'slack', href: String(s.slackThreadUrl), label: 'Slack' };
   // Plan mode — 시작 · 취소 lead the bar while a plan waits (the bottom bar has them too, with 직접 입력).
   // The star is not the bar's (SSOT 2026-11-10 T2): it sits right of the title, as on the board card (renderPanelStar).
-  // 프로젝트에 넣기 is the panel head's alone, as 되돌리기 모드: a press on it is for good.
+  // 프로젝트에 넣기 is the panel head's alone, as 되돌리기 모드.
   var put = typeof canPutInProject === 'function' && canPutInProject(s) ? [{ id: 'project-put', label: '프로젝트에 넣기' }] : [];
   d.actions = planHeadActions(s).concat(put, sessionActionsOf(s, col).filter(function(a) { return a.id !== 'star'; }).map(function(a) {
     var x = { id: a.id, label: a.label };
@@ -23243,7 +23244,7 @@ function canPutInProject(s) {
   return !!s && s.project === null && viewerOwns(s) && s.terminated !== true && !isSiblingSession(s);
 }
 var _projectPut = null; // { key, projects (once read), busy } — the task the open dialog is for
-var PROJECT_PUT_NOTE = '<p class="rb-note">한 번 넣으면 빼거나 다른 프로젝트로 옮길 수 없습니다. 다음 턴부터 프로젝트의 지침과 메모리를 읽고, 개인 메모리는 읽지 않습니다.</p>';
+var PROJECT_PUT_NOTE = '<p class="rb-note">다음 턴부터 프로젝트의 지침과 메모리를 읽고, 개인 메모리는 읽지 않습니다. 빼려면 프로젝트 채팅에 말해 주세요.</p>';
 // Pure: the dialog's body once the projects are read.
 function projectPutHtml(projects) {
   if (!projects.length) {

@@ -2552,7 +2552,7 @@
   "프로젝트": "Projects",
   "지침과 메모리를 함께 쓰는 작업을 프로젝트로 묶습니다": "Group tasks that share instructions and memory into projects",
   "프로젝트: ": "Project: ",
-  "<p class=\"rb-note\">한 번 넣으면 빼거나 다른 프로젝트로 옮길 수 없습니다. 다음 턴부터 프로젝트의 지침과 메모리를 읽고, 개인 메모리는 읽지 않습니다.</p>": "<p class=\"rb-note\">Once added, a task can't be taken out or moved to another project. From its next turn it reads the project's instructions and memory, and no longer reads your personal memory.</p>",
+  "<p class=\"rb-note\">다음 턴부터 프로젝트의 지침과 메모리를 읽고, 개인 메모리는 읽지 않습니다. 빼려면 프로젝트 채팅에 말해 주세요.</p>": "<p class=\"rb-note\">From its next turn it reads the project's instructions and memory, and no longer reads your personal memory. To take it out, tell the project's chat.</p>",
   "<p class=\"rb-lead\">진행 중인 프로젝트가 없습니다. <a href=\"/dashboard/projects\">프로젝트 화면</a>에서 먼저 만들어 주세요.</p>": "<p class=\"rb-lead\">You have no active projects. Make one on the <a href=\"/dashboard/projects\">projects page</a> first.</p>",
   "<fieldset class=\"project-put-list\" aria-label=\"프로젝트\">": "<fieldset class=\"project-put-list\" aria-label=\"Projects\">",
   "프로젝트를 불러오는 중…": "Loading projects…",
