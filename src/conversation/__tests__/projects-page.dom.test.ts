@@ -2827,6 +2827,12 @@ describe('what stands beside the chat', () => {
     (guest.project as Json).goal = goal;
     await open(guest);
     expect([shown('#pp-goal-in'), $('#pp-goal-in p').textContent]).toEqual([true, goal]);
+    // A long one is cut, and read in full by its button: the tasks are what this tab is for.
+    Object.defineProperty($('#pp-goal-in p'), 'scrollHeight', { configurable: true, get: () => 900 });
+    dom.window.dispatchEvent(new dom.Event('resize'));
+    expect(shown('#pp-goal-in-more')).toBe(true);
+    $('#pp-goal-in-more').click();
+    expect($('#pp-goal-in p').classList.contains('is-clamped')).toBe(false);
     await open(viewOf([], { goal }));
     expect(shown('#pp-goal-in')).toBe(false);
   });
@@ -2838,6 +2844,8 @@ describe('what stands beside the chat', () => {
     try {
       await open(viewOf([task('1', 'resting', { result: 'A long one' }), task('2', 'resting', { result: 'Done' })]));
       const [long, short] = all('.pt-say');
+      // What takes a press by itself: a browser moves a finger's press to the nearest such thing, else the link below.
+      expect(long.getAttribute('tabindex')).toBe('-1');
       Object.defineProperty(long, 'scrollWidth', { configurable: true, get: () => 900 });
       long.click();
       expect([long.classList.contains('is-open'), shown('#ts')]).toEqual([true, false]);
@@ -2851,24 +2859,91 @@ describe('what stands beside the chat', () => {
     }
   });
 
-  it('whoever reads further up stays there when the page is unfolded and folded again', async () => {
+  /** The chat as a browser lays it out: 9 posts of `post` px in a place of `tall` px. It clamps as a browser does. */
+  const laidOut = () => {
+    const at = { top: 0, tall: 300, post: 100 };
+    const list = $('#ch-scroll');
+    $('#ch-posts').innerHTML = Array.from({ length: 9 }, (_, i) => `<li data-k="p${i}"></li>`).join('');
+    const most = () => Math.max(0, 9 * at.post - at.tall);
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, get: () => Math.max(9 * at.post, at.tall) });
+    Object.defineProperty(list, 'clientHeight', { configurable: true, get: () => at.tall });
+    Object.defineProperty(list, 'scrollTop', {
+      configurable: true,
+      get: () => Math.min(at.top, most()),
+      set: (to: number) => (at.top = Math.max(0, Math.min(to, most()))),
+    });
+    list.getBoundingClientRect = () => ({ top: 0, bottom: at.tall, height: at.tall }) as DOMRect;
+    all('#ch-posts > li').forEach((li, i) => {
+      li.getBoundingClientRect = () => {
+        const top = i * at.post - list.scrollTop;
+        return { top, bottom: top + at.post, height: at.post } as DOMRect;
+      };
+    });
+    return {
+      list,
+      at,
+      /** What the browser does by itself: it clamps, and says so. */
+      resize: (tall: number, post: number) => {
+        Object.assign(at, { tall, post });
+        at.top = Math.min(at.top, most());
+      },
+      scrolled: () => list.dispatchEvent(new dom.Event('scroll')),
+    };
+  };
+
+  it('whoever reads further up sees the same words when the page is unfolded and folded again', async () => {
     await folding(async (fold) => {
       await open();
-      const list = $('#ch-scroll');
-      let [top, tall] = [320, 350];
-      Object.defineProperty(list, 'scrollHeight', { configurable: true, get: () => 900 });
-      Object.defineProperty(list, 'clientHeight', { configurable: true, get: () => tall });
-      Object.defineProperty(list, 'scrollTop', { configurable: true, get: () => top, set: (to: number) => (top = to) });
+      const { list, resize, scrolled } = laidOut();
       fold.resized('ch-scroll');
-      top = 320;
-      list.dispatchEvent(new dom.Event('scroll'));
-      // More room: the browser itself moves it, to what is the end now.
-      [top, tall] = [250, 650];
-      list.dispatchEvent(new dom.Event('scroll'));
+      list.scrollTop = 250;
+      scrolled();
+      // Wider and taller: all of it fits, and the browser moves it to the top. It may say so before or after the
+      // page hears of the new size.
+      resize(1000, 50);
+      scrolled();
       fold.resized('ch-scroll');
-      tall = 350;
+      scrolled();
+      expect(list.scrollTop).toBe(0);
+      resize(300, 100);
       fold.resized('ch-scroll');
-      expect(top).toBe(250);
+      scrolled();
+      expect(list.scrollTop).toBe(250);
+      // Half of the third post was above: half of it still is where it is less high.
+      resize(320, 60);
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(150);
+    });
+  });
+
+  it('a tab that hides the conversation for a while does not move whoever reads further up', async () => {
+    await folding(async (fold) => {
+      await open();
+      const { list, at, resize, scrolled } = laidOut();
+      fold.resized('ch-scroll');
+      list.scrollTop = 250;
+      scrolled();
+      at.tall = 0;
+      fold.resized('ch-scroll');
+      resize(300, 50);
+      at.top = 0;
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(125);
+    });
+  });
+
+  it('whoever scrolls up just as the page is turned is not taken back to the end', async () => {
+    await folding(async (fold) => {
+      await open();
+      const { list, resize, scrolled } = laidOut();
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(600);
+      resize(350, 100);
+      list.dispatchEvent(new dom.Event('wheel'));
+      list.scrollTop = 200;
+      scrolled();
+      fold.resized('ch-scroll');
+      expect(list.scrollTop).toBe(200);
     });
   });
 

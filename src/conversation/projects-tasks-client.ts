@@ -49,7 +49,7 @@ function ppPaint() {
   pjPaint(pjEl('pp-goal'), esc(p.goal));
   pjShow('pp-goal', !!p.goal);
   // A small screen has no line for it above. The context has it as well, for whoever may read that.
-  pjPaint(pjEl('pp-goal-in').lastElementChild, esc(p.goal));
+  pjPaint(pjEl('pp-goal-in').querySelector('p'), esc(p.goal));
   pjShow('pp-goal-in', !!p.goal && !ppCan('inside'));
   pjPaint(pjEl('pp-cost'), '누적 비용 <b>' + pjMoney(v.costUsd) + '</b>');
   pjShow('pp-owner', !ppCan('own'));
@@ -154,6 +154,8 @@ function ppSlackHtml(href, id) {
 function ppLost(t) {
   return '봇이 종료되어 답을 만들지 못했습니다' + (t.lost ? ': ' + t.lost : '');
 }
+// tabindex -1 on the summary: a browser moves a finger's press to the nearest thing that takes one, and without it that
+// was the link below. The keyboard needs no stop there: it reads the whole text while it is in the row.
 function ppRow(t) {
   var name = ppTaskName(t);
   var href = ppTaskHref(t);
@@ -163,7 +165,7 @@ function ppRow(t) {
   return '<span class="pt-mark" aria-hidden="true">' + (PP_MARKS[t.note] || PP_MARKS[t.group] || '') + '</span><div class="pt-main">'
     + '<div class="pt-line">' + (href ? '<a class="pt-title" href="' + escAttr(href) + '" title="' + escAttr(name) + '" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('task:' + t.taskId) + '">' + esc(name) + '</a>' : '<span class="pt-title" title="' + escAttr(name) + '">' + esc(name) + '</span>')
     + (note ? ppChip(note.label, note.tone) : '') + (t.joinedLate ? ppChip('중간에 넣은 작업', 'idle') : '') + (t.damaged ? ppChip('기록을 읽지 못한 작업', 'fail') : '') + '</div>'
-    + (say ? '<p class="pt-say" title="' + escAttr(say) + '" data-act="ppSay">' + esc(say) + '</p>' : '')
+    + (say ? '<p class="pt-say" tabindex="-1" title="' + escAttr(say) + '" data-act="ppSay">' + esc(say) + '</p>' : '')
     + '<div class="pt-foot">' + ppLinksHtml(t) + (t.ownerName ? '<span>' + esc(t.ownerName) + '</span>' : '') + '<span>' + pjMoney(t.costUsd) + '</span><span>' + pjAgo(t.lastActivityAt) + '</span>' + ppSlackHtml(pjHref(t.threadUrl), t.taskId)
     + (t.reopen ? '<button type="button" class="ui-btn is-sm pt-more" data-act="ppReopen" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('pick:' + t.taskId) + '">다시 열기</button>' : '')
     + '</div></div>';

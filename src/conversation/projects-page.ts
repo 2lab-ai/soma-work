@@ -187,7 +187,7 @@ body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; 
 /* Only where the header has no line for it. */
 .pp-goal-in { display: none; font-size: 13.5px; color: var(--text-secondary); }
 .pp-goal-in h3 { font-size: 12.5px; font-weight: 600; }
-.pp-goal-in p { white-space: pre-line; overflow-wrap: anywhere; }
+.pp-goal-in p { --lines: 3; white-space: pre-line; overflow-wrap: anywhere; }
 #pp-goal { --lines: 1; max-width: 72ch; font-size: 13px; color: var(--text-secondary); white-space: pre-line; }
 .pp-head-end { grid-area: acts; display: flex; align-items: center; gap: 8px; }
 #pp-cost { grid-area: cost; font-size: 13px; line-height: 34px; color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -255,8 +255,6 @@ span.ch-chip { padding-right: 12px; cursor: default; }
 #ch-about:empty, #ch-note:empty { display: none; }
 /* ── Tasks ── */
 .pp-tabs { grid-area: tabs; display: flex; align-items: center; gap: 2px; padding: 8px 12px; border-left: 1px solid var(--border); border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
-/* A mouse that cannot swipe sideways needs something to take hold of. */
-@media (pointer: fine) { .pp-tabs { scrollbar-width: thin; } }
 .pp-tabs button { display: flex; flex: none; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 0 12px; white-space: nowrap; border: 0; border-radius: 8px; background: none; color: var(--ib-text-2); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
 .pp-tabs button[aria-selected="true"] { background: var(--ib-seg-on); color: var(--ib-text); font-weight: 600; box-shadow: var(--ib-shadow); }
 /* The chat needs no tab where it has a place of its own. */
@@ -536,7 +534,7 @@ label.ts-choice > span { display: grid; gap: 2px; }
   .pp-tabs { border-left: 0; }
   .pp-tabs button { flex: 1 0 auto; min-height: 40px; padding: 0 9px; font-size: 14px; }
   /* More of them than fit: the row fades where it goes on (ppTabsMore). */
-  .pp-tabs[data-more] { mask-image: linear-gradient(to right, black calc(100% - 36px), transparent); }
+  .pp-tabs[data-more] { scroll-padding-inline-end: 40px; mask-image: linear-gradient(to right, black calc(100% - 36px), transparent); }
   .pp[data-tab="chat"] .pp-side, .pp:not([data-tab="chat"]) .ch { display: none; }
   .ch-in { padding: 14px 12px 8px; }
   .ch-foot { padding: 0 12px max(10px, env(safe-area-inset-bottom)); }
@@ -553,6 +551,8 @@ label.ts-choice > span { display: grid; gap: 2px; }
   .pp-head { border-bottom: 1px solid var(--border); padding-right: 4px; }
   #pp-cost, #pp-owner { display: none; }
 }
+/* A mouse that cannot swipe sideways needs something to take hold of. */
+@media (pointer: fine) { .pp-tabs, #ts-meta { scrollbar-width: thin; } }
 /* Read at arm's length, pressed with a finger. */
 @media (pointer: coarse) {
   .mm-tidy-row { min-height: 44px; align-items: center; }
@@ -568,13 +568,13 @@ label.ts-choice > span { display: grid; gap: 2px; }
   .pt-foot { font-size: 13px; }
   .ch-chip { min-height: 40px; }
   .pp-tabs button { min-height: 40px; }
-  .pp :is(.ui-count, .ui-chip, .ui-status.is-pill), .ch-chip .ui-status.is-pill, .pj-count-n { font-size: 12px; }
+  .pp :is(.ui-count, .ui-chip, .ui-status.is-pill), .ch-chip .ui-status.is-pill, .pj-count-n, .pp-rail-row .pj-counts, .pp-rail-ago { font-size: 12px; }
   .pp :is(.ch-say, .ch-text), #ts-posts :is(.ch-say, .ch-text) { font-size: 16px; }
   .ch-who, .ch-line, #ts-meta, .ts-added, .ts-host { font-size: 13px; }
   .ch-chip, .ch-idea p, #ts-ask pre { font-size: 14px; }
   #ts-meta { row-gap: 20px; }
   #ts-meta a { margin: -10px 0; padding: 10px 0; }
-  #ts-ask { font-size: 15px; }
+  #ts-ask:not([hidden]) { font-size: 15px; }
   #ts-ask h3, #ts-ask legend { font-size: 15.5px; }
 }
 `;
@@ -801,7 +801,7 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
       <div id="ts-body" hidden></div>
     </section>
     <section class="pp-tasks" id="pp-tasks" aria-label="작업">
-      <div class="pp-goal-in" id="pp-goal-in" hidden><h3>목표</h3><p></p></div>
+      <div class="pp-goal-in" id="pp-goal-in" hidden><h3>목표</h3><p class="is-clamped" data-clamp="pp-goal-in-more"></p><button type="button" class="ui-btn is-quiet is-sm pj-more" id="pp-goal-in-more" data-act="clamp" aria-expanded="false" hidden>펼치기</button></div>
       <section class="ui-card pa" id="pa" aria-labelledby="pa-h" hidden>
         <header><h2 id="pa-h">허락을 기다리는 지시</h2><span class="ui-count" id="pa-n" data-tone="wait"></span></header>
         <ul class="is-body" id="pa-rows"></ul>
