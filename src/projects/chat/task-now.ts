@@ -60,6 +60,7 @@ export function taskNowOf(
               id: goal.current.goalId,
               objective: goal.current.objective,
               state: goal.current.status,
+              ...(goal.current.stalled ? { stalled: true as const } : {}),
               place: 'current' as const,
             },
           ]

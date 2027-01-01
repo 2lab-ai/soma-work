@@ -77,6 +77,13 @@ describe('which one of several an act is about', () => {
     }
   });
 
+  it('another goal is not added beside one that has stopped: that would start it again', () => {
+    const goal = { id: 'g', objective: 'x', state: 'active' as const, place: 'current' as const };
+    const add = (now: object) => ACTS.goal_add.ask({ ...NOW, goals: [{ ...goal, ...now }] }, { value: 'write docs' });
+    expect(add({ stalled: true })).toMatch(/stopped/);
+    expect(add({})).toMatchObject({ path: '/goal' });
+  });
+
   it('a goal that waited and runs by now is another thing to drop', () => {
     const goal = { id: 'g', objective: 'x' };
     const pinOf = (state: 'queued' | 'active') =>

@@ -112,6 +112,8 @@ export interface ChatHostDeps {
   }): Promise<unknown>;
   /** The thread's queue has the message with this number. */
   queuedSend(sessionKey: string, clientRef: string): boolean;
+  /** … and no turn has it yet. */
+  waitingSend(sessionKey: string, clientRef: string): boolean;
   /** Take the message with this number out of the thread's queue, or its person's line, when no turn has it yet. */
   recallSend(sessionKey: string, clientRef: string): boolean | Promise<boolean>;
   /** `ChatHost.pullState`. */
@@ -467,6 +469,9 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     recall: ({ id, taskId = '', threadKey = deps.live(taskId)?.key }) => !!threadKey && deps.recallSend(threadKey, id),
     inLine: (project, { id, taskId = '', threadKey = deps.live(taskId)?.key }) =>
       (!!threadKey && deps.queuedSend(threadKey, id)) ||
+      waitingInLine(project).some(({ message }) => message?.dashboardClientRef === id),
+    isUnread: (project, { id, taskId = '', threadKey = deps.live(taskId)?.key }) =>
+      (!!threadKey && deps.waitingSend(threadKey, id)) ||
       waitingInLine(project).some(({ message }) => message?.dashboardClientRef === id),
     pullState: deps.pullState,
 

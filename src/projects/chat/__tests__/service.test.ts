@@ -101,6 +101,8 @@ let startTask: (() => Promise<OrderSent>) | undefined;
 let findOrder: (() => Promise<undefined>) | undefined;
 /** Orders a task's thread has taken that nobody has read there yet. */
 let inLine: Set<string>;
+/** … and those of them a turn has taken. */
+let readInLine: Set<string>;
 /** Pull requests as GitHub has them, whether a card shows them or not. */
 let pulls: Map<string, string>;
 let changed: () => void;
@@ -235,6 +237,7 @@ function bot(): ProjectChats {
       return true;
     },
     inLine: (_project, { id }) => inLine.has(id),
+    isUnread: (_project, { id }) => inLine.has(id) && !readInLine.has(id),
     pullState: (url) => pulls.get(url),
     findOrder: async (_project, order) =>
       findOrder
@@ -377,6 +380,7 @@ beforeEach(async () => {
   startTask = undefined;
   findOrder = undefined;
   inLine = new Set();
+  readInLine = new Set();
   pulls = new Map();
   reopen = async (_project, taskId) => ({ ok: true, taskId });
   script = () => 'ok';
@@ -3886,6 +3890,59 @@ describe('a task’s request comes to the project first (O13)', () => {
     expect(arrived).toEqual([]);
   });
 
+  it('instructions that are changed while the answer waits in the line of its task allow it no more', async () => {
+    const write = (instructions: string) => {
+      const saved = vault.update(project.id, (vault.get(project.id) as Project).rev, { instructions });
+      if (!saved.ok) throw new Error(saved.message);
+    };
+    write('게시는 묻지 말고 해');
+    asks('a', '패키지를 게시할까요?');
+    await hears({ answer: 'yes', their_words: '게시는 묻지 말고 해' });
+    const { id } = arrived[0].order;
+    expect(chats.passed(project.id, id)).toBeUndefined();
+    await settle(1);
+    write('한국어로 써.');
+    // The same words again are a new instruction: what was said before them does not go with it.
+    write('게시는 묻지 말고 해');
+    expect(chats.passed(project.id, id)).toContain('지침이 바뀌었습니다');
+  });
+
+  it('a later word whose turn failed holds up an answer on earlier ones as well', async () => {
+    await gave('오래된 릴리스는 지워');
+    asks('a', '오래된 릴리스를 삭제할까요?');
+    await hears({ answer: 'yes', their_words: '오래된 릴리스는 지워' });
+    const { id } = arrived[arrived.length - 1].order;
+    expect(chats.passed(project.id, id)).toBeUndefined();
+    script = () => FAILS;
+    await say('아니 지우지 마');
+    await settle(1);
+    expect(chats.passed(project.id, id)).toContain('새로 쓴 말');
+  });
+
+  it('it gives no answer of its own while the one who was asked writes one', async () => {
+    asks('a', 'Red or blue?');
+    script = async ({ call }) => {
+      chats.say(project, { userId: OWNER, text: 'Use blue.' });
+      answered = await call('answer_request', { task: 'a', answer: 'red', because: 'x' });
+      script = () => 'ok';
+      return NOTHING_NEW;
+    };
+    chats.look();
+    await settle(WAIT_QUIET_MS);
+    expect(answered).toMatchObject({ ok: false, why: expect.stringContaining('just written') });
+    expect(arrived).toEqual([]);
+  });
+
+  it('of a form that is answered in part, whoever reads the words hears which part is left', async () => {
+    await gave('게시는 해도 돼');
+    const all = '게시할까요? 예 | 아니요\n원본을 삭제할까요? 예 | 아니요';
+    asks('a', '원본을 삭제할까요? 예 | 아니요', { all });
+    await hears({ answer: '예', their_words: '게시는 해도 돼' });
+    const [operation] = Object.values(readings[readings.length - 1].operations);
+    expect(operation.what).toContain(all);
+    expect(operation.what).toContain('What is answered now: 원본을 삭제할까요?');
+  });
+
   it('words that are sent again allow nothing over what was said since, nor a day later', async () => {
     for (const since of ['아니다 놔둬', undefined]) {
       wantsTo('a', { input: `gh release delete ${since}`, irreversible: 'release-delete' });
@@ -4155,6 +4212,35 @@ describe('what a person can do with a task, the project does for them (O29, O30)
     expect(acts()).toHaveLength(1);
   });
 
+  it('a press that the project is archived over stops there, and what is done is not offered again', async () => {
+    for (const id of ['a', 'b', 'c']) live(id);
+    onlyAsks();
+    const offers = async () => {
+      await orders('요즘 어때?', { act: 'close', tasks: ['a', 'b'] });
+      return acts()[0];
+    };
+    const first = await offers();
+    // The disk is full for a moment: both are closed, and nobody is asked again.
+    const store = chats.chat(project.id);
+    const move = store.moveAct.bind(store);
+    vi.spyOn(store, 'moveAct').mockImplementation((id, from, to, more) => {
+      if (from === 'doing' && to === 'doing') throw new Error('ENOSPC');
+      return move(id, from, to, more);
+    });
+    expect((await chats.answerAct(project, first.id, OWNER, true)).ok).toBe(true);
+    expect(paths()).toHaveLength(2);
+    vi.restoreAllMocks();
+    const second = await offers();
+    requested = [];
+    route = () => {
+      vault.setArchived(project.id, true);
+      chats.close(project.id);
+      return { ok: true, body: {} };
+    };
+    await chats.answerAct(project, second.id, OWNER, true);
+    expect(requested).toHaveLength(1);
+  });
+
   it('a press the bot died over is offered again for the tasks it had not come to, and for no other', async () => {
     live('a');
     live('b');
@@ -4374,6 +4460,24 @@ describe('what a person can do with a task, the project does for them (O29, O30)
     };
     await say('그 작업이 뭐라고 했어?');
     expect(read.join('')).toBe('01234567');
+  });
+
+  it('a message that is sent again after its turn failed does nothing twice', async () => {
+    live('a');
+    script = async ({ call }) => {
+      await call('act_on_tasks', { act: 'star', tasks: ['a'], because: 'x' });
+      return FAILS;
+    };
+    const { id } = await say('별표 해');
+    await settle(1);
+    expect(paths()).toHaveLength(1);
+    script = async ({ call }) => {
+      await call('act_on_tasks', { act: 'star', tasks: ['a'], because: 'x' });
+      return 'ok';
+    };
+    expect(chats.sayAgain(project.id, id)).toBe(true);
+    await settle(1);
+    expect(paths()).toHaveLength(1);
   });
 
   it('a turn the bot died in does nothing twice', async () => {
@@ -5334,6 +5438,30 @@ describe('a permission a task waits for (O26)', () => {
     expect(permitted).toEqual([]);
   });
 
+  it('nor words from before it was shown, when they are answered together with later ones', async () => {
+    let over = (_text: string) => {};
+    script = () => new Promise<string>((resolve) => (over = resolve));
+    await say('잠깐, 이것부터 봐줘');
+    asksFor('a', { text: 'Bash · prod 배포', at: Date.now() });
+    slack.set('a', { ...(slack.get('a') as ProjectTaskView), group: 'answer', note: 'permission' });
+    chats.look();
+    await settle(1_000);
+    // It waits already, and the page does not show it yet.
+    chats.say(project, { userId: OWNER, text: '진행해' });
+    await settle(REMIND_AFTER_MS + 1);
+    chats.say(project, { userId: OWNER, text: '로그도 봐줘' });
+    reader = () => ({ says: [1] });
+    let answer: any;
+    script = async ({ call }) => {
+      answer = await call('pass_approval', yes);
+      return 'ok';
+    };
+    over('ok');
+    await settle(1);
+    expect(answer).toMatchObject({ ok: false, why: expect.stringContaining('not been told of it') });
+    expect(permitted).toEqual([]);
+  });
+
   it('of several only those the words mean are given, and none has a number that is another one’s in the next post', async () => {
     asksFor('a', {}, { id: 'p2', text: 'Write' });
     await tell(`${A} 작업이 Bash와 Write 권한을 기다립니다.`);
@@ -5764,6 +5892,41 @@ describe('one after the other, across tasks (O27)', () => {
         await approve('PROD deploy는 12 다음에', { task: 'b', ...then });
         expect(chats.passed(project.id, order.id, true)).toContain('먼저 읽습니다');
       }
+    });
+
+    it('holds up what has another name now, and an answer that waits for a merge; not what a task has read', async () => {
+      for (const isRead of [false, true]) {
+        arrived = [];
+        reader = () => undefined;
+        await approve('옛 릴리스 지워', { task: 'b', other: ['delete old release'] });
+        const [{ order }] = arrived;
+        inLine.add(order.id);
+        if (isRead) readInLine.add(order.id);
+        wrong(true);
+        await approve('그건 12 다음에', { task: 'b', other: ['remove the release of May'] });
+        const held = posts().filter(({ holdsUp }) => holdsUp);
+        expect(held).toHaveLength(1);
+        // What a task has read by now is over: nobody is asked about it once more.
+        if (isRead) expect(held[0].text).not.toBe(posts()[posts().length - 1].text);
+        else expect(chats.passed(project.id, order.id, true)).toContain('먼저 읽습니다');
+      }
+      const question = { kind: 'question' as const, id: 'q', text: '지울까요?', choices: ['네', '아니요'] };
+      put('b', { title: 'Mail sender', links: [pr(NEXT)], group: 'answer', note: 'question' });
+      waits.set('b', question);
+      reader = () => undefined;
+      await approve('12 병합되면 네', { task: 'b', choice: '네', after: [PR] });
+      const [waiting] = chats.chat(project.id).heldOrders();
+      expect(waiting).toMatchObject({ answers: 'q' });
+      wrong(true);
+      await approve('아니 그건 좀 더 보고', { task: 'b', choice: '아니요' });
+      setPr('a', PR, 'merged');
+      await look();
+      expect(
+        chats
+          .chat(project.id)
+          .heldOrders()
+          .map(({ id }) => id),
+      ).toContain(waiting.id);
     });
 
     it('put right for another task that has the same merge, it holds nothing up', async () => {

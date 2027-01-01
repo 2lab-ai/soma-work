@@ -99,6 +99,7 @@ beforeEach(() => {
       input.onAccepted();
     },
     queuedSend: () => false,
+    waitingSend: () => false,
     callOf: async () => undefined,
     answerCall: async () => ({ ok: true }),
     sentFrom: () => [],
@@ -443,6 +444,10 @@ describe('an order the bot died over is found', () => {
     expect(await host.findOrder(project, again)).toEqual({ taskId: 'a', threadKey: 'work-a' });
     turns.clear();
     deps.queuedSend = (key, ref) => key === 'work-a' && ref === again.id;
+    // What a turn took stays in the queue as done.
+    expect(host.isUnread(project, { ...again, threadKey: 'work-a' })).toBe(false);
+    deps.waitingSend = (key, ref) => key === 'work-a' && ref === again.id;
+    expect(host.isUnread(project, { ...again, threadKey: 'work-a' })).toBe(true);
     expect(await host.findOrder(project, again)).toEqual({ taskId: 'a', threadKey: 'work-a' });
   });
 

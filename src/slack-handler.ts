@@ -4603,6 +4603,15 @@ export class SlackHandler {
     return items.some((item) => item.state !== 'cancelled' && item.message.dashboardClientRef === clientRef);
   }
 
+  /** It is there and no turn has it: what a turn took stays in the queue as done. */
+  waitingSend(sessionKey: string, clientRef: string): boolean {
+    const items = this.getFollowupView(sessionKey)?.items ?? [];
+    return items.some(
+      ({ state, message }) =>
+        ['queued', 'paused', 'steered'].includes(state) && message.dashboardClientRef === clientRef,
+    );
+  }
+
   /**
    * Take a message a host sent under this ref out of the session's queue. False: it is not there, or a turn has read it.
    * Throws when it is there still.

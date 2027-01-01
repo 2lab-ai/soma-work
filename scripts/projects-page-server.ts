@@ -7,6 +7,7 @@
  * The project's chat is the real one with the bot's own host (`createChatHost`); the threads are stand-ins: a task it
  * starts or instructs works for `TASK_MS` (6 s) and answers with a line of its own. The chat thinks with `CHAT_MODEL`
  * through the llmux at `ANTHROPIC_BASE_URL`; without it a small script answers, and nothing leaves the machine.
+ * `ASKS=1`: a line on stdin, `{"title":…,"question":…,"choices":[…],"stakes":…,"reversible":…}`, lets that task ask it.
  * `SOMA_PAGE_LANG=en` (or `ko`): the language the people read; without it, what they chose last on the page.
  *
  * Run from the repo root (it prints `READY {…}` with a sign-in URL and the ids once it listens):
@@ -592,6 +593,7 @@ async function main() {
         onAccepted();
       },
       queuedSend: () => false,
+      waitingSend: () => false,
       reopen: (at, taskId, by) => reopenProjectTask(at.id, taskId, by),
       leaveFor,
       nameOf: (user) => names[user] ?? user,
@@ -599,7 +601,7 @@ async function main() {
       // With a real model through llmux or not at all (rules/auth.md).
       account: async () => {
         if (model) await assertLlmuxAnswers();
-        return { env: { ...buildQueryEnv().env, HOME: cwd } };
+        return { env: { ...buildQueryEnv().env, HOME: cwd, CLAUDE_CODE_TMPDIR: cwd } };
       },
       modelOf: () => ({ model: model ?? 'none', effort: 'medium' }),
       think: (input) => (model ? runHostToolTurn({ ...input, cwd, prices: { calculateTokenCost } }) : scripted(input)),
@@ -656,7 +658,10 @@ async function main() {
     }
     recordProjectTask(session, keyOf(record.taskId) as string);
   }
-  dashboard.setDashboardChoiceAnswerHandler(async (key, _id, label) => void (await works(key, label)));
+  dashboard.setDashboardChoiceAnswerHandler(async (key, _id, label) => {
+    console.log(`PRESSED ${JSON.stringify({ title: registry.getSessionByKey(key)?.title, text: label })}`);
+    await works(key, label);
+  });
   dashboard.setDashboardPermissionAnswerHandler(async ({ approvalId }) => {
     const { sharedStore } = await import('somalib/permission/shared-store');
     const pending = await sharedStore.getPendingApproval(approvalId);
@@ -780,6 +785,33 @@ async function main() {
   const { productionSettingsRegistry } = await import('../src/user-settings-registry-production');
   setSettingsRegistry(productionSettingsRegistry());
   await webServer.startWebServer({ listen: true });
+  if (process.env.ASKS === '1') {
+    let asked = 0;
+    (await import('node:readline')).createInterface({ input: process.stdin }).on('line', (line) => {
+      const { title, question, choices, stakes, reversible } = JSON.parse(line);
+      const record = vault.tasks(project.id).find((each) => each.title === title);
+      const session = record && registry.getSessionByTaskId(record.taskId);
+      if (!session) return console.log(`NO_TASK ${title}`);
+      asked += 1;
+      session.activityState = 'waiting';
+      session.actionPanel = {
+        channelId: session.channelId,
+        userId: OWNER,
+        waitingForChoice: true,
+        questionTurnId: `turn-${asked}`,
+        questionAskedAt: Date.now(),
+        pendingQuestion: {
+          type: 'user_choice',
+          question,
+          askId: `ask-live-${asked}`,
+          choices: choices.map((label: string, at: number) => ({ id: String(at + 1), label })),
+          ...(stakes ? { stakes } : {}),
+          ...(reversible === undefined ? {} : { reversible }),
+        } as never,
+      };
+      dashboard.broadcastSessionUpdate();
+    });
+  }
   const signIn = (user: string) =>
     `${base}/auth/sso?token=${encodeURIComponent(issueSlackToken({ slackUserId: user, email: `${user}@example.com`, name: names[user] }))}`;
   const base = `http://127.0.0.1:${process.env.CONVERSATION_VIEWER_PORT}`;

@@ -320,6 +320,9 @@ export class ProjectChats {
     const failed: string[] = [];
     const did: string[] = [];
     const what = actArgsOf(act, this.host.langOf(userId));
+    // Archived over it, also for a moment: what is left of it is asked for by nobody any more.
+    const { shuts } = chat;
+    const stands = () => chat.shuts === shuts && !!this.active(project.id);
     for (const { taskId, title, pin } of act.tasks) {
       const task = byNumber(this.host.board(project)).get(taskId);
       // Another task goes on in its thread now: nobody was asked about that one.
@@ -328,12 +331,17 @@ export class ProjectChats {
         continue;
       }
       try {
-        const done = await doAct(this.host, project, userId, name, task ?? { taskId }, what, { pin });
+        const done = await doAct(this.host, project, userId, name, task ?? { taskId }, what, { pin, stands });
         if (!done.ok) failed.push(act.tasks.length > 1 ? `${title}: ${done.message}` : done.message);
         else {
           did.push(taskId);
           // One after the other on record: what is done is not offered again when the bot dies over the next.
-          if (this.live.get(project.id) === live) chat.moveAct(actId, 'doing', 'doing', { by: userId, did });
+          try {
+            if (this.live.get(project.id) === live) chat.moveAct(actId, 'doing', 'doing', { by: userId, did });
+          } catch (error) {
+            // It is done all the same, and not to be offered again.
+            logger.warn('What was done of an offer was not written down', { projectId: project.id, taskId, error });
+          }
         }
       } catch (error) {
         logger.error('An offer of a project’s chat was not done', { projectId: project.id, act: name, taskId, error });

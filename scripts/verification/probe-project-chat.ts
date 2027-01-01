@@ -157,6 +157,7 @@ async function oneRun(run: number): Promise<void> {
     recall: () => false,
     // A task takes its order at once: none waits in a line.
     inLine: () => false,
+    isUnread: () => false,
     pullState: () => undefined,
     // Every order that was sent is in its task: a stand-in takes it at once.
     findOrder: async (_project, { id }) => {

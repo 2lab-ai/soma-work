@@ -1997,6 +1997,29 @@ describe('a task beside the chat', () => {
     expect(last()).toMatchObject({ body: { message: 'Go on' } });
   });
 
+  it('two picks go one after the other, to the task that was open, and what is written waits for both', async () => {
+    await open(viewOf([task('t1', 'resting')]), memoryOf(), {
+      hash: '#task=t1',
+      talks: { t1: { posts: [asked('a')], model: 'opus', effort: 'high', switches: true } },
+      chat: { posts: [], more: false },
+    });
+    await flush();
+    const pick = (detail: Json) =>
+      $('#ts-picker').dispatchEvent(new dom.CustomEvent('ui-change', { cancelable: true, detail }));
+    pick({ changed: 'model', model: 'haiku' });
+    const first = last();
+    pick({ changed: 'effort', effort: 'low' });
+    await write('Go on');
+    expect(last()).toBe(first);
+    await first.answer(200, { ok: true, result: { status: 'ok' } });
+    await flush();
+    const second = last();
+    expect(second).toMatchObject({ url: first.url.replace(/model$/, 'effort'), body: { effort: 'low' } });
+    await second.answer(200, { ok: true, result: { status: 'ok' } });
+    await flush();
+    expect(last()).toMatchObject({ body: { message: 'Go on' } });
+  });
+
   it('the chat’s model and effort are changed at the field, by the project’s owner', async () => {
     await open(viewOf([]), memoryOf(), { chat: { posts: [], more: false } });
     await flush();

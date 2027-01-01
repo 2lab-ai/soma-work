@@ -14,7 +14,7 @@ import { type Project, projectVault } from '../vault';
 import { doAct } from './act-desk';
 import { sentencesOf } from './approvals';
 import { cannotBeUndone, isOrdinaryCall } from './grades';
-import { type Ground, INSTRUCTIONS } from './ground';
+import { type Ground, INSTRUCTIONS, type Said } from './ground';
 import type { OrderDesk } from './orders';
 import { type ChatHost, type TaskWait, waitName } from './port';
 import type { Operation } from './reader';
@@ -149,6 +149,8 @@ export interface Grounded {
 const MOVED_ON =
   'It asks something else now than what you read. Look with `read_task`, and answer that if it is yours.';
 const ON_ITS_WAY = 'Your answer is on its way, and it is not known yet whether it arrived. Do not answer again.';
+const THEY_WRITE =
+  'Its person has just written here, and that is not answered yet: it may be their answer. Leave it to the turn that answers them.';
 const STOPPED = 'Meanwhile this was stopped, or the person wrote something new: nothing was answered.';
 const LEFT = 'It stays with its person: the page shows it to them with its buttons, so you need not describe it.';
 
@@ -158,15 +160,25 @@ export const AGAINST =
 
 export type AskedOf = Pick<Operation, 'kind' | 'what' | 'at'>;
 
+/** A question for the second reading. Of a form that is answered in part, which part is left: the answer is for that. */
+export const questionReads = ({ text, all, weighs }: Pick<TaskWait, 'text' | 'all' | 'weighs'>, answer: string) =>
+  [
+    all ?? text,
+    weighs,
+    ...(all !== undefined && all !== text ? [`(The rest is answered already. What is answered now: ${text})`] : []),
+    `→ ${answer}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+/** When the words an answer rests on were written; none: they stand in the instructions alone. */
+const writtenOf = ({ postId, at, since }: Said): number | undefined => (postId === INSTRUCTIONS ? since : at);
+
 /** What the second reading is asked: whether the person told to do this. */
 function operationOf({ wait, call }: Request, answer: string): AskedOf {
   const at = wait.at === undefined ? {} : { at: wait.at };
   if (wait.kind === 'question') {
-    return {
-      ...at,
-      kind: 'answer',
-      what: [wait.all ?? wait.text, wait.weighs, `→ ${answer}`].filter(Boolean).join('\n'),
-    };
+    return { ...at, kind: 'answer', what: questionReads(wait, answer) };
   }
   if (answer === 'approve') {
     // They wrote before they could see it: so it is read with all of what it would run.
@@ -232,8 +244,10 @@ export async function answerRequest(
     return !!now && requestNumber(now) === given.request;
   };
   if (!same()) return no('It does not wait for this any more.');
-  const wanted = () => !signal.aborted && words?.stands() !== false;
-  if (!wanted()) return no(STOPPED);
+  // What they are writing may be their own answer: nobody gives another one in between.
+  const theyWrite = () => !words && chat.hasQueued(asked);
+  const wanted = () => !signal.aborted && words?.stands() !== false && !theyWrite();
+  if (!wanted()) return no(theyWrite() ? THEY_WRITE : STOPPED);
 
   const give = async (eventId: string): Promise<Answered> => {
     const now = chat.now();
@@ -244,7 +258,14 @@ export async function answerRequest(
       answer: oneLine(answer, WHAT_MAX),
       because: oneLine(given.because, BECAUSE_MAX),
       ...(wait.kind === 'permission' ? { asked } : {}),
-      ...(found ? { said: { ...found, words: oneLine(found.words, BECAUSE_MAX) } } : {}),
+      ...(found
+        ? {
+            said: {
+              ...{ postId: found.postId, at: found.at, words: oneLine(found.words, BECAUSE_MAX) },
+              ...(found.onlyIf ? { onlyIf: found.onlyIf } : {}),
+            },
+          }
+        : {}),
       at: now,
       state: 'begun',
     };
@@ -290,7 +311,8 @@ export async function answerRequest(
       ...(found
         ? {
             leave: found.words,
-            ...(found.postId === INSTRUCTIONS ? {} : { leaveAt: found.at }),
+            ...(writtenOf(found) === undefined ? {} : { leaveAt: writtenOf(found) }),
+            ...(found.postId === INSTRUCTIONS ? { byRules: true as const } : {}),
             ...(found.onlyIf ? { onlyIf: found.onlyIf } : {}),
           }
         : {}),
