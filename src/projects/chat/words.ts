@@ -312,12 +312,13 @@ const lettersOf = (text: string): string[] => {
 
 /**
  * The part of what a person wrote that has these words, as they wrote it; undefined when it is not theirs. `cut`: it is,
- * but not in whole sentences or lines, which could turn what it says around ("do not merge" without its end).
+ * but not in whole sentences or lines, which could turn what it says around ("do not merge" without its end). `below`: it
+ * stands below a heading.
  */
 export function partOf(
   said: string,
   words: string,
-): { text: string; whole: boolean; under: string } | 'cut' | undefined {
+): { text: string; whole: boolean; below: boolean } | 'cut' | undefined {
   // Compared in one spelling of its letters, given back in theirs.
   const letters = lettersOf(said);
   const all = letters.map((each) => each.normalize('NFC')).join('');
@@ -340,15 +341,14 @@ export function partOf(
     for (const { 0: text, index } of all.matchAll(new RegExp(pattern, 'g'))) {
       const before = all.slice(0, index);
       const after = all.slice(index + text.length);
-      if (endsHere(before, text) && endsHere(text, after)) {
-        // The lines over it that say what the ones below are: “Private:”.
-        const under = (
-          before
-            .split(/\n\s*\n/)
-            .pop()
-            ?.match(/^.*[:：][ \t]*$/gm) ?? []
-        ).join('\n');
-        return { text: original(index, index + text.length), whole: text === all.trim(), under };
+      // A colon at its end says that what it is about comes after it.
+      const open = /[:：]\s*$/.test(text) && !!after.trim();
+      if (!open && endsHere(before, text) && endsHere(text, after)) {
+        return {
+          text: original(index, index + text.length),
+          whole: text === all.trim(),
+          below: hasHeading(before) || (text !== all.trim() && hasHeading(text)),
+        };
       }
       cut = true;
     }
@@ -357,15 +357,36 @@ export function partOf(
 }
 
 /**
- * Whether a sentence or a line is over between these two. Rather no than yes: what goes on in a small letter, or after a
- * comma, may say when or for whom, and the stop of a quote inside a sentence, a number ("0.5") or a short form is none.
+ * Whether a line of it says what the ones below are or whom they are for: “Private:”, “## Private”, “**Private**”, one
+ * that is underlined, “Private” alone, or one that forbids to pass it on. What that holds for, and where it ends, is not worked out:
+ * the host would be wrong too often.
+ */
+const hasHeading = (text: string): boolean =>
+  text.split('\n').some((each, n, lines) => {
+    const line = each.trim();
+    if (/^#{1,6}\s|[:：][*_]*$|^\*\*.+\*\*$|^(=+|-{2,})$/.test(line)) return true;
+    // What is said before it in its own line is no heading.
+    if (FORBIDS.test(line) && n < lines.length - 1) return true;
+    return !/[.!?…。！？]$/.test(line) && saidPrivate(line) && line.split(/\s+/).length <= 2;
+  });
+
+/**
+ * Whether a sentence or a line is over between these two. Rather no than yes: what goes on in a small letter, after a
+ * comma or a dash may say when or for whom, and the stop of a quote inside a sentence, a number ("0.5") or a short form
+ * is none.
  */
 function endsHere(before: string, after: string): boolean {
   if (!before.trim() || !after.trim()) return true;
   const gap = `${before.match(/\s*$/)?.[0]}${after.match(/^\s*/)?.[0]}`;
+  const line = gap.includes('\n');
+  if (/[,;、，；]\s*$/.test(before) || /^\s*[–—(（,;:、，：；]/.test(after)) return false;
   if (/\n\s*\n/.test(gap)) return true;
-  if (/^\s*\p{Ll}/u.test(after) || /[,:;、，：；]\s*$/.test(before)) return false;
-  if (gap.includes('\n') || /[。！？]["'”’」』)\]]*\s*$/.test(before)) return true;
+  if (/^\s*\p{Ll}/u.test(after)) return false;
+  if (line) return true;
+  // Within one line after a quote or a bracket only a capital letter is surely the next sentence.
+  if (/["'”’」』)\]]\s*$/.test(before) && !/^\s*\p{Lu}/u.test(after)) return false;
+  if (/^\s*-/.test(after)) return false;
+  if (/[。！？]["'”’」』)\]]*\s*$/.test(before)) return true;
   return gap !== '' && /[.!?…]["'”’)\]]*\s*$/.test(before) && !SHORT_FORM.test(before);
 }
 
@@ -379,7 +400,11 @@ export const severalSentences = (text: string): boolean => /(\n|[。！？]|[.!?
 /** Words by which people say themselves that something is not for everyone. */
 const SAID_PRIVATE =
   /비공개|비밀(?!번호)|기밀|대외비|\b(private(ly)?|confidential|secret(ly)?|off[\s-]+the[\s-]+record|DMs?)\b/i;
-export const saidPrivate = (text: string): boolean => SAID_PRIVATE.test(text.normalize('NFC'));
+const FORBIDS = /(전달|공유|공개|말)하지\s*마|\b(do not|don['’]?t) (forward|share|pass)\b/i;
+export const saidPrivate = (text: string): boolean => {
+  const said = text.normalize('NFC');
+  return SAID_PRIVATE.test(said) || FORBIDS.test(said);
+};
 
 /** The same words again are the same order, however they are spaced. */
 export const sameWords = (text: string): string => text.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();

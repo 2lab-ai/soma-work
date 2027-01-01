@@ -161,6 +161,21 @@ describe('it goes', () => {
     expect(JSON.stringify(told)).not.toContain('Which colour?');
   });
 
+  it('nor another question that has taken its place, nor anything of a project that was put away', async () => {
+    open = [];
+    const pendingChoice = {
+      turnId: 'q1',
+      createdAt: 2,
+      question: { type: 'user_choice', question: 'Next?', choices: [] },
+    };
+    asked = { activityState: 'waiting', actionPanel: { pendingChoice } };
+    await host(() => true).remind(project, OWNER, [asks({ wait: 'q1@1', at: 1 })]);
+    await host(() => true).remind(project, OWNER, [asks({ wait: 'q1@2', at: 2 })], () => false);
+    expect(told).toEqual([]);
+    await host(() => true).remind(project, OWNER, [asks({ wait: 'q1@2', at: 2 })]);
+    expect(told).toHaveLength(1);
+  });
+
   it('nor what they have answered by then, though the task goes on and asks the next thing', async () => {
     opened = async () => void (open = ['q2']);
     await host(() => true).remind(project, OWNER, [asks()]);

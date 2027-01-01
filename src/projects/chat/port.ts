@@ -66,8 +66,9 @@ export const REMIND_AFTER_MS = 60_000;
 /** A task that waits for a person, as they are told of it. A permission's own words are read where it is given. */
 export interface Reminder {
   taskId: string;
-  /** The number of what it waits with; of a form, that of the whole. */
+  /** The number of what it waits with (of a form, that of the whole), and when that was asked, where it is known: a turn can ask twice. */
   wait: string;
+  at?: number;
   title: string;
   kind: TaskWait['kind'];
   text?: string;
@@ -199,7 +200,8 @@ export interface ChatHost {
   /** Whether this person sees the project and the task now. */
   reads(project: Project, userId: string, task: ProjectTaskView): boolean;
   /** Tell a person in Slack, in one message, what waits for them. Asked once for each wait, whatever comes of it. */
-  remind(project: Project, userId: string, waits: readonly Reminder[]): Promise<void>;
+  /** `still`: asked again right before it goes. */
+  remind(project: Project, userId: string, waits: readonly Reminder[], still?: () => boolean): Promise<void>;
   /** A question of a few lines to the project's model, with no tool and nothing the chat has read. A person waits for it. */
   ask(
     project: Project,

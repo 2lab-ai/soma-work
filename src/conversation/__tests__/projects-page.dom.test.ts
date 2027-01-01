@@ -2402,6 +2402,37 @@ describe('a task beside the chat', () => {
     expect($('#ts-composer').value).toBe('Go on\n\nfrom there');
   });
 
+  it('a refusal in the task that is open shows what another window has written, and the next letter keeps it', async () => {
+    await openOne({ posts: [] });
+    await write('Go on');
+    const key = Object.keys(localStorage).find((each) => /^soma-project-task:.*:t1$/.test(each)) as string;
+    const kept = JSON.parse(localStorage.getItem(key) as string);
+    localStorage.setItem(key, JSON.stringify({ ...kept, text: 'from there' }));
+    await last().answer(409, { error: 'full' });
+    const composer = $('#ts-composer');
+    expect(composer.value).toBe('Go on\n\nfrom there');
+    composer.value += '!';
+    composer.dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: composer.value } }));
+    expect(JSON.parse(localStorage.getItem(key) as string).text).toBe('Go on\n\nfrom there!');
+  });
+
+  it('words that are written anew by hand are not mixed with what another window has written', async () => {
+    await openOne({ posts: [] });
+    await write('Go on');
+    const ref = last().body.clientRef;
+    await last().answer(200, { ok: true, pendingApproval: true });
+    server.talks = { t1: { posts: [], held: [{ ref, state: 'refused' }] } };
+    await reload();
+    click('.pt-title');
+    await flush();
+    const key = Object.keys(localStorage).find((each) => /^soma-project-task:.*:t1$/.test(each)) as string;
+    const kept = JSON.parse(localStorage.getItem(key) as string);
+    localStorage.setItem(key, JSON.stringify({ ...kept, text: 'from there' }));
+    $('[data-act="tsRewrite"]').click();
+    await flush();
+    expect($('#ts-composer').value).toBe('Go on');
+  });
+
   it('what another window makes of the words a refusal gave back is what the task shows', async () => {
     await open(viewOf([task('t1', 'running'), task('t2', 'running')]), memoryOf(), {
       talks: { t1: { posts: [] }, t2: { posts: [] } },

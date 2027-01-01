@@ -173,8 +173,12 @@ describe('a new task', () => {
     expect((await host.startTask(project, order(), [], goes)).state).toBe('sent');
     expect(started[0].channelId).toBe(OTHER);
     const kept = { ...project, channelId: CLOSED };
-    expect(await host.startTask(kept, order(), [], goes)).toMatchObject({ state: 'refused' });
+    const asked: string[] = [];
+    const meant = (channelId: string) => void asked.push(channelId);
+    expect(await host.startTask(kept, order(), [], meant)).toMatchObject({ state: 'refused' });
     expect(started).toHaveLength(1);
+    // That it was meant for a private channel is known all the same.
+    expect(asked).toEqual([CLOSED]);
   });
 
   it('is not made where what it says may not be read: asked with the channel it would really be in', async () => {
