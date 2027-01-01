@@ -115,6 +115,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
         channelId: 'c1',
         marker: 'm-c1',
         turnStartedAt: T0_MS,
+        named: true,
       },
     ]);
     const file = `turn-${run(4242)}.json`;
@@ -261,55 +262,85 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
           ...(onCleared ? { onCleared } : {}),
         }).then((result) => ({ kept: result.kept, cleared: result.cleared.length, errors }));
       };
+      const [record, named] = [`turn-${run(1)}.json`, `turn-${run(1)}.named`];
       ledger.record(gone);
-      ledger.unnamed(run(1));
-      ledger.unnamed(run(1)); // asked again by the next sweep: nothing more to do
-      const file = path.join(dir, `turn-${run(1)}.unnamed.json`);
-      expect(fs.readdirSync(dir)).toEqual([path.basename(file)]);
+      expect(fs.readdirSync(dir).sort()).toEqual([record, named]);
+      ledger.lacksNames(run(1));
+      ledger.lacksNames(run(1)); // asked again by the next sweep: nothing more to do
+      expect(fs.readdirSync(dir)).toEqual([record]);
       expect(ledger.list()).toHaveLength(1);
       expect(ledger.leftFor('a')).toBe('cli');
       expect(ledger.leftFor('b')).toBeUndefined();
 
-      expect(await sweep()).toEqual({ kept: [run(1)], cleared: 0, errors: [expect.stringContaining(file)] });
+      expect(await sweep()).toEqual({ kept: [run(1)], cleared: 0, errors: [expect.stringContaining(record)] });
       expect(await sweep(() => undefined)).toMatchObject({ kept: [run(1)] });
       expect(ledger.leftFor('a')).toBe('cli');
       expect(await sweep(() => knows([2 ** 22 + 4243, 'T9']))).toEqual({ kept: [], cleared: 1, errors: [] });
       expect(fs.readdirSync(dir)).toEqual([]);
 
       ledger.record(gone);
-      ledger.unnamed(run(1));
-      ledger.record({ ...gone, noted: [[2 ** 22 + 4243, 'T9']] });
-      expect(fs.readdirSync(dir)).toEqual([`turn-${run(1)}.json`]);
+      ledger.lacksNames(run(1));
+      ledger.addNoted({ ...gone, noted: [[2 ** 22 + 4243, 'T9']] });
+      expect(fs.readdirSync(dir).sort()).toEqual([record, named]);
       expect(await sweep()).toMatchObject({ kept: [], cleared: 1 });
+      expect(fs.readdirSync(dir)).toEqual([]); // the sweep takes both
 
       ledger.record(gone);
-      ledger.unnamed(run(1));
       ledger.remove(run(1));
       expect(fs.readdirSync(dir)).toEqual([]);
 
-      // Both are there: the process ended between the write and the removal. The one with the names counts.
-      ledger.record(gone);
-      fs.copyFileSync(path.join(dir, `turn-${run(1)}.json`), file);
-      // The other goes first: left alone by an agent that ends in between, it would be kept for ever.
-      const there: string[][] = [];
-      const cleared = await sweep(undefined, () => there.push(fs.readdirSync(dir)));
-      expect(cleared).toMatchObject({ kept: [], cleared: 1, errors: [] });
-      expect(there).toEqual([[`turn-${run(1)}.json`]]);
-      expect(fs.readdirSync(dir)).toEqual([]);
+      // An agent before 0.7.1 kept no names, and its record says nothing of them: judged as ever.
+      const { named: _not, ...older } = ledger.list()[0] ?? { state: 'spawned', ...gone };
+      fs.writeFileSync(path.join(dir, record), JSON.stringify({ ...older }));
+      expect(await sweep()).toMatchObject({ kept: [], cleared: 1, errors: [] });
     });
 
-    it('… of the two names, the one without them goes first, and where it cannot go the written record still counts', () => {
+    it('… the record is there only with what says that it is whole, and goes before it', () => {
       const dir = runDir();
       const ledger = createCliProcessLedger(dir);
-      const inTheWay = path.join(dir, `turn-${run(1)}.unnamed.json`);
-      fs.mkdirSync(inTheWay); // what stands there is not removed as a file
-      ledger.record(spawned(1, 'a'));
-      expect(fs.statSync(fileOf(dir, 1)).isFile()).toBe(true);
-      expect(() => ledger.remove(run(1))).toThrow();
-      expect(fs.existsSync(fileOf(dir, 1))).toBe(true);
-      fs.rmdirSync(inTheWay);
+      const named = path.join(dir, `turn-${run(1)}.named`);
+      fs.mkdirSync(named); // in its way: it can be neither written nor removed as a file
+      expect(() => ledger.record(spawned(1, 'a'))).toThrow();
+      expect(fs.existsSync(fileOf(dir, 1))).toBe(false); // no CLI runs on it
+      expect(() => ledger.lacksNames(run(1))).toThrow();
+      ledger.addNoted({ ...spawned(1, 'a'), noted: [] });
       ledger.remove(run(1));
-      expect(fs.readdirSync(dir)).toEqual([]);
+      expect(fs.readdirSync(dir)).toEqual([path.basename(named)]);
+      fs.rmdirSync(named);
+    });
+
+    it('… what is left of it without a record is swept away, and one that cannot be does not stop the others', async () => {
+      const dir = runDir();
+      const ledger = createCliProcessLedger(dir);
+      ledger.prepare(spawned(3, 'c'));
+      ledger.record(spawned(4, 'd'));
+      fs.writeFileSync(path.join(dir, `turn-${run(1)}.named`), '');
+      fs.mkdirSync(path.join(dir, `turn-${run(2)}.named`));
+      const errors: string[] = [];
+      const result = await sweepOrphanClis(dir, {
+        graceMs: 0,
+        hooks: { findMarked: async () => [] },
+        exclude: new Set([run(4)]),
+        onError: (message) => errors.push(message),
+      });
+      expect(result.cleared.map((one) => one.runId)).toEqual([run(3)]);
+      expect(errors).toEqual([expect.stringContaining(`turn-${run(2)}.named`)]);
+      expect(fs.readdirSync(dir).sort()).toEqual([
+        `turn-${run(2)}.named`,
+        `turn-${run(4)}.json`,
+        `turn-${run(4)}.named`,
+      ]);
+    });
+
+    it('a turn known to be over here blocks no other, though its record had to stay', () => {
+      const ledger = createCliProcessLedger(runDir());
+      ledger.record(spawned(1, 'a'));
+      expect(ledger.leftFor('a', 60_000)).toBe('cli');
+      ledger.isOver(run(1));
+      expect(ledger.leftFor('a', 60_000)).toBeUndefined();
+      ledger.remove(run(1));
+      ledger.record(spawned(1, 'a'));
+      expect(ledger.leftFor('a')).toBe('cli');
     });
 
     it.each([
@@ -785,32 +816,6 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       expect(await sweep({ ...NONE, noted: new Late() })).toMatchObject({ ended: [run(4280)], kept: [] });
       expect(signalled).toEqual([HELPER.pid]);
     });
-  });
-
-  it('a second record that cannot be removed does not stop the sweep: the turns are ended', async () => {
-    const dir = runDir();
-    const ledger = createCliProcessLedger(dir);
-    for (const n of [4290, 4291]) {
-      ledger.record({
-        runId: run(n),
-        pid: 2 ** 22 + n,
-        startedAt: 'T0',
-        sessionKey: `s-${n}`,
-        turnId: 't',
-        channelId: 'c',
-        marker: `m-${n}`,
-        turnStartedAt: T0_MS,
-      });
-    }
-    fs.mkdirSync(path.join(dir, `turn-${run(4290)}.unnamed.json`)); // what stands there is not removed as a file
-    const errors: string[] = [];
-    const result = await sweepOrphanClis(dir, {
-      graceMs: 0,
-      hooks: { findMarked: noMarked },
-      onError: (message) => errors.push(message),
-    });
-    expect(result.cleared.map((record) => record.runId)).toEqual([run(4290), run(4291)]);
-    expect(errors).toEqual([expect.stringContaining('.unnamed.json')]);
   });
 
   // Bot review of #1768 at 5576013b: read as an empty folder, it armed no further sweep.

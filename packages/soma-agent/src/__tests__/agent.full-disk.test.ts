@@ -1,6 +1,6 @@
 /**
  * Bot review of #1768 at 81d8b134 — the disk is full when the names of what a CLI had started are to go into the turn's
- * record, and the agent may be restarted before the turn's end is confirmed. The record then says that it lacks them:
+ * record, and the agent may be restarted before the turn's end is confirmed. The record then does not count as whole:
  * this agent knows them still and ends them, a later one does not take the turn as over.
  */
 import * as fs from 'node:fs';
@@ -82,8 +82,8 @@ it.each([
     helper = child;
     disk.full = true;
     const records = () => fs.readdirSync(h.paths.run).filter((name) => name.startsWith('turn-'));
-    const marked = () =>
-      waitFor(() => records().some((name) => name.endsWith('.unnamed.json')), 5_000, 'the record marked');
+    const marked = () => waitFor(() => records().every((name) => !name.endsWith('.named')), 5_000, 'the record marked');
+    expect(records()).toHaveLength(2);
     if (running) await marked();
     channel.send({ type: 'kill', signal: 'SIGTERM' });
     await marked();
@@ -136,15 +136,49 @@ it('once the disk has room again the record lacks nothing, though that helper is
   helper = child;
   disk.full = true;
   const records = () => fs.readdirSync(h.paths.run).filter((name) => name.startsWith('turn-'));
-  await waitFor(() => records().some((name) => name.endsWith('.unnamed.json')), 5_000, 'the record marked');
+  const whole = () => records().some((name) => name.endsWith('.named'));
+  await waitFor(() => !whole(), 5_000, 'the record marked');
   process.kill(child, 'SIGKILL');
   await waitFor(() => !isProcessAlive(child), 5_000, 'the helper to end');
   disk.full = false;
   held = true; // the end of the CLI stays under way, for a look at its record
   process.kill(pid, 'SIGKILL');
-  await waitFor(() => records().every((name) => !name.endsWith('.unnamed.json')), 5_000, 'the record written');
-  expect(records()).toHaveLength(1);
+  await waitFor(whole, 5_000, 'the record written');
+  expect(records()).toHaveLength(2);
   confirm();
   await waitFor(() => turn.exit(), 15_000, 'the turn to end');
   expect(turn.exit()).toMatchObject({ cleared: true });
+}, 60_000);
+
+// Bot review of #1768 at 3f3a7689: a later agent would take the record for whole, and the helper would run on beside the
+// card's next turn.
+it('where not even that can be marked, the turn ends at once: this agent still knows what it has started', async () => {
+  const findMarked = async () => [];
+  h.start({ timing: { ...FAST, orphanRetryMs: 200 }, processes: { findMarked } });
+  await h.main.waitFor('hello');
+  const { channel, turn } = await h.turn({ sessionKey: 'sess-full', turnId: 'full-3' });
+  channel.send({
+    type: 'spawn',
+    cwd: path.join(h.credentials.workRoot, 'full'),
+    args: ['helper', 'stubborn'],
+    env: {},
+    cliVersion: CLI,
+    turnId: channel.turnId,
+  });
+  await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
+  const { pid, child } = JSON.parse(turn.stdout()) as { pid: number; child: number };
+  helper = child;
+  fs.chmodSync(h.paths.run, 0o500); // nothing can be written there, nor removed
+  try {
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    expect(turn.exit()).toMatchObject({ cleared: true });
+    expect(isProcessAlive(pid)).toBe(false);
+    expect(isProcessAlive(child)).toBe(false);
+    expect(turn.frames.filter((frame) => frame.type === 'error')).toEqual([
+      { type: 'error', message: expect.stringContaining('cannot write down what the turn has started') },
+    ]);
+  } finally {
+    fs.chmodSync(h.paths.run, 0o700);
+  }
+  await h.turn({ sessionKey: 'sess-full', turnId: 'full-4' }); // the card goes on
 }, 60_000);

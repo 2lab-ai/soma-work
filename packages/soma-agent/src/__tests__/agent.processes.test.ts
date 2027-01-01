@@ -790,6 +790,8 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     // A few retry sweeps later the turn is still confirmed gone each time, and still not kept: the record stays.
     await waitFor(() => h.logs.filter((l) => l.includes('could not be kept')).length >= 2, 15_000, 'two retry sweeps');
     expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-unkept' }]);
+    // Bot review of #1768 at 3f3a7689: that record does not hold up the card, of which nothing runs here any more.
+    await h.turn({ sessionKey: 'sess-unkept', turnId: 'unkept-2' });
   });
 
   it('the launch gate opens only on its own run’s record — never on an earlier turn’s record that names the same pid', async () => {

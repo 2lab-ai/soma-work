@@ -319,17 +319,31 @@ describe('a turn whose connection goes before it starts on its node', () => {
     60_000,
   );
 
-  it('… and goes as it was made when nothing was closed, or more was opened', async () => {
-    const close = setting('getUserNetworkDisabled', false, true);
-    row = { ...row, sandboxOff: true };
-    const turn = run(card());
-    const first = await until(() => asked[0], 'the question to the node');
-    close();
-    first.open();
-    await until(() => spawnOf(first.node), 'the spawn');
-    await finished(turn, first.node);
-    expect(asked).toHaveLength(1);
-  }, 60_000);
+  it.each([
+    ['nothing of it was closed', () => () => undefined],
+    ['more was opened', () => setting('getUserNetworkDisabled', false, true)],
+    ['a call is asked about less', () => setting('getUserPermissionMode', 'legacy', 'bypass')],
+    [
+      'the node’s own switch keeps open what was closed',
+      () => {
+        row = { ...row, sandboxOff: true };
+        return setting('getUserSandboxDisabled', true, false);
+      },
+    ],
+  ])(
+    '… and goes as it was made when %s',
+    async (_what, before) => {
+      const change = before();
+      const turn = run(card());
+      const first = await until(() => asked[0], 'the question to the node');
+      change();
+      first.open();
+      await until(() => spawnOf(first.node), 'the spawn');
+      await finished(turn, first.node);
+      expect(asked).toHaveLength(1);
+    },
+    60_000,
+  );
 
   it('… and a node that is another’s by then gets nothing of it', async () => {
     const turn = run(card());

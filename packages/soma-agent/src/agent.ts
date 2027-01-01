@@ -86,7 +86,7 @@ import { type Frame, fromWireData, isTurnChannelFrame, type RpcFrame } from '@so
 import { createNodeAuthFrame } from '@soma/remote-node/node-auth';
 import type { NodeExecutorEvent } from '@soma/remote-node/node-executor';
 import { decodePathFactsQuery } from '@soma/remote-node/path-facts';
-import { isProcessAlive, type ProcessRow, signalGroup, signalPids } from '@soma/remote-node/process-tree';
+import { type ProcessRow, signalGroup, signalPids } from '@soma/remote-node/process-tree';
 import { createTurnLink, decodeLinkMessage, RESUME_WINDOW_MS } from '@soma/remote-node/turn-link';
 import WebSocket from 'ws';
 import {
@@ -365,6 +365,16 @@ interface TurnState {
   readonly resumable: boolean;
 }
 
+/** Whether there is a process of that pid; one nobody may ask about is there. No `ps`: this is asked of hundreds. */
+function isThere(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
 export function startAgent(options: AgentOptions): RunningAgent {
   const timing: AgentTiming = { ...DEFAULT_AGENT_TIMING, ...options.timing };
   const { paths, credentials } = options;
@@ -600,10 +610,14 @@ export function startAgent(options: AgentOptions): RunningAgent {
       hooks: sweepHooks,
       seen: (runId) => cliRuns.get(runId),
       // With its record, so that no write still to come brings that back.
-      onRemoved: (runId) => cliRuns.delete(runId),
+      onRemoved: (runId) => {
+        cliRuns.delete(runId);
+        ledger.remove(runId);
+      },
       onError: (message) => log(`${why}: ${message}`),
       // Kept on disk before the record goes: a result is never only in memory.
       onCleared: (record) => {
+        ledger.isOver(record.runId);
         const kept = reportTurnEnded(
           { sessionKey: record.sessionKey, turnId: record.turnId },
           true,
@@ -674,6 +688,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     turn.cleared = cleared;
     turns.delete(turn.channelId);
     const kept = reportTurnEnded(turn.ref, cleared, { marker: turn.marker, turnStartedAt: turn.since });
+    if (cleared) ledger.isOver(turn.runId);
     // No CLI of it ever started, so nothing of it runs: its record goes once its result is kept.
     if (turn.pid === undefined && kept) forget(turn);
     return kept;
@@ -713,8 +728,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
       written?: ReadonlyMap<number, string>;
       /** The next write of it, while the CLI runs. */
       soon?: ReturnType<typeof setTimeout>;
-      /** The last write failed: the record says that it lacks names, until one goes well. */
+      /** The last write failed: the record does not count as whole until one goes well. */
       unwritten?: boolean;
+      /** End the CLI now, if it still runs; its executor ends what it has started. */
+      readonly end: (reason: string) => void;
       /** The log has said that it cannot be written. */
       told?: true;
     }
@@ -726,10 +743,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
     clearTimeout(run.soon);
     run.soon = undefined;
     // Those that are there: a long turn has started thousands. Written again only for one the record does not name.
-    const living = [...run.noted].filter(([pid]) => isProcessAlive(pid));
+    const living = [...run.noted].filter(([pid]) => isThere(pid));
     if (!run.unwritten && living.every(([pid, started]) => run.written?.get(pid) === started)) return;
     try {
-      ledger.record({ ...run.record, noted: living });
+      ledger.addNoted({ ...run.record, noted: living });
       run.written = new Map(living);
       run.unwritten = false;
     } catch (error) {
@@ -738,9 +755,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
       run.told = true; // Once: on a disk that is full this comes back every second.
       tell(`turn ${run.record.turnId}: cannot add what its CLI had started to its record: ${(error as Error).message}`);
       try {
-        ledger.unnamed(runId);
-      } catch (renaming) {
-        tell(`turn ${run.record.turnId}: … nor mark the record: ${(renaming as Error).message}`);
+        ledger.lacksNames(runId);
+      } catch (marking) {
+        // A later agent would take that record for whole. This one still knows what runs there.
+        tell(`turn ${run.record.turnId}: … nor mark the record: ${(marking as Error).message}; ending the turn`);
+        run.end('the node cannot write down what the turn has started');
       }
     }
   };
@@ -1100,7 +1119,13 @@ export function startAgent(options: AgentOptions): RunningAgent {
               turnStartedAt: event.since,
             };
             ledger.record(record);
-            cliRuns.set(runId, { record, noted: event.noted, looking: event.looking });
+            const end = (reason: string) => {
+              if (turn.cliExited) return;
+              inner.send({ type: 'error', message: `${reason}: it was ended` });
+              signalGroup(event.pid, 'SIGKILL');
+              signalPids([event.pid], 'SIGKILL');
+            };
+            cliRuns.set(runId, { record, noted: event.noted, looking: event.looking, end });
           } catch (error) {
             const reason = (error as Error).message;
             log(`channel ${frame.channelId}: could not record CLI pid ${event.pid} (${reason}); not starting it`);

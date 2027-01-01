@@ -13,6 +13,9 @@
  *   2. `spawned` — the CLI's pid, its start time, the turn marker and when the turn's CLI started — before the CLI's
  *      binary runs: the agent's launch gate holds the exec until its own run's record names its own pid. Writing it can
  *      fail the spawn: `record` throws, and a start time it could not read is never recorded.
+ *   Beside it, from before it is written, stands `turn-<runId>.named`, empty: what the record says of the CLI's helpers
+ *   (`noted`) is whole as long as that file is there. A disk may be full just when a helper is to be written down; then
+ *   the file is taken away, which needs no space, and no later agent takes the turn for over on a record that lacks one.
  * - A record goes once the turn's result is kept (`turn-reports.ts`) and, for a CLI that ran, once the turn's
  *   processes are confirmed gone: the executor's `exit` said `cleared`, or a sweep confirmed it.
  * - The sweep (at startup, at stop, and later for records kept) takes a `preparing` record as a turn whose CLI never
@@ -72,6 +75,8 @@ export interface CliProcessRecord {
    * without the marker is found by these alone.
    */
   readonly noted?: ReadonlyArray<readonly [pid: number, started: string]>;
+  /** `noted` is whole only while `turn-<runId>.named` is there. Absent: an older agent's, which kept no such names. */
+  readonly named?: true;
 }
 
 export type TurnRecord = PreparingRecord | CliProcessRecord;
@@ -102,8 +107,10 @@ export function isSameProcess(pid: number, startedAt: string): boolean {
 }
 
 const RUN_ID = /^[0-9a-f]{32}$/;
-/** A turn's record; `.unnamed`: see {@link CliProcessLedger.unnamed}. */
-const RECORD = /^turn-([0-9a-f]{32})(\.unnamed)?\.json$/;
+const RECORD = /^turn-([0-9a-f]{32})\.json$/;
+/** See {@link CliProcessRecord.named}. */
+const NAMED = /^turn-([0-9a-f]{32})\.named$/;
+const namedFile = (runDir: string, runId: string) => path.join(runDir, `turn-${runId}.named`);
 
 function isNoted(value: unknown): value is Array<[number, string]> {
   return (
@@ -157,6 +164,7 @@ function parseRecord(value: unknown, runId: string): TurnRecord | undefined {
     marker: r.marker,
     turnStartedAt: r.turnStartedAt,
     ...(isNoted(r.noted) ? { noted: r.noted } : {}),
+    ...(r.named === true ? { named: true as const } : {}),
   };
 }
 
@@ -169,13 +177,17 @@ export interface CliProcessLedger {
   /** Write the turn's `preparing` record (atomically, 0600). Throws when it cannot — its data connection must then not open. */
   prepare(record: Omit<PreparingRecord, 'state'>): void;
   /** Write the turn's `spawned` record over it (atomically, 0600). Throws when it cannot — the CLI must then not run. */
-  record(record: Omit<CliProcessRecord, 'state'>): void;
+  record(record: Omit<CliProcessRecord, 'state' | 'noted' | 'named'>): void;
+  /** Write what the CLI of that run has started into its record. Throws when it cannot: {@link lacksNames}. */
+  addNoted(record: Omit<CliProcessRecord, 'state' | 'named'>): void;
   /**
-   * What the CLI of that run had started could not be written into its record (a full disk): the record gets a name that
-   * says so — a rename needs no space, and where one is refused the record cannot be removed either. Who still knows
-   * those processes ends them and removes it; for anyone else the turn is never confirmed over ({@link sweepOrphanClis}).
+   * What the CLI of that run had started could not be written: its record does not count as whole any more. Who still
+   * knows those processes ends them and removes it; for anyone else the turn is never confirmed over
+   * ({@link sweepOrphanClis}). Throws when not even that can be done: then the turn must end while this process knows.
    */
-  unnamed(runId: string): void;
+  lacksNames(runId: string): void;
+  /** Nothing of that run is left here, though its record is (its result could not be kept): nobody waits for it. */
+  isOver(runId: string): void;
   /** Remove the record of that one run. */
   remove(runId: string): void;
   list(): TurnRecord[];
@@ -187,12 +199,21 @@ export interface CliProcessLedger {
   leftFor(sessionKey: string, withinMs?: number): 'cli' | UnreadableRecord | undefined;
 }
 
+/** The record first: alone it would stand for a turn nobody can confirm. The other, alone, is swept away. */
+function removeRecord(runDir: string, file: string, runId: string): void {
+  fs.rmSync(file, { force: true });
+  try {
+    fs.rmSync(namedFile(runDir, runId), { force: true });
+  } catch {
+    // It stands for nothing any more.
+  }
+}
+
 export function createCliProcessLedger(runDir: string): CliProcessLedger {
   const file = (runId: string) => {
     if (!RUN_ID.test(runId)) throw new Error(`not a run id: ${JSON.stringify(runId)}`);
     return path.join(runDir, `turn-${runId}.json`);
   };
-  const unnamedFile = (runId: string) => file(runId).replace(/json$/, 'unnamed.json');
   // One line, `pid` before any other number and never last: the launch gate reads `"pid":<its own pid>,` in it. (The
   // pids of `noted` have no name there.)
   const write = (record: TurnRecord) => {
@@ -202,6 +223,20 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
   };
   /** What {@link CliProcessLedger.leftFor} saw last. Only this process writes records here: a write ends it. */
   let lastLook: ({ readonly at: number } & ReturnType<typeof look>) | undefined;
+  const over = new Set<string>();
+  const spawnedRecord = (record: Omit<CliProcessRecord, 'state' | 'named'>): CliProcessRecord => ({
+    state: 'spawned',
+    runId: record.runId,
+    pid: record.pid,
+    startedAt: record.startedAt,
+    sessionKey: record.sessionKey,
+    turnId: record.turnId,
+    channelId: record.channelId,
+    marker: record.marker,
+    turnStartedAt: record.turnStartedAt,
+    named: true,
+    ...(record.noted ? { noted: record.noted } : {}),
+  });
   /** The sessions with a CLI on record, and the first record (or the folder) nobody can read. */
   const look = (): { readonly sessions: ReadonlySet<string>; readonly unreadable?: UnreadableRecord } => {
     const sessions = new Set<string>();
@@ -220,7 +255,7 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
       let reason = 'it is not a turn record';
       try {
         const record = parseRecord(JSON.parse(fs.readFileSync(full, 'utf8')), match[1]);
-        if (record?.state === 'spawned') sessions.add(record.sessionKey);
+        if (record?.state === 'spawned' && !over.has(record.runId)) sessions.add(record.sessionKey);
         if (record) continue;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; // Gone meanwhile.
@@ -243,31 +278,27 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
     record(record) {
       if (!record.startedAt) throw new Error(`no start time for pid ${record.pid}: not recorded`);
       if (!record.marker) throw new Error(`no turn marker for pid ${record.pid}: not recorded`);
-      write({
-        state: 'spawned',
-        runId: record.runId,
-        pid: record.pid,
-        startedAt: record.startedAt,
-        sessionKey: record.sessionKey,
-        turnId: record.turnId,
-        channelId: record.channelId,
-        marker: record.marker,
-        turnStartedAt: record.turnStartedAt,
-        ...(record.noted ? { noted: record.noted } : {}),
-      });
-      try {
-        fs.rmSync(unnamedFile(record.runId), { force: true });
-      } catch {
-        // The names are written: of the two, the sweep takes this record and removes the other.
-      }
+      // First: the CLI runs as soon as its record is there, and a record without that file is confirmed by nobody else.
+      makeDir(runDir, 0o700);
+      fs.writeFileSync(namedFile(runDir, record.runId), '', { mode: 0o600 });
+      write(spawnedRecord(record));
     },
-    unnamed(runId) {
-      if (fs.existsSync(file(runId))) fs.renameSync(file(runId), unnamedFile(runId));
+    addNoted(record) {
+      write(spawnedRecord(record));
+      // Only behind the names that were missing.
+      const named = namedFile(runDir, record.runId);
+      if (!fs.existsSync(named)) fs.writeFileSync(named, '', { mode: 0o600 });
+    },
+    lacksNames(runId) {
+      fs.rmSync(namedFile(runDir, runId), { force: true });
+    },
+    isOver(runId) {
+      over.add(runId);
+      lastLook = undefined;
     },
     remove(runId) {
-      // That one first: left alone by an agent killed in between, it would stand for a turn nobody can confirm.
-      fs.rmSync(unnamedFile(runId), { force: true });
-      fs.rmSync(file(runId), { force: true });
+      removeRecord(runDir, file(runId), runId);
+      over.delete(runId);
     },
     list() {
       if (!fs.existsSync(runDir)) return [];
@@ -455,23 +486,18 @@ export async function sweepOrphanClis(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result;
     throw error;
   }
-  // A run with two records: its names were written after all, and the agent ended before it removed the `.unnamed` one.
-  // The other counts. Before any is judged: once that one is gone, this one would stand for a turn nobody can confirm.
-  const twice = (name: string) => {
-    const match = name.match(RECORD);
-    return match?.[2] !== undefined && names.includes(`turn-${match[1]}.json`);
-  };
   for (const name of names) {
-    if (!twice(name)) continue;
-    try {
-      fs.rmSync(path.join(runDir, name), { force: true });
-    } catch (error) {
-      options.onError?.((error as Error).message); // The next sweep's: no process waits for it.
+    // What an agent left that ended while it removed a record.
+    const named = name.match(NAMED);
+    if (named && !names.includes(`turn-${named[1]}.json`)) {
+      try {
+        fs.rmSync(path.join(runDir, name), { force: true });
+      } catch (error) {
+        options.onError?.((error as Error).message); // The next sweep's: no process waits for it.
+      }
     }
-  }
-  for (const name of names) {
     const match = name.match(RECORD);
-    if (!match || twice(name)) continue;
+    if (!match) continue;
     const runId = match[1];
     if (options.exclude?.has(runId)) continue;
     const full = path.join(runDir, name);
@@ -499,7 +525,8 @@ export async function sweepOrphanClis(
       result.kept.push(runId);
       continue;
     }
-    if (match[2] && !options.seen?.(runId)) {
+    const lacksNames = record.state === 'spawned' && record.named === true && !fs.existsSync(namedFile(runDir, runId));
+    if (lacksNames && !options.seen?.(runId)) {
       options.onError?.(
         `${full}: what this CLI had started could not be written down, so nobody can tell that it is over: kept. Remove the file once nothing of it runs`,
       );
@@ -510,7 +537,7 @@ export async function sweepOrphanClis(
     if (outcome === 'ended') result.ended.push(runId);
     try {
       options.onCleared?.(record);
-      fs.rmSync(full, { force: true });
+      removeRecord(runDir, full, runId);
       options.onRemoved?.(runId);
     } catch (error) {
       // This one stays for the next try; the others go on.
