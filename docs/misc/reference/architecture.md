@@ -214,9 +214,12 @@ their own turn, in the order they came.
 
 `helpers/output-channel.ts` checks each call: a declared channel; one the owner can open now (a private channel, or any
 channel for a guest of the workspace: only as a member — asked again right before a file appears); replies and files
-only under the bot's own message, a change only to one this job posted (its posts carry `cron_job` in their metadata); blocks that only show something (a button
+only under the bot's own message, a change only to one this job posted (its posts carry `cron_job` in their metadata); for a declared person their DM
+with the bot (`conversations.open`; a guest's job writes to its owner only), of which the job reads, answers and changes
+only what it posted itself — the rest of that DM is that person's, and no cursor, count, reaction or error tells of it; blocks that only show something (a button
 under the bot's name would be handled as the bot's own). It posts and shares once and never retries by itself: an answer
-that did not come, or Slack's own failure, is reported as *may have been posted*; a rate limit is a plain no. Names and
+that did not come, or Slack's own failure, is reported as *may have been posted*; a rate limit is a plain no. What a job posts leaves the process as
+written (`runAsWritten`, `@soma/common/i18n`): the translation of the bot's own words (`display-translate.ts`) leaves it alone. Names and
 permalinks are waited for 3 s at most. A file sent there is no artifact of the card (`elsewhere` in the reply): the
 card's readers need not be in that channel; for the same reason the work log keeps no answer of `get_channel_messages`. What a project's owner lets in (`project-crons.ts` `revOf`) holds the
 channels, and the project's page names them.

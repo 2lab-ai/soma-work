@@ -116,6 +116,21 @@ const ARTIFACT_KEY_NOTE = [
 const ARTIFACT_KEY_PARAM =
   'Optional. Names the artifact this file is a version of (e.g. "weekly-report", "pr-1074-body"). The same key = the next version of it.';
 
+/** Slack cuts a longer text off without a word. */
+const MAX_TEXT = 40_000;
+/** What that is in a file at most: UTF-8 takes three bytes for one of the characters Slack counts (four for a pair). */
+export const MAX_TEXT_FILE_BYTES = MAX_TEXT * 3;
+const TEXT_TOO_LONG = `text_file is too long for one message (${MAX_TEXT} characters): post its first part, then the others under it (thread_ts), or the whole file with send_file.`;
+
+/** The text of a file, which is UTF-8: another encoding would be posted with its characters replaced. */
+function utf8Text(bytes: Buffer): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error('text_file is not UTF-8 text: write it as UTF-8 first');
+  }
+}
+
 const BLOCKS_NOTE = 'Block Kit blocks that only show something (max 50): no buttons, no inputs';
 
 /** #1584 — where else an upload of a cron job's turn may go. */
@@ -154,6 +169,7 @@ export class SlackMcpServer extends BaseMcpServer {
   /** #1584 — what the cron job whose work this turn does may do now; undefined on any other turn. */
   private readonly jobOutput: SlackMcpHost['jobOutput'];
   private readonly names = new Map<string, string>();
+  private readonly filesThere = new Set<string>();
 
   constructor(env: McpServerEnv, host: SlackMcpHost = {}) {
     super('slack-mcp', env, '4.0.0');
@@ -376,8 +392,12 @@ export class SlackMcpServer extends BaseMcpServer {
       ? 'This cron job may not use any channel now.'
       : now.channels.length > 0
         ? `Output channels of this cron job (${now.job}): ${now.channels.join(', ')}.`
-        : `This cron job (${now.job}) has no output channel yet: its owner types "cron output ${now.job} <#channel>" in Slack first.`;
-    const channel = { type: 'string', description: "Channel ID: one of this cron job's output channels" };
+        : `This cron job (${now.job}) has no output channel yet: its owner types "cron output ${now.job} <#channel>" (or <@person>) in Slack first.`;
+    const channel = {
+      type: 'string',
+      description:
+        "Channel ID: one of this cron job's output channels. A person's ID (U…) among them is the bot's DM to that person.",
+    };
     return [
       {
         name: 'get_channel_messages',
@@ -387,6 +407,8 @@ export class SlackMcpServer extends BaseMcpServer {
           'post it (include_metadata). next_cursor reads on. In a channel it gives the page BEFORE this one (older',
           'messages, again oldest first: put them in front), in a thread the page after it.',
           'has_more without next_cursor: ask again, in a channel with latest = the first ts here, in a thread with oldest = the last.',
+          "Of a person's DM it gives only what this cron job posted there; incomplete says that it did not look through all of it.",
+          'Files an earlier turn sent there are not in it: that one is missing does not say that it did not arrive.',
           where,
         ].join('\n'),
         inputSchema: {
@@ -411,6 +433,7 @@ export class SlackMcpServer extends BaseMcpServer {
           'message this bot posted there. Returns its ts and permalink; files go under it with send_file / send_media',
           '(channel + thread_ts). This is the way to post a report outside your own thread: never look for a bot token.',
           'Links are not unfurled. For your own thread use send_thread_message.',
+          'A text a script wrote to a file goes with text_file, not retyped.',
           where,
         ].join('\n'),
         inputSchema: {
@@ -422,6 +445,10 @@ export class SlackMcpServer extends BaseMcpServer {
               description:
                 'Slack mrkdwn, sent as written (*bold*, _italic_, <url|label>). With blocks: the notification.',
             },
+            text_file: {
+              type: 'string',
+              description: `Instead of text: the absolute path of a text file, in UTF-8, posted as it is (at most ${MAX_TEXT} characters)`,
+            },
             blocks: { type: 'array', items: { type: 'object' }, description: BLOCKS_NOTE },
             metadata: {
               type: 'object',
@@ -430,7 +457,7 @@ export class SlackMcpServer extends BaseMcpServer {
             },
             thread_ts: { type: 'string', description: 'Reply under this message (one this bot posted in the channel)' },
           },
-          required: ['channel', 'text'],
+          required: ['channel'],
         },
       },
       {
@@ -550,7 +577,7 @@ export class SlackMcpServer extends BaseMcpServer {
   /** The job's channels; a turn that does no job's work has none, whatever it calls. */
   private outputChannels(tool: string): OutputChannels {
     if (!this.jobOutput) throw new Error(`${tool}: only a cron job's turn posts outside its own thread`);
-    return new OutputChannels(this.slack, this.poster, this.jobOutput, this.names);
+    return new OutputChannels(this.slack, this.poster, this.jobOutput, this.names, this.filesThere);
   }
 
   private async handlePostChannelMessage(args: PostChannelArgs): Promise<ToolResult> {
@@ -558,13 +585,43 @@ export class SlackMcpServer extends BaseMcpServer {
     if (args.channel === this.context.channel && args.thread_ts === this.context.threadTs) {
       throw new Error('That is your own thread: use send_thread_message');
     }
-    const reply = await this.outputChannels('post_channel_message').post(args);
+    const outputs = this.outputChannels('post_channel_message');
+    const reply = await outputs.post(args.text_file === undefined ? args : await this.withFileText(args));
     this.logger.info('Posted to an output channel', {
       job: this.jobOutput?.()?.job,
       channel: reply.channel,
       ts: reply.ts,
     });
     return this.answer(reply);
+  }
+
+  /** The post with the text its file holds: a file `send_file` may send, short enough for one message. */
+  private async withFileText({ text_file, ...args }: PostChannelArgs): Promise<PostChannelArgs> {
+    if (args.text !== undefined) throw new Error('Give either text or text_file');
+    // A node's file is brought here by the path that names it: nothing else may name one of this host's.
+    if (typeof text_file !== 'string' || !text_file) throw new Error('text_file must be the absolute path of a file');
+    const roots = uploadRoots(this.env);
+    const limit = { bytes: MAX_TEXT_FILE_BYTES, refusal: () => TEXT_TOO_LONG };
+    const { resolvedPath, size, cleanup } = await validateFilePath(text_file, roots.own, roots.extra, limit);
+    try {
+      const file = await fs.open(resolvedPath);
+      try {
+        // One byte more than fits says that it is too long: never the whole of a file that grew meanwhile.
+        const parts: Buffer[] = [];
+        const bytes = file.createReadStream({ end: MAX_TEXT_FILE_BYTES, autoClose: false });
+        for await (const part of bytes) parts.push(part);
+        const read = Buffer.concat(parts);
+        if (read.length > MAX_TEXT_FILE_BYTES) throw new Error(TEXT_TOO_LONG);
+        if (read.length !== size) throw new Error('text_file changed while it was read: post it once it is written');
+        const text = utf8Text(read);
+        if (text.length > MAX_TEXT) throw new Error(TEXT_TOO_LONG);
+        return { ...args, text };
+      } finally {
+        await file.close();
+      }
+    } finally {
+      await cleanup?.();
+    }
   }
 
   /** Where an upload goes: this session's thread, or under the bot's own message in an output channel. */
@@ -578,7 +635,7 @@ export class SlackMcpServer extends BaseMcpServer {
     if (!args.thread_ts) throw new Error('thread_ts is required with channel: post_channel_message first, then its ts');
     const threadTs = await outputs.ownThread(channel, args.thread_ts);
     const shareThere: UploadTarget['shareThere'] = async (share) => {
-      await outputs.open(channel);
+      await outputs.open(args.channel);
       return outputs.once(share, threadTs);
     };
     return { channel, threadTs, shareThere };
@@ -824,7 +881,11 @@ export class SlackMcpServer extends BaseMcpServer {
       if (initialComment) uploadArgs.initial_comment = initialComment;
       const bytes = this.slack.files;
       const files = {
-        getUploadURLExternal: bytes.getUploadURLExternal.bind(bytes),
+        getUploadURLExternal: async (args: Parameters<typeof bytes.getUploadURLExternal>[0]) => {
+          const place = await bytes.getUploadURLExternal(args);
+          if (place.file_id) this.filesThere.add(place.file_id);
+          return place;
+        },
         completeUploadExternal: this.poster.files.completeUploadExternal.bind(this.poster.files),
       };
       const uploadedFile = await uploadFile({ files }, file, uploadArgs, callSignal.getStore(), shareThere);
@@ -920,7 +981,7 @@ export class SlackMcpServer extends BaseMcpServer {
               size,
               ...(url ? { url } : {}),
               permalink: uploadedFile.permalink || '',
-              channel: resolved.channel,
+              channel: args.channel ?? resolved.channel,
               thread_ts: resolved.threadTs,
               ...(resolved.shareThere ? { elsewhere: true } : {}),
               ...versionFields(version),
@@ -1000,7 +1061,7 @@ export class SlackMcpServer extends BaseMcpServer {
               size,
               media_type,
               permalink: uploadedFile.permalink || '',
-              channel: resolved.channel,
+              channel: args.channel ?? resolved.channel,
               thread_ts: resolved.threadTs,
               ...(resolved.shareThere ? { elsewhere: true } : {}),
               ...versionFields(version),
