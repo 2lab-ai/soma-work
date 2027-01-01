@@ -27,6 +27,8 @@ interface El {
   readOnly: boolean;
   open: boolean;
   isConnected: boolean;
+  scrollTop: number;
+  getBoundingClientRect(): object;
   selectionStart: number;
   data: { items: Array<{ value: string; danger?: boolean }> };
   options: ArrayLike<{ value: string; text: string }>;
@@ -2872,11 +2874,11 @@ describe('what stands beside the chat', () => {
       get: () => Math.min(at.top, most()),
       set: (to: number) => (at.top = Math.max(0, Math.min(to, most()))),
     });
-    list.getBoundingClientRect = () => ({ top: 0, bottom: at.tall, height: at.tall }) as DOMRect;
+    list.getBoundingClientRect = () => ({ top: 0, bottom: at.tall, height: at.tall });
     all('#ch-posts > li').forEach((li, i) => {
       li.getBoundingClientRect = () => {
         const top = i * at.post - list.scrollTop;
-        return { top, bottom: top + at.post, height: at.post } as DOMRect;
+        return { top, bottom: top + at.post, height: at.post };
       };
     });
     return {
