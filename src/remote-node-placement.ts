@@ -661,15 +661,17 @@ export function takeNodeOfflineBeforeSpawn(sessionKey: string): boolean {
 }
 
 /**
- * Why a turn did not start on its node: its connection went before anything was sent (`lost`), an earlier run of the card
- * did not end there in time (`earlier-run`), or the node was away when it was to be asked (`away`).
+ * Why a turn did not start on its node. Asked again: its connection went before anything was sent (`lost`), an earlier run
+ * of the card did not end there in time (`earlier-run`), the node was away when it was to be asked (`away`), or its person
+ * closed something it was made with while it waited (`stricter`). Not asked again, but nothing of it ran either: it was
+ * stopped, or refused on purpose (`not-sent`).
  */
-export type NodeTurnNotStarted = 'lost' | 'earlier-run' | 'away';
+export type NodeTurnNotStarted = 'lost' | 'earlier-run' | 'away' | 'stricter' | 'not-sent';
 
 /** By session key, until the claude handler reads it — the main side's own knowledge, not the words of an error. */
 const notStarted = new Map<string, NodeTurnNotStarted>();
 
-/** #1768 — nothing of this session's turn reached its node, and the same turn may ask again. Never of a refusal on purpose. */
+/** #1768 — nothing of this session's turn reached its node: what it took from the session is still owed. */
 export function noteNodeTurnNotStarted(sessionKey: string, why: NodeTurnNotStarted): void {
   notStarted.set(sessionKey, why);
 }

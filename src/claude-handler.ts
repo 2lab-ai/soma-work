@@ -527,7 +527,9 @@ function nodeTurnNotStartedText(why: NodeTurnNotStarted): string {
   const cause =
     why === 'earlier-run'
       ? '이 카드의 앞 실행이 노드에서 아직 끝나지 않았습니다'
-      : '노드와의 연결이 이 요청을 보내기 전에 거듭 끊겼습니다';
+      : why === 'stricter'
+        ? '이 요청이 노드를 기다리는 동안 샌드박스 · 권한 설정이 거듭 바뀌었습니다'
+        : '노드와의 연결이 이 요청을 보내기 전에 거듭 끊겼습니다';
   return `${cause} — 이 요청은 하나도 실행되지 않았습니다. 다시 보내 주세요`;
 }
 
@@ -1723,6 +1725,17 @@ export class ClaudeHandler implements TurnSteeringPort {
       run.rollbackTaken = undefined;
       const nodeId = session?.nodePlacement?.nodeId;
       let begun = false;
+      // Why nothing of the try reached its node, if nothing did — whoever ended it. The rollback it took is still owed then:
+      // only one it really took (its owner may have taken it back while it was prepared), and to the same conversation.
+      const neverStarted = () => {
+        const why = sessionKey && !begun ? takeNodeTurnNotStarted(sessionKey) : undefined;
+        const rollback = run.rollbackTaken;
+        if (why && session && rollback && !session.pendingRewind && session.sessionId === rollback.sessionId) {
+          session.pendingRewind = rollback.rewind;
+          session.rewindRedo = rollback.redo;
+        }
+        return why;
+      };
       try {
         for await (const message of this.streamSdkQuery(
           prompt,
@@ -1737,16 +1750,11 @@ export class ClaudeHandler implements TurnSteeringPort {
           begun = true;
           yield message;
         }
+        neverStarted(); // A turn whose reader left it ends here, without an error.
         return;
       } catch (error) {
-        const why = sessionKey ? takeNodeTurnNotStarted(sessionKey) : undefined;
-        if (!why || !session || begun) throw error;
-        // Only one the try really took: one its owner took back while it was prepared is not there to give.
-        const rollback = run.rollbackTaken as RunHandle['rollbackTaken'];
-        if (rollback && !session.pendingRewind && session.sessionId === rollback.sessionId) {
-          session.pendingRewind = rollback.rewind;
-          session.rewindRedo = rollback.redo;
-        }
+        const why = neverStarted();
+        if (!why || why === 'not-sent' || !session) throw error;
         const over = () => new NodeTurnUnavailableError(nodeTurnNotStartedText(why), { whole: true });
         // A node that is away was not asked: no try of the three, but the hour goes on. Past it the gate has the words.
         if (why === 'away') {

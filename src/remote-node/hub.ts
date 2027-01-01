@@ -1369,7 +1369,9 @@ export class RemoteNodeHub {
     if (refusal) {
       this.unclaimed(state, pending);
       // Too late, or the connection that asked for it is going: nothing of the turn ran, and it may be asked again.
-      const cause = refusal === 'expired' ? pending.expired.cause : { lost: refusal !== 'too-many' };
+      // A node that broke the protocol is no lost connection, here as at that connection's close.
+      const lost = refusal !== 'too-many' && control?.broken !== true;
+      const cause = refusal === 'expired' ? pending.expired.cause : { lost };
       const why = refusal === 'expired' ? pending.expired.reason : refusal;
       pending.reject(new HubRefusedError(`data connection for ${channelId} refused: ${why}`, cause));
       return { refused: refusal };
@@ -1610,6 +1612,13 @@ export class RemoteNodeHub {
     }
     if (!timingSafeEqual(hashToken(frame.resume), entry.secretHash)) {
       refuseResume('bad-secret');
+      return;
+    }
+    // The node dropped the connection before the hub heard its first word, and asks here before the close arrives: no
+    // spawn went to it. The turn asks again with a channel of its own; this one is over on both sides.
+    if (entry.link.neverOpened) {
+      entry.link.abandon('the connection to the node was lost before its first message', { lost: true });
+      refuseResume('unknown-turn');
       return;
     }
     // One re-attach at a time: an earlier token not yet used is dropped first.

@@ -174,9 +174,9 @@ describe('a turn that may ask its node again', () => {
     ['its connection went before the node came', refused({ lost: true }), 'lost'],
     ['… or before the node’s first message on it', ended({ lost: true, neverOpened: true }), 'lost'],
     ['an earlier run of the card did not end there', refused({ earlierTurn: true }), 'earlier-run'],
-    ['refused on purpose (a cap, a removed node)', refused({}), undefined],
-    ['the node is offline: the card may go to the main host', refused({ offline: true }), undefined],
-    ['closed on purpose before it began', ended({ neverOpened: true }), undefined],
+    ['refused on purpose (a cap, a removed node): not asked again', refused({}), 'not-sent'],
+    ['the node is offline: the card may go to the main host', refused({ offline: true }), 'not-sent'],
+    ['closed on purpose before it began', ended({ neverOpened: true }), 'not-sent'],
     // An agent before 0.6.0 has the plain channel: its spawn leaves with the connection, so nobody can say that it did not
     // run, whether the node has said anything or not. Asked again it could run twice.
     ['lost on a plain channel, or when it had begun: it may have run', ended({ lost: true }), undefined],
@@ -188,7 +188,7 @@ describe('a turn that may ask its node again', () => {
     expect(takeNodeTurnNotStarted(SESSION)).toBeUndefined();
   });
 
-  it('not one that was stopped, whatever its channel comes to', async () => {
+  it('not one that was stopped, whatever its channel comes to: nothing of it was sent', async () => {
     let fail!: (error: Error) => void;
     answer = () => new Promise((_resolve, reject) => (fail = reject));
     const turn = spawnTurn();
@@ -197,7 +197,7 @@ describe('a turn that may ask its node again', () => {
     fail(new HubRefusedError(EARLIER_TURN_REASON, { lost: true, earlierTurn: true }));
     await vi.waitFor(() => expect(turn.exits).toHaveLength(1));
     await new Promise((resolve) => setImmediate(resolve));
-    expect(takeNodeTurnNotStarted(SESSION)).toBeUndefined();
+    expect(takeNodeTurnNotStarted(SESSION)).toBe('not-sent');
   });
 });
 

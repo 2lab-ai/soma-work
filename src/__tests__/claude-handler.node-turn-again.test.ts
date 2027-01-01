@@ -121,7 +121,7 @@ function tries(
         noteNodeOfflineBeforeSpawn(KEY); // the hub: it is not there, though it was at the gate
         throw new Error('node node_a is not online');
       }
-      if (step === 'lost' || step === 'earlier-run') {
+      if (step === 'lost' || step === 'earlier-run' || step === 'stricter' || step === 'not-sent') {
         noteNodeTurnNotStarted(KEY, step);
         throw new Error('the connection to the node was lost, and what the CLI said of it');
       }
@@ -242,6 +242,7 @@ describe('a turn that did not start on its node', () => {
   it.each([
     ['lost', /연결이 .*거듭 끊겼습니다/],
     ['earlier-run', /앞 실행이 노드에서 아직 끝나지 않았습니다/],
+    ['stricter', /설정이 거듭 바뀌었습니다/],
   ] as const)('ends after three tries in words of its own, and nothing else is run in its place: %s', async (why, words) => {
     tries(why, why, why, 'opens');
     const turn = runTurn(card());
@@ -519,7 +520,7 @@ describe('a turn that did not start on its node', () => {
   });
 
   it('is not started again when it was refused on purpose, or had begun', async () => {
-    for (const how of ['fails', 'opens, then fails'] as const) {
+    for (const how of ['fails', 'not-sent', 'opens, then fails'] as const) {
       asked = [];
       tries(how, 'opens');
       const turn = runTurn(card());

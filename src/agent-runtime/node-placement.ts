@@ -57,6 +57,13 @@ export interface NodeTurnRequest {
    * the owner's turns run. Ignored on anyone else's turn (R16), like the node's switch.
    */
   readonly speakerSandboxOff?: boolean;
+  /** The speaker's network switch, as the turn's sandbox was made with it: on the node owner's own turn only, likewise. */
+  readonly speakerNetworkOff?: boolean;
+  /**
+   * #1768 — the speaker's settings as they stand now. A turn may wait ten minutes for its node with its spawn already made:
+   * asked right before that goes out, so that it does not start with what its person closed meanwhile.
+   */
+  readonly settingsNow?: () => NodeTurnSettings;
   /**
    * #1533 — the plugin folders the ordinary assembly runs with, on this host (environment plugins left out): the port
    * bundles them by content hash, and the node runs its own copies — no path of these reaches the node.
@@ -78,6 +85,14 @@ export interface NodeTurnRequest {
   readonly ownerTold?: boolean;
   /** #1534 (V5.6) — the turn's Slack thread, named in the owner's notice of a turn someone else started. */
   readonly thread?: { readonly channel: string; readonly threadTs?: string };
+}
+
+/** The settings a person may make stricter while their turn waits. */
+export interface NodeTurnSettings {
+  readonly sandboxOff: boolean;
+  readonly networkOff: boolean;
+  /** Their permission mode asks more than the one the turn was made with. */
+  readonly stricterMode: boolean;
 }
 
 /**

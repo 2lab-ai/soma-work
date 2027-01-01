@@ -616,6 +616,39 @@ describe('a turn stopped between the node’s dial and its first message', () =>
   });
 });
 
+// Bot review of #1768 at 3f3a7689: the hub's first message reached the node, the node's answer did not, and the node asks
+// for the turn on its healthy control connection before the hub sees the drop.
+describe('a re-attach that comes before the node’s first message on the data connection', () => {
+  it('ends the turn as one that never started, and gives no new connection: its request asks again', async () => {
+    const node = addNode();
+    const peer = await online(node);
+    const opening = main.services.hub.openChannel(node.id, TURN);
+    const open = await peer.next('open-channel');
+    const received: string[] = [];
+    const socket = await dialSocket(open.channelId, open.token, (raw) =>
+      raw.on('message', (data) => received.push(data.toString())),
+    );
+    const channel = await opening;
+    const closes: ChannelClose[] = [];
+    channel.onClose((info) => closes.push(info));
+    channel.send(stdin(1));
+    await waitFor(() => received.length === 1);
+    const ask = (resume: string) =>
+      peer.send({ type: 'resume-turn', ...{ sessionKey: TURN.sessionKey, turnId: TURN.turnId, resume } });
+    ask('x'.repeat(43)); // Another's word ends nothing.
+    expect(await peer.next(['resume-channel', 'resume-refused'] as const)).toMatchObject({ reason: 'bad-secret' });
+    expect(closes).toEqual([]);
+    ask(open.resume as string);
+    expect(await peer.next(['resume-channel', 'resume-refused'] as const)).toMatchObject({
+      type: 'resume-refused',
+      reason: 'unknown-turn',
+    });
+    expect(closes).toMatchObject([{ neverOpened: true, lost: true }]);
+    await waitFor(() => socket.readyState === WebSocket.CLOSED);
+    expect(received).toEqual(['{"type":"resume","lastSeenSeq":0}']);
+  });
+});
+
 describe('RN-10b review R1 — G2: many turns come back at once', () => {
   it('12 detached turns of one node are all re-attached (re-attach tokens do not count against, here, 8 unused tokens)', async () => {
     await main.close();

@@ -107,6 +107,7 @@ import {
   type NodePlacement,
   type NodeTurnClearances,
   type NodeTurnPolicy,
+  type NodeTurnSettings,
   type NodeTurnsPort,
   NodeTurnUnavailableError,
   type NodeTurnWorkspace,
@@ -117,6 +118,7 @@ import { approvalRecordPaths, secretStoreDenyRules } from '../policy/devops-secr
 import { createNativeWriteCheck } from '../policy/native-write-boundary';
 import { noPathFacts, type PathFactsHost } from '../policy/path-facts';
 import { type PolicyPass, permissionAdviceBoard } from '../policy/permission-advice';
+import { isStricterMode } from '../policy/permission-mode';
 import { checkPlanPendingCall } from '../policy/plan-pending-guard';
 import type { SafetyClassifier, SafetyVerdict } from '../policy/safety-classifier';
 import {
@@ -1349,6 +1351,18 @@ export async function buildStreamOptions(
       networkOff: networkDisabled,
       // Main parity — the speaker's main sandbox-off setting; the port applies it on the node owner's own turn only.
       speakerSandboxOff: sandboxOffRequested,
+      ...(execCtx
+        ? {
+            settingsNow: () => ({
+              sandboxOff: userSettingsStore.getUserSandboxDisabled(execCtx.userId),
+              networkOff: userSettingsStore.getUserNetworkDisabled(execCtx.userId),
+              stricterMode: isStricterMode(
+                userSettingsStore.getUserPermissionMode(execCtx.userId),
+                execCtx.permissionMode,
+              ),
+            }),
+          }
+        : {}),
     });
     if (session) delete session.nodeUploads;
     return { ...prepared, effort: ranEffort ?? options.effort };
@@ -1711,6 +1725,8 @@ function nodeTurnOptions(
     readonly networkOff: boolean;
     /** Main parity — the speaker turned the sandbox off on the main host (applied on the node owner's own turn only). */
     readonly speakerSandboxOff: boolean;
+    /** The speaker's settings as they stand when it is called. */
+    readonly settingsNow?: () => NodeTurnSettings;
   },
 ): BuildStreamOptionsResult {
   const prepared = args.port.prepare({
@@ -1724,6 +1740,8 @@ function nodeTurnOptions(
     ...(args.policy ? { policy: args.policy } : {}),
     ...(args.speaker ? { speaker: args.speaker } : {}),
     ...(args.speaker && args.speakerSandboxOff ? { speakerSandboxOff: true } : {}),
+    ...(args.speaker && args.networkOff ? { speakerNetworkOff: true } : {}),
+    ...(args.settingsNow ? { settingsNow: args.settingsNow } : {}),
     ...(args.sessionOwner ? { sessionOwner: args.sessionOwner } : {}),
     ...(args.thread ? { thread: args.thread } : {}),
     pluginDirs: args.pluginDirs,

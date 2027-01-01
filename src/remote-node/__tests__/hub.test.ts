@@ -537,6 +537,27 @@ describe('channel tokens (C2 · C3)', () => {
     expect(channel.isClosed).toBe(true);
   });
 
+  // Bot review of #1768 at 3f3a7689: its data connection comes between the error and that connection's close.
+  it('used while the control connection ends on a broken protocol: no lost connection either', async () => {
+    const node = addNode();
+    const peer = await login(node, { agentVersion: '0.7.1' });
+    await peer.next('pong');
+    const { promise, frame } = await asked(peer, node);
+    const refused = expect(promise).rejects.toMatchObject({ lost: false });
+    const { hub } = main.services;
+    const nodes = (hub as unknown as { nodes: Map<string, { control: { broken?: boolean; socket: WebSocket } }> })
+      .nodes;
+    const control = nodes.get(node.id)?.control;
+    if (!control) throw new Error('no control connection');
+    control.socket.emit(
+      'error',
+      Object.assign(new Error('Max payload size exceeded'), { code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' }),
+    );
+    control.socket.close(1009); // CLOSING: the other side has not answered
+    expect(hub.claimChannel(frame.channelId, `Bearer ${frame.token}`)).toEqual({ refused: 'node-offline' });
+    await refused;
+  });
+
   it('… also when the node closes that data connection first, as an agent that stops does', async () => {
     const node = addNode();
     const peer = await login(node, { agentVersion: '0.7.1' });

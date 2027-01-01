@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { FrameChannel } from '@soma/remote-node/channel';
 import { fromWireData, type SpawnFrame, toWireData } from '@soma/remote-node/frames';
+import { encodeContextAnchor } from '@soma/slack/context-anchor';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { services } = vi.hoisted(() => ({ services: { nodeTurns: undefined as unknown } }));
@@ -24,10 +25,11 @@ import type { McpManager } from '../../mcp-manager';
 import { setUserNodeDirectory } from '../../remote-node-placement';
 import { setRemoteNodesConfig } from '../../remote-nodes-config';
 import type { ConversationSession } from '../../types';
+import { userSettingsStore } from '../../user-settings-store';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import { GitCredentials } from '../git-credentials';
 import { type ChannelRequest, HubRefusedError } from '../hub';
-import { createNodeTurns } from '../node-turns';
+import { createNodeTurns, type NodeRow } from '../node-turns';
 import { TurnTokens } from '../turn-tokens';
 
 const USER = 'U0AGAIN1768';
@@ -39,14 +41,16 @@ let dataDir: string;
 let handler: ClaudeHandler;
 let asked: Array<{ node: RecordingChannel; request: ChannelRequest; open(): void; fail(error: Error): void }>;
 let notices: number;
+let row: NodeRow;
 
 beforeEach(() => {
+  row = { owner: USER, workRoot: '/Users/owner/soma-work' };
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'node-turn-again-'));
   asked = [];
   notices = 0;
   const tokens = new TurnTokens();
   services.nodeTurns = createNodeTurns({
-    nodes: () => ({ owner: USER, workRoot: '/Users/owner/soma-work' }),
+    nodes: () => row,
     notifyOwner: async () => {
       notices += 1;
     },
@@ -82,6 +86,7 @@ beforeEach(() => {
   } as unknown as McpManager);
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   setUserNodeDirectory(undefined);
   setRemoteNodesConfig({ registration: false });
   fs.rmSync(dataDir, { recursive: true, force: true });
@@ -154,25 +159,53 @@ async function runCli(node: RecordingChannel) {
   };
 }
 
+/** A card that ran on its node before. */
+const card = (over: Partial<ConversationSession> = {}) =>
+  ({
+    ownerId: USER,
+    userId: USER,
+    channelId: 'C1768',
+    threadTs: '7.7',
+    isActive: true,
+    lastActivity: new Date(),
+    model: 'claude-opus-5-6[1m]',
+    sessionId: SID,
+    nodePlacement: {
+      nodeId: 'node_again',
+      workDir: '/Users/owner/soma-work/s7',
+      placedBy: USER,
+      pinnedAt: 1,
+      repo: 'owner/repo',
+    },
+    ...over,
+  }) as ConversationSession;
+
+/** The card's turn; `over` resolves with the error it ended with, if any. */
+function run(session: ConversationSession) {
+  const stop = new AbortController();
+  const slack = { user: USER, channel: 'C1768', threadTs: '7.7' } as never;
+  const stream = handler.streamQuery('post the weekly report', session, stop, dataDir, slack, KEY);
+  const over = (async () => {
+    for await (const _ of stream);
+  })().then(
+    () => undefined,
+    (error: Error) => error,
+  );
+  return { stream, stop, over };
+}
+/** The CLI at the node's end opens the turn and answers it. */
+async function finished(turn: ReturnType<typeof run>, node: RecordingChannel) {
+  const cli = await runCli(node);
+  cli.open();
+  cli.answer();
+  expect(await turn.over).toBeUndefined();
+}
+const spawnOf = (node: RecordingChannel) =>
+  node.received.find((frame) => frame.type === 'spawn') as SpawnFrame | undefined;
+
 describe('a turn whose connection goes before it starts on its node', () => {
   it('is started again by itself: its own words reach the node once, and what was sent meanwhile after them', async () => {
-    const session = {
-      ownerId: USER,
-      userId: USER,
-      channelId: 'C1768',
-      threadTs: '7.7',
-      isActive: true,
-      lastActivity: new Date(),
-      model: 'claude-opus-5-6[1m]',
-      sessionId: SID,
-      nodePlacement: {
-        nodeId: 'node_again',
-        workDir: '/Users/owner/soma-work/s7',
-        placedBy: USER,
-        pinnedAt: 1,
-        repo: 'owner/repo',
-      },
-    } as ConversationSession;
+    const session = card();
     const slack = { user: USER, channel: 'C1768', threadTs: '7.7' } as never;
     const stream = handler.streamQuery('post the weekly report', session, new AbortController(), dataDir, slack, KEY);
     const frames: Array<Record<string, any>> = [];
@@ -219,4 +252,102 @@ describe('a turn whose connection goes before it starts on its node', () => {
     expect(asked).toHaveLength(2);
     expect(notices).toBe(0); // its owner's own turn
   }, 60_000);
+
+  // Bot review of #1768 at 3f3a7689: nobody asks such a turn again, and its rollback is still to be made.
+  it.each([
+    ['stopped', (turn: ReturnType<typeof run>) => turn.stop.abort()],
+    ['left by its reader', (turn: ReturnType<typeof run>) => void turn.stream.return(undefined)],
+    ['refused on purpose', () => asked[0].fail(new HubRefusedError('too many turns on this node'))],
+  ])(
+    '%s: it is not asked again, and the rollback it was to make is the next turn’s',
+    async (_how, end) => {
+      const pendingRewind = {
+        anchor: encodeContextAnchor({ sid: SID, epoch: 0, uuid: STEER }),
+        label: 'before: deploy',
+        requestedAt: 500,
+        requestedBy: USER,
+        source: 'input' as const,
+        keptUntil: 199,
+      };
+      const contextAnchor = encodeContextAnchor({ sid: SID, epoch: 0, uuid: STEER.replace('1', '2') });
+      const session = card({ contextAnchor, compactionCount: 0, pendingRewind, rewindRedo: [null] });
+      const turn = run(session);
+      const first = await until(() => asked[0], 'the question to the node');
+      expect(session.pendingRewind).toBeUndefined(); // the turn has it
+      end(turn);
+      await turn.over;
+      await until(() => session.pendingRewind, 'the rollback given back');
+      expect(session).toMatchObject({ pendingRewind, rewindRedo: [null], contextAnchor });
+      first.open();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(first.node.received).toEqual([]);
+      expect(asked).toHaveLength(1);
+    },
+    60_000,
+  );
+
+  // Bot review of #1768 at 3f3a7689: a turn may wait ten minutes for its node, its spawn made before.
+  it.each([
+    [
+      'the node’s sandbox back on',
+      () => {
+        row = { ...row, sandboxOff: true };
+        return () => (row = { ...row, sandboxOff: undefined });
+      },
+    ],
+    ['the main sandbox back on', () => setting('getUserSandboxDisabled', true, false)],
+    ['the network closed', () => setting('getUserNetworkDisabled', true, false)],
+    ['every call asked about', () => setting('getUserPermissionMode', 'bypass', 'legacy')],
+  ])(
+    '%s while it waits: nothing is sent, and it asks again with what holds then',
+    async (_what, open) => {
+      const close = open();
+      const turn = run(card());
+      const first = await until(() => asked[0], 'the question to the node');
+      close();
+      first.open();
+      const second = await until(() => asked[1], 'the second question to the node');
+      second.open();
+      const spawn = await until(() => spawnOf(second.node), 'the spawn');
+      expect(first.node.received).toEqual([]);
+      const settings = JSON.parse(spawn.args[spawn.args.indexOf('--settings') + 1]);
+      expect(settings.sandbox.network.strictAllowlist).toBe(true);
+      expect(settings.sandbox.filesystem?.allowWrite ?? []).not.toContain(row.workRoot);
+      expect(asked).toHaveLength(2);
+      await finished(turn, second.node);
+    },
+    60_000,
+  );
+
+  it('… and goes as it was made when nothing was closed, or more was opened', async () => {
+    const close = setting('getUserNetworkDisabled', false, true);
+    row = { ...row, sandboxOff: true };
+    const turn = run(card());
+    const first = await until(() => asked[0], 'the question to the node');
+    close();
+    first.open();
+    await until(() => spawnOf(first.node), 'the spawn');
+    await finished(turn, first.node);
+    expect(asked).toHaveLength(1);
+  }, 60_000);
+
+  it('… and a node that is another’s by then gets nothing of it', async () => {
+    const turn = run(card());
+    const first = await until(() => asked[0], 'the question to the node');
+    row = { ...row, owner: 'U0OTHER' };
+    first.open();
+    expect(await turn.over).toBeInstanceOf(Error);
+    expect(first.node.received).toEqual([]);
+    expect(asked).toHaveLength(1);
+  }, 60_000);
+
+  /** The person's setting is `before` now, and `after` once the returned function was called. */
+  function setting(
+    name: 'getUserSandboxDisabled' | 'getUserNetworkDisabled' | 'getUserPermissionMode',
+    before: unknown,
+    after: unknown,
+  ) {
+    const now = vi.spyOn(userSettingsStore, name as 'getUserSandboxDisabled').mockReturnValue(before as never);
+    return () => now.mockReturnValue(after as never);
+  }
 });

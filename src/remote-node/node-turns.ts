@@ -383,8 +383,13 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       const ownerTurn = request.speaker !== undefined && request.speaker === row.owner;
       // Main parity — the owner's main-host sandbox setting reaches the node as the node's own switch does (either one
       // turns it off); still the owner's own turn only (R16).
-      const sandbox: 'on' | 'off' =
-        ownerTurn && (row.sandboxOff === true || request.speakerSandboxOff === true) ? 'off' : 'on';
+      const freed = (node: NodeRow, speaker: { readonly sandboxOff?: boolean; readonly networkOff?: boolean }) => {
+        const writes = ownerTurn && (node.sandboxOff === true || speaker.sandboxOff === true);
+        return { writes, network: writes || (ownerTurn && speaker.networkOff === true) };
+      };
+      const builtWith = { sandboxOff: request.speakerSandboxOff, networkOff: request.speakerNetworkOff };
+      const built = freed(row, builtWith);
+      const sandbox: 'on' | 'off' = built.writes ? 'off' : 'on';
       // #1533 — the profile: the plugins by content hash (their bytes kept here for this turn's `profile-read`), the
       // uploads by an id of this turn. A plugin that cannot be bundled refuses the turn — never one without it.
       const bundles = new Map<string, Buffer>();
@@ -559,6 +564,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           mirrorTurns.delete(turnId);
           const unwanted = new AbortController();
           let waitedInVain = false;
+          let stricter = false;
           // #1534 — at the spawn: the owner told (someone else's turn), and the node still the session owner's (V5.5).
           // RN-8 (review R1 of #1627, N3) — the spawn says what the mirror holds only once its claim is made in order
           // (the previous turn on the session settled): the frame waits in the deferred channel until then.
@@ -596,6 +602,26 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
                   throw error;
                 })
                 .then((opened) => {
+                  // #1768 — the turn may have waited minutes for this connection, its spawn made before: the node is still
+                  // the owner's, and nothing its person closed meanwhile is open in it. The turn is made anew with what
+                  // holds now.
+                  const now = options.nodes(placement.nodeId);
+                  if (!now || now.revokedAt !== undefined || now.owner !== request.sessionOwner) {
+                    opened.close('the node is no longer the card owner’s');
+                    throw new Error('the placed node is no longer the card owner’s');
+                  }
+                  const settings = request.settingsNow?.();
+                  const left = freed(now, settings ?? builtWith);
+                  stricter =
+                    (built.writes && !left.writes) ||
+                    (built.network && !left.network) ||
+                    settings?.stricterMode === true;
+                  if (stricter) {
+                    opened.close('the card’s settings were made stricter');
+                    throw new Error(
+                      'the card’s sandbox or permission settings were made stricter while its turn waited',
+                    );
+                  }
                   // RN-8 — the node came back with an older agent between the spawn and its connection: it would refuse
                   // a spawn that asks for the mirror, so nothing is sent (the turn fails, the session stays unproven).
                   if (mirrorTurn && !nodeMirrors()) {
@@ -622,10 +648,13 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           const channel = deferredChannel(opened);
           channel.onClose((info) => {
             if (!info.neverOpened) return;
-            // Nothing of the turn went out: the turn itself asks again (`ClaudeHandler.streamOrdinaryTurn`). A stop closes
-            // the channel here first, and says neither. A plain channel (an agent before 0.6.0) has sent the spawn once it
-            // is here: a turn on it may have run, and is not asked again.
-            if (info.lost || waitedInVain) noteNodeTurnNotStarted(sessionKey, info.lost ? 'lost' : 'earlier-run');
+            // Nothing of the turn went out: the turn itself asks again (`ClaudeHandler.streamOrdinaryTurn`), or — stopped, or
+            // refused on purpose — gives back what it took. A stop closes the channel here first. A plain channel (an agent
+            // before 0.6.0) has sent the spawn once it is here: a turn on it may have run, and nothing is said of it.
+            noteNodeTurnNotStarted(
+              sessionKey,
+              info.lost ? 'lost' : waitedInVain ? 'earlier-run' : stricter ? 'stricter' : 'not-sent',
+            );
             // Stopped before the node came: its token is given back now, not when it runs out.
             unwanted.abort('closed before the node came');
           });
