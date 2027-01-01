@@ -1,16 +1,24 @@
 /** Who lets a post in, and which ends of tasks a project's chat hears of. Over a real vault and the real approvals. */
 
 import * as path from 'node:path';
+import { setStreamExecutorProviders } from '@soma/slack/pipeline/stream-executor';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  setDashboardGoalDecisionHandler,
+  setDashboardPermissionAnswerHandler,
+  setDashboardSessionAccessor,
+  setDashboardTaskPlanHandler,
+} from '../../../conversation/dashboard';
 import { offeredNewTaskModels } from '../../../conversation/new-task-provider';
 import { InstructionApprovals, setInstructionApprovals } from '../../../instruction-approval';
 import { openTestVault, type TestVault } from '../../../test-utils/project-vault';
 import { userSettingsStore } from '../../../user-settings-store';
+import { setActiveUserTaskQueue } from '../../../user-task-queue/active';
 import type { Project } from '../../vault';
 import { setProjectChats } from '../active';
 import type { ProjectChats } from '../service';
 import type { ChatPost } from '../store';
-import { hears, leaveFor, modelOf, tellProjectChat } from '../wire';
+import { hears, leaveFor, modelOf, outOfLine, press, tellProjectChat } from '../wire';
 
 const OWNER = 'U0OWNER1';
 const GUEST = 'U0GUEST1';
@@ -58,6 +66,86 @@ afterEach(() => {
   setInstructionApprovals(undefined);
   setProjectChats(undefined);
   test.close();
+});
+
+describe('a yes said in the chat (O26)', () => {
+  const thread = { channel: 'C1', threadTs: '1' };
+  const yes = { userId: OWNER, quote: 'go ahead', stands: () => true };
+  afterEach(() => {
+    setStreamExecutorProviders({ appendWorkLog: () => {} });
+    setDashboardSessionAccessor(() => new Map());
+    setDashboardPermissionAnswerHandler(null);
+    setDashboardGoalDecisionHandler(null);
+    setDashboardTaskPlanHandler(null);
+  });
+
+  it('is answered where a press on the card is, as that person, and never as an admin', async () => {
+    const permission = vi.fn(async () => ({ ok: true as const, pending: {} as never, disabledRuleIds: [] }));
+    const goal = vi.fn(() => ({ ok: true as const, decision: 'continue' as const }));
+    const plan = vi.fn(async () => ({ status: 200, body: {} }));
+    setDashboardPermissionAnswerHandler(permission);
+    setDashboardGoalDecisionHandler(goal);
+    setDashboardTaskPlanHandler(plan);
+    expect(await press.allow('k', 'p1', thread, yes)).toBeUndefined();
+    const session = { conversationId: 'c1', channelId: 'C1', ownerId: OWNER, activityState: 'idle' };
+    setDashboardSessionAccessor(() => new Map([['k', session]]) as never);
+    const logged: string[] = [];
+    setStreamExecutorProviders({
+      appendWorkLog: (id, { text, chatQuote }) => void logged.push(`${id} ${text} “${chatQuote}”`),
+    });
+    expect(await press.goOn('k', { goalId: 'g1', decisionId: 'd1' }, yes)).toBeUndefined();
+    expect(await press.startPlan('k', 2, yes)).toBeUndefined();
+    // In whose words it was given stays with the task; for a call the one place that answers prompts sees to it.
+    expect(logged).toEqual([
+      expect.stringMatching(/^c1 .*목표.*“go ahead”$/),
+      expect.stringMatching(/^c1 .*계획.*“go ahead”$/),
+    ]);
+    expect(permission).toHaveBeenCalledWith({
+      approvalId: 'p1',
+      actor: OWNER,
+      decision: 'approve',
+      thread,
+      said: 'go ahead',
+      stands: yes.stands,
+    });
+    expect(goal).toHaveBeenCalledWith('k', { goalId: 'g1', decisionId: 'd1', decision: 'continue' }, OWNER);
+    // It may be taken back while the plan is on its way into the thread.
+    expect(plan).toHaveBeenCalledWith({
+      sessionKey: 'k',
+      decision: 'start',
+      revision: 2,
+      actorUserId: OWNER,
+      stands: yes.stands,
+    });
+  });
+
+  it('says why it was not taken', async () => {
+    expect(await press.allow('k', 'p1', thread, yes)).toContain('cannot be answered');
+    setDashboardPermissionAnswerHandler(async () => ({ ok: false, reason: 'not_requester' }));
+    expect(await press.allow('k', 'p1', thread, yes)).toContain('asked of');
+    setDashboardGoalDecisionHandler(() => ({ ok: false, reason: 'not_owner' }));
+    expect(await press.goOn('k', { goalId: 'g1', decisionId: 'd1' }, { ...yes, userId: GUEST })).toContain(
+      'who set the goal',
+    );
+    setDashboardTaskPlanHandler(async () => ({ status: 409, body: { error: 'another plan' } }));
+    expect(await press.startPlan('k', 2, yes)).toBe('another plan');
+  });
+});
+
+describe('an approval that waits in its person’s line', () => {
+  afterEach(() => setActiveUserTaskQueue(undefined));
+
+  it('is taken out of it by its number, while nobody has started it', () => {
+    const entry = (id: string, state: string, dashboardClientRef: string) => ({
+      ...{ id, state, sessionKey: 'k', userId: OWNER, message: { dashboardClientRef } },
+    });
+    const entries = [entry('e1', 'admitted', 'o-1'), entry('e2', 'waiting', 'o-2')];
+    const cancel = vi.fn(() => ({ ok: true }));
+    expect(outOfLine('k', 'o-2')).toBe(false);
+    setActiveUserTaskQueue({ queue: { snapshot: () => ({ entries }), cancel } } as never);
+    expect([outOfLine('k', 'o-1'), outOfLine('other', 'o-2'), outOfLine('k', 'o-2')]).toEqual([false, false, true]);
+    expect(cancel.mock.calls).toEqual([['e2', OWNER]]);
+  });
 });
 
 describe('what the chat thinks with (O19)', () => {
@@ -161,6 +249,15 @@ describe('tellProjectChat', () => {
       [project.id, 'failed', 'no credit'],
       [project.id, 'stopped', 'user-stop'],
     ]);
+  });
+
+  it('a turn that ran for another project is not told here; the next one is, also when it ends before it is built', () => {
+    const session = { taskId: 't1', turnOfProject: 'another' } as Parameters<typeof tellProjectChat>[0];
+    tellProjectChat(session, { outcome: 'completed' });
+    expect(taskNews).not.toHaveBeenCalled();
+    expect(session.endedInProject).toBe('another');
+    tellProjectChat(session, { outcome: 'failed', reason: 'llmux is down' });
+    expect(taskNews.mock.calls.map(([, event]) => event.kind)).toEqual(['failed']);
   });
 
   it('names an end by the turn that ended, so that the same one is known after a restart; then the record forgets it', () => {

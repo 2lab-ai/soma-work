@@ -1215,7 +1215,7 @@ export class ChoiceActionHandler {
    * #1474 — the questions of a multi-choice still to answer: with a P3 record of a split form, those of the chunks it
    * still holds (their forms); otherwise all of them.
    */
-  openQuestionsOf<Q extends { id: string }>(session: ConversationSession, questions: Q[]): Q[] {
+  openQuestionsOf<Q extends { id: string }>(session: Pick<ConversationSession, 'actionPanel'>, questions: Q[]): Q[] {
     const record = session.actionPanel?.pendingChoice;
     if (record?.kind !== 'multi') return questions;
     const open = new Set<string>();

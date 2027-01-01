@@ -41,6 +41,8 @@ export interface LeftoverKeeperDeps {
 export class LeftoverKeeper {
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastScan = 0;
+  /** The last scan that was brought to its end: when it began, and the tasks it found something of. */
+  private looked?: { at: number; keys: ReadonlySet<string> };
   private scanning: Promise<number> | null = null;
   private unsubscribe: (() => void) | null = null;
   private readonly now: () => number;
@@ -80,9 +82,14 @@ export class LeftoverKeeper {
     if (!scan) return Promise.resolve(0);
     if (this.scanning) return this.scanning;
     if (!force && this.now() - this.lastScan < SCAN_AT_MOST_MS) return Promise.resolve(0);
-    this.lastScan = this.now();
+    const at = this.now();
+    this.lastScan = at;
     this.scanning = scanStrays({ ...scan, tracked: (pid) => this.deps.monitor.tracks(pid) })
-      .then((found) => this.adoptStrays(found))
+      .then(async (found) => {
+        const entries = await this.adoptStrays(found);
+        this.looked = { at, keys: new Set(entries.map(({ sessionKey }) => sessionKey)) };
+        return entries.length;
+      })
       .catch((err) => {
         this.deps.logger?.warn('stray process scan failed', { error: String(err) });
         return 0;
@@ -93,8 +100,25 @@ export class LeftoverKeeper {
     return this.scanning;
   }
 
-  private async adoptStrays(found: readonly StrayProcess[]): Promise<number> {
-    if (found.length === 0) return 0;
+  /**
+   * The tasks a scan that began after `since` found processes of that no tree held, a minute old at most; taken now when
+   * there is none. What a tree holds already the samples show. Undefined: nobody could look.
+   */
+  async strayOf(since: number): Promise<ReadonlySet<string> | undefined> {
+    const looked = () => {
+      const { at, keys } = this.looked ?? { at: 0, keys: undefined };
+      return at > since && this.now() - at <= SCAN_EVERY_MS ? keys : undefined;
+    };
+    if (!looked()) {
+      // One that is under way may have begun before.
+      await this.scanning;
+      if (!looked()) await this.scanNow(true);
+    }
+    return looked();
+  }
+
+  private async adoptStrays(found: readonly StrayProcess[]): Promise<readonly { sessionKey: string }[]> {
+    if (found.length === 0) return [];
     const tasks = await this.deps.tasksOfFolders(found.filter((p) => p.folder));
     const entries: Array<{ sessionKey: string; pid: number; startToken: string; depth: number; ppid: number }> = [];
     for (const p of found) {
@@ -109,7 +133,7 @@ export class LeftoverKeeper {
       count: entries.length,
       keys: [...new Set(entries.map((e) => e.sessionKey))],
     });
-    return entries.length;
+    return entries;
   }
 }
 

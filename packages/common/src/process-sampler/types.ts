@@ -97,6 +97,8 @@ export interface NodeProcessSnapshot {
   readonly sessions: readonly SessionProcessDetail[];
   /** Claude Code processes the SDK spawned with no session (title, dispatch, voice one-shots) and their trees. */
   readonly unattributed: { readonly processCount: number; readonly cpuPercent: number; readonly rssBytes: number };
+  /** Some of the processes could not be read: that one is not in it does not say that it is gone. */
+  readonly partial?: true;
 }
 
 export type ProcessControlAction = 'pause' | 'resume';

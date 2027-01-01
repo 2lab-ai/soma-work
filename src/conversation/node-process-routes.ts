@@ -39,6 +39,8 @@ export interface NodeProcessSource {
   readonly book: LeftoverBook;
   /** Run the folder scan now (throttled); how many strays it adopted. */
   scanNow?(): Promise<number>;
+  /** The tasks a folder scan since then found processes of that had left their trees; undefined: nobody could look. */
+  strayOf?(since: number): Promise<ReadonlySet<string> | undefined>;
 }
 
 let source: NodeProcessSource | null = null;
@@ -46,6 +48,8 @@ let source: NodeProcessSource | null = null;
 export function setNodeProcessSource(next: NodeProcessSource | null): void {
   source = next;
 }
+
+export const getNodeProcessSource = (): NodeProcessSource | null => source;
 
 interface Viewer {
   readonly userId: string;

@@ -79,7 +79,9 @@ import { NodeCardMirrorUnprovenError, nodeCardMirrorInstalled } from '../remote-
 import type { LlmuxStatus } from '../auth/llmux-client';
 import type { LlmuxTierId } from '@soma/llmux/tiers';
 import { config, getSandboxOffAllowed } from '../config';
-import { displayTitle } from '../format/display-title';
+import { randomUUID } from 'node:crypto';
+import { displayTitle, sanitizeSessionTitle } from '../format/display-title';
+import { forkOf } from '../session/task-fork';
 import type { DashboardInstructionApproval, InstructionApprovals } from '../instruction-approval';
 import {
   fetchGitHubEmbed,
@@ -184,6 +186,9 @@ import { type ComposerMenuWhere, type ComposerTriggerRow, composerTriggers } fro
 import { buildCronEditPatch, cronJobDetail } from './cron-edit';
 import { buildCronJobsView, type CronRunSessionLookup } from './cron-view';
 import { DICTATION_BROWSER_JS } from './dictation-browser-client';
+import { DICTATION_JS } from './dictation-client';
+import { stillWantedOf } from './host-actor';
+import { IMAGE_MARKS_CSS, IMAGE_MARKS_JS } from './image-marks-client';
 import { DICTATION_PREF_JS } from './dictation-pref';
 import { DICTATION_SERVER_JS } from './dictation-server-client';
 import { readAllInstances } from './instance-registry';
@@ -2424,6 +2429,8 @@ export interface DashboardFollowupRequest {
   text?: string;
   /** The signed-in user who pressed it (none: a viewer token) — SSOT 2026-11-02. */
   actorUserId?: string;
+  /** The new words are not theirs: the project's chat wrote them. */
+  unsigned?: true;
   /** The presser may manage the session (#716: the owner, a token, an admin in admin mode): they act as its owner. */
   manages?: boolean;
   /** Z 2026-11-27 — a signed-in admin in 관리자 모드 pressed it: an Edit's new words keep the mode (else they lose it). */
@@ -2571,6 +2578,10 @@ type GoalActionHandler = (
   opts?: { adminMode?: true },
 ) => Promise<HostGoalActionResult>;
 let _goalActionHandlerFn: GoalActionHandler | null = null;
+
+/** What the project's chat wrote itself says so (`projects/chat/acts.ts`), and is signed by nobody. */
+const unsignedOf = (body: { unsigned?: unknown } | null | undefined): { unsigned?: true } =>
+  body?.unsigned === true ? { unsigned: true } : {};
 
 export function setDashboardGoalHandler(fn: GoalActionHandler): void {
   _goalActionHandlerFn = fn;
@@ -2731,6 +2742,8 @@ type TaskPlanHandler = (request: {
   actorUserId: string;
   /** Z 2026-11-27 — an admin in 관리자 모드 decides: no owner approval. */
   adminMode?: true;
+  /** Of a yes that may be taken back while it is on its way (`TaskPlanDecisionRequest`). */
+  stands?: () => boolean;
 }) => Promise<{ status: number; body: Record<string, unknown> }>;
 let _taskPlanHandlerFn: TaskPlanHandler | null = null;
 export function setDashboardTaskPlanHandler(fn: TaskPlanHandler | null): void {
@@ -2778,13 +2791,23 @@ export function setDashboardMultiChoiceAnswerHandler(fn: MultiChoiceAnswerHandle
  * `actor` and the session's thread, and maps a refusal to its status.
  */
 type PermissionAnswerHandler = (
-  args: Pick<AnswerPermissionPromptArgs, 'approvalId' | 'actor' | 'decision' | 'thread' | 'adminMode'>,
+  args: Omit<AnswerPermissionPromptArgs, 'sessions'>,
 ) => Promise<PermissionPromptAnswer>;
 let _permissionAnswerHandlerFn: PermissionAnswerHandler | null = null;
 
 export function setDashboardPermissionAnswerHandler(fn: PermissionAnswerHandler | null): void {
   _permissionAnswerHandlerFn = fn;
 }
+
+/**
+ * The answers of a card's buttons, for a person whose yes came another way (a project's chat). Who may is asked where it
+ * is for a press. Undefined: nothing is wired up to take it.
+ */
+export const cardAnswers = {
+  permission: (...args: Parameters<PermissionAnswerHandler>) => _permissionAnswerHandlerFn?.(...args),
+  goal: (...args: Parameters<GoalDecisionHandler>) => _goalDecisionHandlerFn?.(...args),
+  plan: (...args: Parameters<TaskPlanHandler>) => _taskPlanHandlerFn?.(...args),
+};
 
 export { refreshPendingPermissions };
 
@@ -2923,10 +2946,18 @@ export function setDashboardSubmitRecommendedHandler(fn: SubmitRecommendedHandle
 export interface DashboardNewTaskProvider {
   context(userId: string, options?: { fresh?: boolean }): Promise<NewTaskContext>;
   start(userId: string, submission: NewTaskSubmission): Promise<NewTaskLaunchResult>;
+  /** Whether this person and the bot are both in the channel now. */
+  isMember?(userId: string, channelId: string): Promise<boolean>;
   /** 2026-11-05 — which new channels the bot may make (its scopes). Absent: none. */
   channelCreation?(): Promise<{ public: boolean; private: boolean }>;
   /** 2026-11-05 — make (or find) the repo's channel and invite `userId` to it. */
   ensureChannel?(userId: string, request: NewRepoChannelRequest): Promise<RepoChannelResult>;
+}
+const NOT_FOUND_TASK = '작업을 찾을 수 없습니다';
+/** Gives a session the title a person wrote (`SessionRegistry.renameSessionByKey`). */
+let _titleWriter: ((sessionKey: string, title: string) => void) | null = null;
+export function setDashboardTitleWriter(write: typeof _titleWriter): void {
+  _titleWriter = write;
 }
 let _newTaskProvider: DashboardNewTaskProvider | null = null;
 const _newTaskGate = createNewTaskGate();
@@ -4135,7 +4166,8 @@ function cardProject(taskId: string | undefined): Pick<KanbanSession, 'project'>
 function liveCardProject(s: ConversationSession): Pick<KanbanSession, 'project'> {
   if (!s.taskId) return {};
   if (projectMembershipOf(s.taskId)) return cardProject(s.taskId);
-  if (!projectsOn(s.ownerId) || getSandboxOffAllowed()) return {};
+  // Where the sandbox can be off, only a task at rest is taken; the route looks closer (`nothingLeftOf`).
+  if (!projectsOn(s.ownerId) || (getSandboxOffAllowed() && s.activityState !== 'idle')) return {};
   const special = s.incidentRequest || s.kind === 'epic' || s.parentTaskId || s.nodePlacement !== undefined;
   return special ? {} : { project: null };
 }
@@ -6459,7 +6491,7 @@ export async function registerDashboardRoutes(
   // queue's own words; the item stays where it was.
   server.post<{
     Params: { key: string; itemId: string; op: string };
-    Body: { epoch?: unknown; turnEpoch?: unknown; text?: unknown };
+    Body: { epoch?: unknown; turnEpoch?: unknown; text?: unknown; unsigned?: unknown };
   }>(
     '/api/dashboard/session/:key/queue/:itemId/:op',
     { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
@@ -6511,6 +6543,7 @@ export async function registerDashboardRoutes(
           turnEpoch: body.turnEpoch,
           ...(text !== undefined ? { text } : {}),
           ...(actorUserId ? { actorUserId } : {}),
+          ...unsignedOf(body),
           manages,
           ...adminModeOpts(request),
         });
@@ -6539,6 +6572,7 @@ export async function registerDashboardRoutes(
     Body: {
       action?: unknown;
       objective?: unknown;
+      unsigned?: unknown;
       goalId?: unknown;
       expect?: unknown;
       attachments?: unknown;
@@ -6558,6 +6592,7 @@ export async function registerDashboardRoutes(
       const goalIdError = (v: unknown): string | null =>
         typeof v !== 'string' || !v || v.length > 200 ? 'goalId is required and must be a string' : null;
       let action: HostGoalAction;
+      const unsigned = unsignedOf(body);
       // Decoded only after the session gate below (a sender it refuses never gets files parsed).
       let rawAttachments: unknown;
       if (body.action === 'add') {
@@ -6571,7 +6606,7 @@ export async function registerDashboardRoutes(
           return;
         }
         rawAttachments = body.attachments;
-        action = { action: 'add', objective: body.objective as string };
+        action = { action: 'add', objective: body.objective as string, ...unsigned };
       } else if (body.action === 'move') {
         const bad = goalIdError(body.goalId);
         if (bad) {
@@ -6589,7 +6624,7 @@ export async function registerDashboardRoutes(
           reply.status(400).send({ error: bad });
           return;
         }
-        action = { action: 'edit', goalId: body.goalId as string, objective: body.objective as string };
+        action = { action: 'edit', goalId: body.goalId as string, objective: body.objective as string, ...unsigned };
       } else if (body.action === 'delete') {
         if (typeof body.goalId !== 'string' || !body.goalId || body.goalId.length > 200) {
           reply.status(400).send({ error: 'goalId is required and must be a string' });
@@ -6872,6 +6907,7 @@ export async function registerDashboardRoutes(
         reply.status(501).send({ error: 'Task plan handler not configured' });
         return;
       }
+      const stands = stillWantedOf(request);
       try {
         const outcome = await _taskPlanHandlerFn({
           sessionKey: resolved.originalKey,
@@ -6879,6 +6915,7 @@ export async function registerDashboardRoutes(
           revision: revision as number,
           actorUserId: signedInUserId(request) ?? '',
           ...adminModeOpts(request),
+          ...(stands ? { stands } : {}),
         });
         reply.status(outcome.status).send(outcome.body);
         if (outcome.status < 400) broadcastSessionUpdate();
@@ -7239,6 +7276,94 @@ export async function registerDashboardRoutes(
           return;
         }
         logger.error('Error switching model from dashboard', error);
+        reply.status(500).send({ error: 'Internal Server Error' });
+      }
+    },
+  );
+
+  // ── A task's title, and another task made of it (.prd/50 O30) ──
+
+  server.post<{ Params: { key: string }; Body: { title?: unknown } }>(
+    '/api/dashboard/session/:key/title',
+    { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
+    async (request, reply) => {
+      const title = sanitizeSessionTitle(typeof request.body?.title === 'string' ? request.body.title : '');
+      if (!title) return void reply.status(400).send({ error: '제목을 적어 주세요' });
+      const resolved = resolveSelfActionKeyAndOwner(request, reply);
+      if (!resolved) return;
+      if (!_titleWriter) return void reply.status(501).send({ error: 'Title writer not configured' });
+      _titleWriter(resolved.originalKey, title);
+      broadcastSessionUpdate();
+      reply.send({ ok: true, title });
+    },
+  );
+
+  // The new task is in the same channel, so nobody reads there who could not read the old one, and in the same project.
+  server.post<{ Params: { key: string }; Body: { message?: unknown; anchor?: unknown; unsigned?: unknown } }>(
+    '/api/dashboard/session/:key/fork',
+    { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
+    async (request, reply) => {
+      const { message, anchor } = request.body ?? {};
+      if (typeof message !== 'string' || !message.trim() || message.length > NEW_TASK_LIMITS.maxPromptChars) {
+        return void reply.status(400).send({ error: '새 작업에 시킬 일을 적어 주세요' });
+      }
+      if (anchor !== undefined && (typeof anchor !== 'string' || !anchor || anchor.length > 200)) {
+        return void reply.status(400).send({ error: '잘못된 요청입니다' });
+      }
+      const resolved = resolveSelfActionKeyAndOwner(request, reply);
+      if (!resolved) return;
+      const userId = newTaskUserId(request);
+      const source = liveSessionOf(resolved.originalKey);
+      if (!userId || source?.ownerId !== userId) {
+        return void reply.status(403).send({ error: '작업을 시작한 사람만 복제할 수 있습니다' });
+      }
+      if (!_newTaskProvider) return void reply.status(501).send({ error: 'New task is not configured' });
+      const from = forkOf(source, anchor as string | undefined);
+      if ('why' in from) return void reply.status(409).send({ error: from.why });
+      const membership = projectMembershipOf(source.taskId);
+      const refused = membership?.kind === 'project' && newTaskRefusal(projectViewerOf(request), membership.project.id, {});
+      if (refused) return void reply.status(refused.status).send({ error: refused.message });
+      if (membership && membership.kind !== 'project') return void reply.status(409).send({ error: NOT_FOUND_TASK });
+      try {
+        const context = await _newTaskProvider.context(userId, { fresh: true });
+        const model = context.models.find((each) => each.model === source.model) ?? context.models[0];
+        if (!model) return void reply.status(409).send({ error: '쓸 수 있는 모델이 없습니다. 잠시 뒤에 다시 시도해 주세요' });
+        // They may have left the channel since. Their own DM with the bot is on no list.
+        // … and the list has only those with a repository.
+        const mayPost =
+          source.channelId.startsWith('D') ||
+          context.channels.some(({ id }) => id === source.channelId) ||
+          (await _newTaskProvider.isMember?.(userId, source.channelId)) === true;
+        if (!mayPost) {
+          return void reply.status(409).send({ error: '이 작업의 Slack 채널에 더는 작업을 시작할 수 없습니다. 본인과 봇이 그 채널에 있는지 확인해 주세요' });
+        }
+        const requestId = randomUUID();
+        const started = await _newTaskProvider.start(userId, {
+          requestId,
+          prompt: message.trim(),
+          nickname: model.nickname,
+          model: model.model,
+          effort: source.effort ?? context.defaultEffort,
+          channelId: source.channelId,
+          autogoal: false,
+          autoz: false,
+          attachments: [],
+          ...(membership ? { projectId: membership.project.id } : {}),
+          fork: { from: { ...from, opening: message.trim() }, title: `${displayTitle(source).slice(0, 80)} (복제)` },
+          ...unsignedOf(request.body),
+        });
+        rememberDashboardLaunch(started.sessionKey);
+        const stage = instructionStagesOf(started.sessionKey).find(({ ref }) => ref === requestId)?.stage;
+        if (stage === 'same-work') {
+          return void reply.status(409).send({ error: '같은 작업이 이미 진행 중이거나 대기 중이라 시작하지 않았습니다. 그래도 시작하려면 새로 생긴 Slack 스레드에서 누르세요' });
+        }
+        const taskId = liveSessionOf(started.sessionKey)?.taskId;
+        // No card yet, and not in the line either: whether it starts shows in its thread.
+        const unsure = started.status !== 'running' && stage !== 'queued';
+        reply.send({ ok: true, threadKey: started.sessionKey, ...(taskId ? { taskId } : {}), ...(unsure ? { unsure } : {}) });
+      } catch (error) {
+        if (error instanceof NewTaskError) return void reply.status(error.statusCode).send({ error: error.message });
+        logger.error('Error making a copy of a task', error);
         reply.status(500).send({ error: 'Internal Server Error' });
       }
     },
@@ -9805,6 +9930,7 @@ ${WORK_QUEUE_CSS}
 <!-- 보낸 지시 — the detail card's round button and its list (SSOT 2026-11-27, instruction-history-client.ts). -->
 <style id="instruction-history-css">
 ${INSTRUCTION_HISTORY_CSS}
+${IMAGE_MARKS_CSS}
 </style>
 </head>
 <body data-view-mode="minimal" data-view-plan="1" data-detail="" data-tasks="list">
@@ -9985,7 +10111,7 @@ ${INSTRUCTION_HISTORY_CSS}
         <div id="stop-goal-body"></div>
         <div slot="footer" class="lc-actions"><button type="button" class="ui-btn" onclick="closeStopGoalDialog()">취소</button><button type="button" class="ui-btn is-danger" id="stop-goal-confirm" onclick="confirmStopGoal()">goal 일시정지하고 중지</button></div>
       </ui-dialog>
-      <!-- 프로젝트에 넣기: one of the owner's projects takes this task, for good (projectPutOpen → projectPutSend). -->
+      <!-- 프로젝트에 넣기: one of the owner's projects takes this task (projectPutOpen → projectPutSend). -->
       <ui-dialog id="project-put-dialog" class="rollback-dialog project-put-dialog" heading="프로젝트에 넣기" size="sm" lang="ko">
         <div id="project-put-body"></div>
         <p class="ui-status-line" id="project-put-status" role="status"></p>
@@ -18168,7 +18294,7 @@ function panelHeadData(s, col) {
   if (s.slackThreadUrl) d.link = { id: 'slack', href: String(s.slackThreadUrl), label: 'Slack' };
   // Plan mode — 시작 · 취소 lead the bar while a plan waits (the bottom bar has them too, with 직접 입력).
   // The star is not the bar's (SSOT 2026-11-10 T2): it sits right of the title, as on the board card (renderPanelStar).
-  // 프로젝트에 넣기 is the panel head's alone, as 되돌리기 모드: a press on it is for good.
+  // 프로젝트에 넣기 is the panel head's alone, as 되돌리기 모드.
   var put = typeof canPutInProject === 'function' && canPutInProject(s) ? [{ id: 'project-put', label: '프로젝트에 넣기' }] : [];
   d.actions = planHeadActions(s).concat(put, sessionActionsOf(s, col).filter(function(a) { return a.id !== 'star'; }).map(function(a) {
     var x = { id: a.id, label: a.label };
@@ -23129,7 +23255,7 @@ function canPutInProject(s) {
   return !!s && s.project === null && viewerOwns(s) && s.terminated !== true && !isSiblingSession(s);
 }
 var _projectPut = null; // { key, projects (once read), busy } — the task the open dialog is for
-var PROJECT_PUT_NOTE = '<p class="rb-note">한 번 넣으면 빼거나 다른 프로젝트로 옮길 수 없습니다. 다음 턴부터 프로젝트의 지침과 메모리를 읽고, 개인 메모리는 읽지 않습니다.</p>';
+var PROJECT_PUT_NOTE = '<p class="rb-note">다음 턴부터 프로젝트의 지침과 메모리를 읽고, 개인 메모리는 읽지 않습니다. 빼려면 프로젝트 채팅에 말해 주세요.</p>';
 // Pure: the dialog's body once the projects are read.
 function projectPutHtml(projects) {
   if (!projects.length) {
@@ -24730,7 +24856,7 @@ function wlEntryOf(st, e) {
   var x = { id: String(seq) };
   if (typeof e.ts === 'number' && isFinite(e.ts)) x.at = e.ts;
   var rewound = st && st.rewinds ? rewoundBy(st.rewinds, Number(e.ts)) : null;
-  var text = String(e.text || '');
+  var text = String(e.text || '') + (e.chatQuote ? ' · 프로젝트 채팅에서 “' + e.chatQuote + '”' : '');
   var tool = e.tool ? String(e.tool) : '';
   if (kind === 'permission') {
     // SSOT 2026-11-02 T1 — a person's answer to a permission prompt: a badge naming the
@@ -30479,6 +30605,7 @@ function artViewItem(cid, a) {
   }
   if (a.stored && a.kind === 'html' && a.source !== 'user_upload') item.scripts = true;
   if (a.stored && a.kind === 'pdf') item.frame = true;
+  var marks = a.stored && a.kind === 'image' && item.url;
   var notes = [];
   var ver = artVersionLabel(a);
   if (ver) notes.push(ver);
@@ -30490,6 +30617,7 @@ function artViewItem(cid, a) {
   var actions = [];
   if (live) actions.push({ id: 'live', label: '라이브로 열기', href: live });
   if (slack) actions.push(slack);
+  if (marks) actions.unshift({ id: 'mark', label: '표시하고 지시하기' });
   if (actions.length) item.actions = actions;
   // #1074 — a later version opens the earlier ones and, for a source (html / markdown / text), compares with the last.
   if (toNum(a.version) > 1 && a.source !== 'user_upload') {
@@ -30577,6 +30705,28 @@ function onArtViewerAction(e) {
   if (!a) return;
   if (d.action === 'ver-prev') artOpenPrevious(cid, a);
   else if (d.action === 'ver-diff') artOpenDiff(cid, a);
+  else if (d.action === 'mark') artMark(cid, a);
+}
+// Where in the picture, for the task: into its field. On a project's page the field is the page's, not this card's.
+function artMark(cid, a) {
+  var url = artViewItem(cid, a).url;
+  if (!url) return;
+  artViewerEl().close();
+  var page = null;
+  try { page = window.parent !== window && typeof window.parent.pfTakeMark === 'function' ? window.parent : null; } catch (_e) { page = null; }
+  // The board shows pictures of other tasks too: the field is that of the one that is open, here and on a project's page.
+  if (!ansSession(cid)) {
+    dashToast({ title: '이 그림을 만든 작업을 먼저 열어 주세요', description: '표시한 그림과 말은 열린 작업의 지시창에 들어갑니다', tone: 'warning' });
+    return;
+  }
+  imOpen({
+    src: url,
+    name: a.name || a.title,
+    take: function (file, text) {
+      if (!ansSession(cid)) return false;
+      return page ? page.pfTakeMark(file, text) : imInto(document.getElementById('pc-composer'), file, text);
+    },
+  });
 }
 
 // Open the viewer at a file, over the conversation's files — or, for a user's attachment, over the files of its
@@ -31444,71 +31594,12 @@ function ntQuietComposer() {
 // ('nt') and the session panel composer ('pc') — one dictation at a time. Safari on an iPhone runs Apple's engine on the phone; Chrome on a Galaxy
 // runs Google's; desktop Chrome is asked to keep it on the device when it says it can (available({ processLocally })).
 
-// The browser's speech recogniser, or null: Firefox has none, and an iPhone web app opened from the Home Screen
-// (navigator.standalone) cannot use it (WebKit bug 225298) — both keep the audio voice note.
-function ntDictationEngine(w) {
-  if (!w) return null;
-  if (w.navigator && w.navigator.standalone === true) return null;
-  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
-}
-
-// The engine this device chose in Settings › 받아쓰기 (dictation-pref.ts — this browser's storage only): 'device'
-// (the recogniser above, the default), 'server' (the server's Whisper) or 'browser'. Read at each press, so a choice
-// made in another tab applies.
-function ntDictationChoice() {
-  var store = null;
-  try {
-    store = typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch (e) {
-    store = null;
-  }
-  return typeof dictationEngineChoice === 'function' ? dictationEngineChoice(store) : 'device';
-}
-
-// Can 받아쓰기 run here: the browser's recogniser — or, with a Whisper chosen, a microphone stream (to the server, or
-// to a Web Worker with WebAssembly) — Firefox and an iPhone Home Screen web app too.
-function ntDictationUsable(w) {
-  var choice = ntDictationChoice();
-  if (choice === 'server' || choice === 'browser') {
-    var n = w && w.navigator;
-    var mic = !!(n && n.mediaDevices && typeof n.mediaDevices.getUserMedia === 'function');
-    if (choice === 'server') return mic && !!w.WebSocket;
-    return mic && !!w.Worker && typeof WebAssembly !== 'undefined';
-  }
-  return !!ntDictationEngine(w);
-}
-
-// The composer's 받아쓰기 tool: a pencil (the voice note keeps the mic), a toggle pressed while it listens. Its word
-// shows on a wide screen; on a phone the row has no room beside the counter and 작업 시작, so the icon carries it (its
-// name stays as the button's label).
-function ntDictationTool(on) {
-  var t = { id: 'dictate', label: '받아쓰기', icon: 'edit', pressed: !!on };
-  if (ntDictationWide()) t.showLabel = true;
-  return t;
-}
-
-// A screen wide enough for the tool row to carry words (and the counter beside 작업 시작).
-function ntDictationWide() {
-  var w = typeof window !== 'undefined' ? window : null;
-  return !!(w && w.matchMedia && w.matchMedia('(min-width: 640px)').matches);
-}
-
 // A phone too narrow for the worded send beside the tools and the 작업 계획 switch: under 375px, or 390px on an
 // English page (Start plan is wider than 계획 시작 — measured).
 function ntSendNarrow() {
   var w = typeof window !== 'undefined' ? window : null;
   var en = typeof pageDisplayLang === 'function' && pageDisplayLang() === 'en';
   return !!(w && w.matchMedia && w.matchMedia(en ? '(max-width: 389px)' : '(max-width: 374px)').matches);
-}
-
-// Is a dictation listening in this composer ('nt' — the new task, 'pc' — the session panel)?
-function ntDictating(id) {
-  return !!_ntDictation && !_ntDictation.stopping && _ntDictation.host.id === id;
-}
-
-// Stop the dictation of this composer, hard: its person typed, sent, closed it or left the session.
-function ntDictateStopIn(id) {
-  if (_ntDictation && _ntDictation.host.id === id) ntDictateStop(true);
 }
 
 // Where a dictation writes: the composer, what follows its text, where its status goes, its repaint. The new task
@@ -31588,661 +31679,8 @@ function ntDictationHost(id) {
   };
 }
 
-// Two pieces of text joined with one space, unless one side already has the whitespace.
-function ntJoinSpoken(a, b) {
-  a = String(a || '');
-  b = String(b || '');
-  if (!a) return b;
-  if (!b) return a;
-  return /\\s$/.test(a) || /^\\s/.test(b) ? a + b : a + ' ' + b;
-}
-
-// The field while dictating: what was there when it started, the settled words, then the words still being heard.
-function ntDictationText(base, finals, interim) {
-  var heard = ntJoinSpoken(finals, interim).replace(/[ \\t]+/g, ' ').trim();
-  return heard ? ntJoinSpoken(base, heard) : String(base || '');
-}
-
-// One result event, read from its first result (the list holds the whole session): the settled words and the words
-// still being heard. When cumulative (Android Chrome): it resends what it already settled inside a longer copy — that
-// copy replaces the settled words, so nothing is written twice. Elsewhere results are separate segments, so a phrase
-// said twice ("아니, 아니요 …") stays as said.
-function ntDictationRead(results, cumulative) {
-  var finals = '';
-  var interim = '';
-  var n = results && results.length ? results.length : 0;
-  for (var i = 0; i < n; i++) {
-    var r = results[i];
-    var t = r && r[0] && r[0].transcript ? String(r[0].transcript) : '';
-    if (!t) continue;
-    if (!r.isFinal) {
-      interim += t;
-      continue;
-    }
-    var had = finals.trim();
-    if (cumulative && had && t.trim().indexOf(had) === 0) finals = t.trim();
-    else finals = ntJoinSpoken(finals, t);
-  }
-  var settled = finals.trim();
-  var rest = interim.trim();
-  if (cumulative && settled && rest.indexOf(settled) === 0) interim = rest.slice(settled.length);
-  return { finals: finals, interim: interim };
-}
-
-// Why a dictation ended, in the page's words; '' for silence and a stop the page asked for (an utterance it could not
-// match arrives as a nomatch event, then an end: it listens again). On Android (Chrome or
-// Samsung Internet on a Galaxy) the recogniser is Google's speech app on the phone, so the words name what to turn on.
-function ntDictationErrorText(code, android) {
-  switch (String(code || '')) {
-    case 'no-speech':
-    case 'aborted':
-      return '';
-    case 'not-allowed':
-      if (android)
-        return '마이크 권한이 없어 받아쓸 수 없습니다 — 주소창의 사이트 권한과 휴대폰 설정 › 애플리케이션 › 이 브라우저 › 권한에서 마이크를 허용해 주세요';
-      return '마이크 권한이 없어 받아쓸 수 없습니다 — 브라우저 설정에서 마이크를 허용해 주세요';
-    case 'service-not-allowed':
-      if (android)
-        return '이 휴대폰의 음성 인식이 꺼져 있습니다 — 설정 › 애플리케이션에서 ‘Google 음성 인식 및 합성’과 ‘Google’ 앱을 켜 주세요';
-      return '이 브라우저에서 받아쓰기가 꺼져 있습니다 — iPhone은 설정 › 일반 › 키보드에서 받아쓰기를 켜 주세요';
-    case 'audio-capture':
-      return '마이크를 찾지 못했습니다 — 마이크 연결을 확인해 주세요';
-    case 'network':
-      return '음성 인식 서비스에 연결하지 못했습니다 — 네트워크를 확인해 주세요';
-    case 'language-not-supported':
-      if (android) return '이 휴대폰의 음성 인식이 한국어를 지원하지 않습니다 — ‘Google 음성 인식 및 합성’을 업데이트해 주세요';
-      return '이 브라우저는 한국어 받아쓰기를 지원하지 않습니다';
-    default:
-      return '받아쓰기를 계속하지 못했습니다 — 다시 눌러 주세요';
-  }
-}
-
-// Said plainly (not "말이 들리지 않아"): 'dead' — a recogniser that never opened the microphone (a red line: it does not
-// work); 'mute' — three sessions that heard sound and gave back no words: a noisy room, or a recogniser that shows
-// listening and returns nothing (Samsung Internet) — the status line says what to try if it keeps happening.
-function ntDictationDeadText(kind, android) {
-  var fix = android
-    ? '설정 › 애플리케이션에서 ‘Google 음성 인식 및 합성’을 켜거나 업데이트하고, 안 되면 Chrome에서 열어 주세요'
-    : '다른 브라우저(Chrome·Safari)에서 열어 주세요';
-  if (kind === 'mute') return '말소리는 들렸지만 글자로 바뀐 것이 없어 멈췄습니다 — 계속 이러면 ' + fix;
-  return '이 브라우저의 음성 인식이 마이크를 열지 못했습니다 — ' + fix;
-}
-
-// A promise's answer, or the fallback when it takes longer than ms.
-function ntWithin(p, ms, fallback) {
-  var timer = 0;
-  return Promise.race([
-    Promise.resolve(p),
-    new Promise(function (resolve) {
-      timer = setTimeout(function () {
-        resolve(fallback);
-      }, ms);
-    }),
-  ]).finally(function () {
-    clearTimeout(timer);
-  });
-}
-
-// Where this dictation is processed, asked of Chrome's on-device Web Speech (139+, desktop): 'local' when Korean is
-// on this device; for 'downloadable' — also Chrome's answer until this site has asked once, for privacy — install()
-// in this press: a language already there answers at once ('local'), a real download goes on in the background and
-// this dictation runs through the browser's service ('installing'). Anything else, or a slow answer: 'service'.
-async function ntDictationLocal(Rec) {
-  var q = { langs: [NT_DICTATION_LANG], processLocally: true };
-  try {
-    var a = await ntWithin(Rec.available(q), 1500, 'timeout');
-    if (a === 'available') return 'local';
-    if (a !== 'downloadable' || typeof Rec.install !== 'function') return 'service';
-    var ok = await ntWithin(Rec.install(q), 1500, 'pending');
-    if (ok === true) return 'local';
-    return ok === 'pending' ? 'installing' : 'service';
-  } catch (e) {
-    return 'service';
-  }
-}
-
-// Apple's speech engine — Safari on a Mac, any browser on an iPhone or iPad (all WebKit): on the device for Korean
-// (WebKit asks Apple for on-device recognition whenever the language has it).
-function ntIsAppleSpeech(w) {
-  var ua = String((w && w.navigator && w.navigator.userAgent) || '');
-  if (/iPhone|iPad|iPod/.test(ua)) return true;
-  return /Macintosh/.test(ua) && /Safari\\//.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua);
-}
-
-// Android — Chrome or Samsung Internet on a Galaxy: the recogniser is the phone's own (Google's speech app), which a
-// page cannot keep on the device and which ends each session at the end of an utterance (continuous has no effect).
-function ntIsAndroid(w) {
-  var n = w && w.navigator;
-  if (/Android/i.test(String((n && n.userAgent) || ''))) return true;
-  var ud = n && n.userAgentData;
-  return !!(ud && /Android/i.test(String(ud.platform || '')));
-}
-
-// The status line while it listens, saying where the words are processed.
-function ntDictationStatus(where) {
-  var how = {
-    local: '이 기기에서 처리합니다',
-    apple: '이 기기의 Apple 음성 인식으로 처리합니다',
-    phone: '이 휴대폰의 음성 인식(Google — 기기 밖 서버를 쓸 수 있음)으로 처리합니다',
-    installing: '이번에는 기기 밖, 브라우저의 음성 서비스로 처리합니다 (기기용 한국어 모델을 내려받는 중)',
-    service: '기기 밖, 브라우저의 음성 서비스로 처리합니다',
-  }[where];
-  return '듣는 중… ' + (how ? how + ' · ' : '') + '다시 누르거나 키보드로 쓰면 멈춥니다';
-}
-
-// 받아쓰기 pressed: a recogniser for this dictation — ko-KR, the words while they are said (interimResults), until it
-// is stopped (continuous; on Android one utterance per session, listened to again). It starts in the press itself
-// unless Chrome's available() is asked first (Safari asks for the mic in the press). No question first (SSOT_5): the
-// status line says where the words are processed.
-async function ntDictateStart(host, auto) {
-  host = host || ntDictationHost('nt');
-  var w = typeof window !== 'undefined' ? window : null;
-  var Rec = ntDictationEngine(w);
-  var el = host.el();
-  // The new task's composer is never held by a launch (it left the dialog at once — SSOT 2026-11-02 T1); a session
-  // note is, while its files are read.
-  var engine = ntDictationChoice();
-  if ((!Rec && engine === 'device') || !el || (host.id !== 'nt' && _pcSending)) return;
-  // One microphone: a voice note recording keeps it.
-  if (ntRecordingNow()) {
-    host.status('음성 녹음 중에는 받아쓸 수 없습니다 — 녹음을 마치고 눌러 주세요', true);
-    host.paint();
-    return;
-  }
-  if (_ntDictation) {
-    // Listening here already: nothing to do. Still settling the last words of a stopped one, or listening in the
-    // other composer: drop that one (its words show already) and start here at once.
-    if (_ntDictation.host.id === host.id && !_ntDictation.stopping) return;
-    ntDictateStop(true);
-  }
-  if (engine === 'server' || engine === 'browser') {
-    ntDictateStartWhisper(host, el, engine);
-    return;
-  }
-  var android = ntIsAndroid(w);
-  var d = {
-    host: host,
-    auto: !!auto,
-    android: android,
-    live: '',
-    rec: null,
-    base: String(el.value || ''),
-    finals: '',
-    interim: '',
-    stopping: false,
-    hard: false,
-    heard: false,
-    silent: 0,
-    sessions: 0,
-    error: '',
-    bad: false,
-    // This session opened the microphone (audiostart) / heard sound (speechstart); sessions in a row that never
-    // opened it (a recogniser that does not work), and whether the silent run so far heard sound (ntDictationEnded).
-    audio: false,
-    spoke: false,
-    dead: 0,
-    spokeRun: false,
-    // The microphone opened at least once in this dictation (its permission is a yes).
-    opened: false,
-    // Android refused a restart (still busy): one more try after a moment, once per stretch without words.
-    retry: false,
-    retried: false,
-    // The session whose end was handled (an end the engine never sends is played once — ntDictationFallback).
-    handled: 0,
-    // This session was aborted by the browser (a hidden page); the moment before Android's retry (no session running).
-    aborted: false,
-    waiting: false,
-    // Android Chrome repeats settled words in longer copies (ntDictationRead folds them there only).
-    cumulative: android,
-  };
-  _ntDictation = d;
-  host.clear();
-  host.paint();
-  // Where the words are processed: Apple's engine (on the device); the phone's own recogniser on Android (Chrome and
-  // Samsung Internet on a Galaxy — a page cannot ask it to stay on the device, so available() is not asked there);
-  // else Chrome's available() when it has one, or a speech service off the device (older Chrome, Edge).
-  var where = ntIsAppleSpeech(w) ? 'apple' : android ? 'phone' : 'service';
-  if (where === 'service' && typeof Rec.available === 'function') {
-    d.live = '받아쓰기 준비 중…';
-    host.status(d.live);
-    where = await ntDictationLocal(Rec);
-    if (_ntDictation !== d) return;
-  }
-  // Opened listening (SSOT_4) where the words stay on the device or the phone's own recogniser takes them (a Galaxy,
-  // SSOT_5): elsewhere (desktop Chrome without Korean on it, Edge) it stays off, quietly — the press still starts it.
-  if (auto && where !== 'local' && where !== 'apple' && where !== 'phone') {
-    ntDictationEnd(d, '');
-    return;
-  }
-  var rec;
-  try {
-    rec = new Rec();
-    d.rec = rec;
-    rec.lang = NT_DICTATION_LANG;
-    rec.interimResults = true;
-    // Android ignores continuous at best; Samsung Internet may give nothing in dictation mode. One utterance per
-    // session there, and ntDictationEnded listens again.
-    rec.continuous = !android;
-    rec.maxAlternatives = 1;
-    if (where === 'local') rec.processLocally = true;
-    rec.onresult = function (e) {
-      ntDictationHeard(d, e);
-    };
-    rec.onaudiostart = function () {
-      d.audio = true;
-      d.opened = true;
-    };
-    rec.onspeechstart = function () {
-      d.spoke = true;
-    };
-    rec.onerror = function (e) {
-      var code = e && e.error;
-      if (code === 'aborted') d.aborted = true;
-      if (ntPageHidden() && (android || d.aborted) && code !== 'aborted' && code !== 'no-speech') {
-        d.error = NT_DICTATION_HIDDEN;
-        d.bad = false;
-        d.stopping = true;
-        ntDictationFallback(d);
-        return;
-      }
-      var why = ntDictationErrorText(code, android);
-      if (!why) return;
-      // A why the person acts on goes on the red error line.
-      d.bad = true;
-      if (code === 'not-allowed') {
-        // Android reports its recogniser still busy (a dictation just dropped, a restart) as not-allowed too: one more
-        // try after a moment (ntDictationEnded), once per stretch without words; refused again, it is the permission.
-        if (android && !d.retried) {
-          d.retried = true;
-          d.retry = true;
-          ntDictationFallback(d);
-          return;
-        }
-        // iOS refusing a restart after the mic was open may want a fresh press: not a missing permission.
-        if (!android && d.opened) {
-          why = '받아쓰기가 멈췄습니다 — 다시 누르면 이어서 받아씁니다';
-          d.bad = false;
-        }
-      }
-      // A mic or a recogniser refused before it ever opened: the new task stops opening listening on this page (the
-      // 받아쓰기 press still tries).
-      if (!d.opened && /^(not-allowed|service-not-allowed|audio-capture)$/.test(String(code))) _ntDictationAutoOff = true;
-      d.error = why;
-      d.stopping = true;
-      ntDictationFallback(d);
-    };
-    rec.onend = function () {
-      ntDictationEnded(d);
-    };
-    ntDictationListen(d);
-    d.live = ntDictationStatus(where);
-    host.status(d.live);
-    // The session panel has no status line: where the voice may leave the device, its toast says so.
-    if (host.id === 'pc' && (where === 'service' || where === 'installing' || where === 'phone'))
-      host.status(d.live, true);
-  } catch (e) {
-    ntDictationEnd(d, ntDictationErrorText('', android), true);
-  }
-}
-
-// 받아쓰기 through Whisper (epic #737): the server's (#739 — the microphone streams to the server) or this browser's
-// (#740 — a Web Worker on this device; the model downloads once). Its words come back as they settle — the settled
-// ones and those still heard, like a recogniser's results. Opens listening like the device engine (the person chose
-// it); a press, a key or sending stops it.
-function ntDictateStartWhisper(host, el, engine) {
-  var d = { host: host, engine: engine, live: '', base: String(el.value || ''), finals: '', interim: '', stopping: false, hard: false, srv: null };
-  var name = engine === 'browser' ? '브라우저 위스퍼' : '서버 위스퍼';
-  _ntDictation = d;
-  host.clear();
-  d.live = name + ' 준비 중…';
-  host.status(d.live);
-  host.paint();
-  var start = engine === 'browser' ? dictationBrowserStart : dictationServerStart;
-  d.srv = start({
-    onProgress: function (pct) {
-      if (_ntDictation !== d) return;
-      d.live = name + ' 모델을 내려받는 중… ' + pct + '% (처음 한 번만)';
-      host.status(d.live);
-    },
-    onReady: function (model) {
-      if (_ntDictation !== d) return;
-      d.live =
-        '듣는 중… ' +
-        name +
-        '(' +
-        (model || 'Whisper') +
-        ')' +
-        (engine === 'browser' ? '로 이 기기 안에서 처리합니다' : '로 처리합니다') +
-        ' · 다시 누르거나 키보드로 쓰면 멈춥니다';
-      host.status(d.live);
-      if (host.id === 'pc') host.status(d.live, true);
-    },
-    onText: function (finals, interim) {
-      if (d.hard || _ntDictation !== d) return;
-      d.finals = finals;
-      d.interim = interim;
-      var cur = d.host.el();
-      if (!cur) return;
-      var text = ntDictationText(d.base, d.finals, d.interim);
-      cur.value = text;
-      d.host.text(text);
-    },
-    onError: function (code, message) {
-      if (_ntDictation !== d) return;
-      // A server without Whisper or a refused microphone: a why to act on (the red line). A dropped connection says
-      // a press continues.
-      var bad = code !== 'closed';
-      var why = /^(unavailable|unsupported|model|failed)$/.test(String(code)) ? message + ' — 설정 › 받아쓰기에서 기기 기본으로 바꿀 수 있습니다' : message;
-      ntDictationEnd(d, why, bad);
-    },
-    // The words are in (onText); why, when the server ended it (its time limit).
-    onDone: function (final, why) {
-      if (_ntDictation === d) ntDictationEnd(d, why || '');
-    },
-  });
-}
-
-// Does a result event carry any words?
-function ntDictationAnyWords(results) {
-  var n = results && results.length ? results.length : 0;
-  for (var i = 0; i < n; i++) {
-    var r = results[i];
-    if (r && r[0] && String(r[0].transcript || '').trim()) return true;
-  }
-  return false;
-}
-
-// A result: the field becomes what was there + what is heard; the new task's draft and state follow (the composer
-// sends no ui-input for a value the page sets).
-function ntDictationHeard(d, e) {
-  if (d.hard || _ntDictation !== d) return;
-  var results = e && e.results;
-  // Android's on-device recogniser sends results with no words between words, and may end an utterance with nomatch,
-  // no final: one that comes right after words (within 1.2 s) is a placeholder — the shown words stay (and an end
-  // keeps them as the start), only the time moves on. After a pause it is the boundary the fresh-list rule reads; on
-  // other engines an empty list is a withdrawal (astra review, PR #719).
-  if (d.android && !ntDictationAnyWords(results) && Date.now() - (d.at || 0) <= 1200) {
-    d.at = Date.now();
-    return;
-  }
-  var r0 = results && results.length ? results[0] : null;
-  var first = r0 && r0[0] ? String(r0[0].transcript || '').trim() : '';
-  var got = ntDictationRead(results, d.cumulative);
-  var was = ntJoinSpoken(d.finals, d.interim).trim();
-  var now = ntJoinSpoken(got.finals, got.interim).trim();
-  var at = Date.now();
-  // A new utterance in a fresh list (real Chrome, after a pause, drops an utterance it never finalised — no isFinal,
-  // no end): the words that show stay as the start, so nothing said disappears. Only two signs count, so a revision
-  // is never doubled: a settled first result that is gone (a final does not change inside a list), or — after a
-  // pause — a list holding less than half of what showed.
-  var fresh =
-    (d.firstFinal && d.first && now.indexOf(d.first) !== 0) ||
-    (!d.firstFinal && at - (d.at || at) > 1200 && now.length * 2 < was.length);
-  if (was && fresh) d.base = ntDictationText(d.base, d.finals, d.interim);
-  d.first = first;
-  d.firstFinal = !!(r0 && r0.isFinal);
-  d.at = at;
-  d.finals = got.finals;
-  d.interim = got.interim;
-  // Words, not whitespace, count as heard (three sessions without words still end it).
-  if (ntDictationAnyWords(results)) {
-    d.heard = true;
-    d.silent = 0;
-    d.retried = false;
-  }
-  var el = d.host.el();
-  if (!el) return;
-  var text = ntDictationText(d.base, d.finals, d.interim);
-  el.value = text;
-  d.host.text(text);
-}
-
-// The page went to the background (another app, the screen off): Android — or any browser that aborted the session —
-// refuses a restart there (as not-allowed, or a network error) — the dictation stops, saying a press continues,
-// instead of calling it a missing permission. Desktop Chrome keeps listening in a background tab and restarts there:
-// it goes on (fable review R2 P2).
-var NT_DICTATION_HIDDEN = '다른 화면으로 가서 받아쓰기를 멈췄습니다 — 다시 누르면 이어서 받아씁니다';
-function ntPageHidden() {
-  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
-}
-
-// An error with no end after it (Edge can go silent): the end is played after 3 s, once per session.
-function ntDictationFallback(d) {
-  var n = d.sessions;
-  setTimeout(function () {
-    if (d.sessions === n && d.handled !== n) ntDictationEnded(d);
-  }, 3000);
-}
-
-// One recognition session. One that answers nothing in 12 s — no audiostart, no words (an Android recogniser that
-// cannot be reached raises a toast and sends the page no event at all) — is a recogniser that does not work.
-function ntDictationListen(d) {
-  d.rec.start();
-  d.sessions++;
-  ntDictationWatch(d, d.sessions, 0);
-}
-
-// The watch of session n: a session with no audiostart and no words.
-// - Before the mic has opened once in this dictation (12 s): audiostart comes only after the yes, so while the browser
-//   still asks for the mic (permission 'prompt') it waits, up to a minute, then says it is waiting for that yes; it
-//   waits once more anyway (iOS asks for speech recognition separately). Still silent with the mic granted: the
-//   recogniser does not work — the red line, and the new task stops opening listening. Denied: the mic's why.
-// - After (30 s): the recogniser is proven, so a slow restart is not a broken one (grok review R2 P1) — but a restart
-//   that never answers is let go, saying a press continues, without the red line or the auto-start (astra R5).
-function ntDictationWatch(d, n, waited) {
-  var proven = d.opened;
-  var idle = function () {
-    return _ntDictation === d && !d.hard && !d.stopping && d.sessions === n && !d.audio && !d.heard;
-  };
-  var letGo = function (why, bad) {
-    d.hard = true;
-    ntDictationEnd(d, why, bad);
-    try {
-      d.rec.abort();
-    } catch (e) {}
-  };
-  setTimeout(
-    function () {
-      if (!idle()) return;
-      if (proven) {
-        letGo('받아쓰기가 멈췄습니다 — 다시 누르면 이어서 받아씁니다', false);
-        return;
-      }
-      ntDictationMicState().then(function (state) {
-        if (!idle()) return;
-        if ((state === 'prompt' && waited < 4) || waited < 1) {
-          ntDictationWatch(d, n, waited + 1);
-          return;
-        }
-        if (state === 'prompt') {
-          letGo('마이크 허용을 기다리다 받아쓰기를 멈췄습니다 — 허용한 뒤 다시 눌러 주세요', false);
-          return;
-        }
-        if (state === 'granted' || state === 'denied') _ntDictationAutoOff = true;
-        letGo(
-          state === 'denied' ? ntDictationErrorText('not-allowed', d.android) : ntDictationDeadText('dead', d.android),
-          true,
-        );
-      });
-    },
-    proven ? 30000 : 12000,
-  );
-}
-
-// The microphone permission as the browser says it: 'granted', 'prompt', 'denied', or '' when it cannot say.
-function ntDictationMicState() {
-  try {
-    var w = typeof window !== 'undefined' ? window : null;
-    var p = w && w.navigator && w.navigator.permissions;
-    if (!p || typeof p.query !== 'function') return Promise.resolve('');
-    return Promise.resolve(p.query({ name: 'microphone' })).then(
-      function (st) {
-        return String((st && st.state) || '');
-      },
-      function () {
-        return '';
-      },
-    );
-  } catch (e) {
-    return Promise.resolve('');
-  }
-}
-
-// The recogniser ended. Stopped or failed: the dictation lets go. Ended by itself (iOS after a pause, Android after
-// each utterance, Chrome after a while): it listens again with the words so far as its start; three sessions in a row
-// without words end it — said as silence, or, when sound was heard (a noisy room, Samsung Internet returning nothing),
-// with what to try. Two sessions in a row that never opened the microphone are a recogniser that does not work: it
-// ends on the red line, and the new task stops opening listening.
-function ntDictationEnded(d) {
-  if (d.hard || _ntDictation !== d || d.handled === d.sessions) return;
-  d.handled = d.sessions;
-  if (d.stopping) {
-    ntDictationEnd(d, d.error, d.bad);
-    return;
-  }
-  d.base = ntDictationText(d.base, d.finals, d.interim);
-  d.finals = '';
-  d.interim = '';
-  var aborted = d.aborted;
-  d.aborted = false;
-  if (ntPageHidden() && (d.android || aborted)) {
-    ntDictationEnd(d, NT_DICTATION_HIDDEN);
-    return;
-  }
-  if (d.retry) {
-    // Android refused the restart (still busy): listen again after a moment, unless the dictation ended meanwhile.
-    d.retry = false;
-    d.heard = false;
-    d.audio = false;
-    d.spoke = false;
-    d.waiting = true;
-    setTimeout(function () {
-      d.waiting = false;
-      if (_ntDictation !== d || d.hard || d.stopping) return;
-      if (ntPageHidden() && d.android) {
-        ntDictationEnd(d, NT_DICTATION_HIDDEN);
-        return;
-      }
-      try {
-        ntDictationListen(d);
-      } catch (e) {
-        ntDictationEnd(d, ntDictationErrorText('', d.android), true);
-      }
-    }, 400);
-    return;
-  }
-  // Only before the mic has ever opened: after that the recogniser is proven, and empty sessions are a silent run.
-  d.dead = !d.opened && !d.heard && !d.audio ? d.dead + 1 : 0;
-  if (d.dead >= 2) {
-    _ntDictationAutoOff = true;
-    ntDictationEnd(d, ntDictationDeadText('dead', d.android), true);
-    return;
-  }
-  d.spokeRun = !d.heard && (d.spokeRun || d.spoke);
-  d.silent = d.heard ? 0 : d.silent + 1;
-  d.heard = false;
-  d.audio = false;
-  d.spoke = false;
-  if (d.silent >= 3) {
-    ntDictationEnd(d, d.spokeRun ? ntDictationDeadText('mute', d.android) : '말이 들리지 않아 받아쓰기를 멈췄습니다');
-    return;
-  }
-  try {
-    ntDictationListen(d);
-  } catch (e) {
-    ntDictationEnd(d, ntDictationErrorText('', d.android), true);
-  }
-}
-
-// The dictation is over: the tool lets go, and the page says why (or nothing) — bad: a why the person acts on.
-function ntDictationEnd(d, why, bad) {
-  if (_ntDictation === d) _ntDictation = null;
-  d.stopping = true;
-  d.host.status(why || '', true, !!(why && bad));
-  d.host.paint();
-}
-
-// Stop the dictation. Soft (the tool pressed again): the recogniser settles what it heard, and that still lands.
-// Hard (the person types, sends or closes the sheet): what is still coming is dropped; the field keeps what it shows.
-function ntDictateStop(hard) {
-  var d = _ntDictation;
-  if (!d) return;
-  if (d.engine === 'server' || d.engine === 'browser') {
-    if (hard) {
-      d.hard = true;
-      ntDictationEnd(d, '');
-      if (d.srv) d.srv.abort();
-      return;
-    }
-    if (d.stopping) return;
-    d.stopping = true;
-    d.live = '마무리하는 중… 마지막 말을 받아쓰고 있습니다';
-    d.host.status(d.live);
-    d.host.paint();
-    if (d.srv) d.srv.stop();
-    // The last words arrive with done — behind one transcription in flight and other dictations on the server's one
-    // worker (20 s allowed each), or from this browser's WebAssembly, that can take a while: a minute end to end. One
-    // that never answers does not hold the tool for ever, and says what was lost. The minute starts when the server's
-    // model is loaded: a stop can come before that (the server ends a load that does not finish).
-    var lastWords = function () {
-      setTimeout(function () {
-        if (_ntDictation !== d) return;
-        d.hard = true;
-        ntDictationEnd(d, '마지막 말이 제때 오지 않아 보이는 글자까지만 남겼습니다', true);
-        if (d.srv) d.srv.abort();
-      }, 60000);
-    };
-    if (d.srv && d.srv.whenLoaded) d.srv.whenLoaded(lastWords);
-    else lastWords();
-    return;
-  }
-  if (hard) {
-    d.hard = true;
-    ntDictationEnd(d, '');
-    try {
-      if (d.rec) d.rec.abort();
-    } catch (e) {}
-    return;
-  }
-  if (d.stopping) return;
-  d.stopping = true;
-  d.host.paint();
-  // No session running (none yet, or the moment before Android's retry): nothing to settle — let go at once.
-  if (!d.rec || d.waiting) {
-    ntDictationEnd(d, '');
-    return;
-  }
-  try {
-    d.rec.stop();
-  } catch (e) {
-    ntDictationEnd(d, '');
-    return;
-  }
-  // A recogniser that never confirms the stop (Edge can go silent) does not hold the tool: let go after 3 s.
-  setTimeout(function () {
-    if (_ntDictation === d) ntDictateStop(true);
-  }, 3000);
-}
-
-// A composer's ui-tool (the new task's, or the session panel's with its host): 받아쓰기 is the page's one tool (the
-// voice note and the camera are the element's own).
-function ntOnComposerTool(e, host) {
-  var t = e && e.detail;
-  if (!t || t.id !== 'dictate') return;
-  var h = host || ntDictationHost('nt');
-  if (t.pressed) ntDictateStart(h);
-  else if (_ntDictation && _ntDictation.host.id === h.id) ntDictateStop(false);
-}
-
-// Is a voice note recording in a composer still on the page (a composer swapped out mid-recording never says it
-// stopped — it is dropped here)?
-function ntRecordingNow() {
-  _recording = _recording.filter(function (el) {
-    return el && el.isConnected !== false;
-  });
-  return _recording.length > 0;
-}
-
+${DICTATION_JS}
+${IMAGE_MARKS_JS}
 // SSOT_4: the new task opens listening where speech recognition runs on this device, or on a Galaxy's own recogniser
 // (SSOT_5); a key typed stops it (ui-input) and the typing goes on. Called inside the opening press — Safari wants it
 // for the microphone.

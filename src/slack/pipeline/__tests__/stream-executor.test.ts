@@ -5168,6 +5168,8 @@ describe('stream-executor — B3 choice wiring', () => {
       },
     );
     expect(session.actionPanel?.pendingQuestion).toBeDefined();
+    // Also when its form does not come up: what was written before it is no answer to it.
+    expect(session.actionPanel?.questionAskedAt).toBeTypeOf('number');
     expect(sessionRegistry.persistAndBroadcast).toHaveBeenCalledWith('C1-171.100');
   });
 });

@@ -21,6 +21,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { dictationFn } from '../__fixtures__/dictation-fn';
 import { nextActionSeams } from '../__fixtures__/viewer-scope';
 import { VIEW_LAYOUT_CLIENT_JS } from '../view-layout-client';
 
@@ -40,7 +41,7 @@ function clientFn(name: string): string {
   if (n > 1) throw new Error(`client ${name} is declared ${n} times`);
   let start = TEMPLATE.indexOf(`\nfunction ${name}(`);
   if (start < 0) start = TEMPLATE.indexOf(`\nasync function ${name}(`);
-  if (start < 0) throw new Error(`client function ${name} not found`);
+  if (start < 0) return dictationFn(name);
   const end = TEMPLATE.indexOf('\n}\n', start);
   return cook(TEMPLATE.slice(start + 1, end + 2));
 }

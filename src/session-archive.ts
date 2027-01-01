@@ -143,6 +143,8 @@ export interface ArchivedSession {
   busyMs?: number;
   compactionCount?: number;
   summaryTitle?: string;
+  /** The one a person gave it. */
+  givenTitle?: string;
 
   // SSOT 2026-10-22 — so a closed card keeps its goals (T6) and tasks (T7/T8).
   goal?: SessionGoal;
@@ -275,6 +277,7 @@ function sessionToArchive(
     busyMs: session.activeAccumulatedMs,
     compactionCount: session.compactionCount,
     summaryTitle: session.summaryTitle,
+    givenTitle: session.givenTitle,
     goal: session.goal ? JSON.parse(JSON.stringify(storedGoal(session.goal))) : undefined,
     goalHistory: session.goalHistory ? JSON.parse(JSON.stringify(session.goalHistory)) : undefined,
     goalPaused: session.goalPaused?.length ? JSON.parse(JSON.stringify(session.goalPaused)) : undefined,

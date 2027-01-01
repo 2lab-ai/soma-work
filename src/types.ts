@@ -4,6 +4,7 @@
 import type { ContextRewindRecord, PendingRewind } from '@soma/slack/context-anchor';
 import type { SessionIssueTree } from 'somalib/model-commands/session-types';
 import type { CodeChangesSummary } from './code-changes/types';
+import type { TaskFork } from './session/task-fork';
 
 export type {
   Continuation,
@@ -188,6 +189,8 @@ export interface ActionPanelState {
   pendingQuestion?: UserChoice | UserChoices;
   /** The turn that asked it, also when its form never came up and there is no `pendingChoice`. */
   questionTurnId?: string;
+  /** When it was asked: without a form there is no `pendingChoice.createdAt`. */
+  questionAskedAt?: number;
   renderKey?: string;
   lastRenderedAt?: number;
   prStatus?: ActionPanelPRStatus;
@@ -365,6 +368,8 @@ export interface ConversationSession {
    * `setSessionPlanGate`); validated on load.
    */
   taskPlan?: TaskPlanGate;
+  /** It was made of another task: its first turn starts with what that one knew. Gone once the CLI has opened it. */
+  forkFrom?: TaskFork;
   sessionId?: string;
   /**
    * `.prd/47` — audio bytes this session sent to the model as audio, counted for the SDK session `sessionId` (the
@@ -748,7 +753,13 @@ export interface ConversationSession {
   // Stored for admin debugging via "show prompt" command. NOT persisted to disk.
   systemPrompt?: string;
   /** A project's task: what its prompt says of the project, kept until the owner changes it. NOT persisted to disk. */
-  projectPrompt?: { userRevision: string; text: string };
+  projectPrompt?: { projectId: string; userRevision: string; text: string };
+  /** The project `systemPrompt` was built for; none: an ordinary task's. NOT persisted to disk. */
+  systemPromptProject?: string;
+  /** The project whose turn runs, or ran last, wherever the task is by now. NOT persisted to disk. */
+  turnOfProject?: string;
+  /** … and that of the last chain of turns that ended: its summary lands minutes later. NOT persisted to disk. */
+  endedInProject?: string;
   // User instruction SSOT: stores the original user instruction and follow-ups.
   // Used by the bot to self-verify instruction compliance. NOT persisted to disk.
   initialInstruction?: string;
@@ -1097,6 +1108,8 @@ export interface ConversationSession {
   activeLegGoalEpoch?: number;
   // Accumulated busy time (ms) across closed legs of the current session.
   activeAccumulatedMs?: number;
+  /** The title a person gave it on the dashboard: it is shown before every other one (`displayTitle`). */
+  givenTitle?: string;
   // LLM-generated concise task title (falls back to `title` when absent).
   summaryTitle?: string;
   // Turn id that produced `summaryTitle` — used as a stale-write guard.

@@ -17,7 +17,9 @@ var CH_WAIT_MS = 90000;
 var CH_NEAR = 120;
 // posts: every one the page has, the oldest first. sending: what the server has not taken yet, { id, text, files, at,
 // state, error }. reply: what is being written, { text, doing }.
-var _ch = { posts: [], more: false, reached: false, busy: null, reply: null, sending: [], line: Promise.resolve(), seen: 0, loaded: false, wrote: '', md: null, follow: true };
+// requests: what waits for this person now, { taskId, sessionKey, ask }. asked: as each was painted, by its task.
+// next: what the project thinks they may say next.
+var _ch = { next: '', requests: [], asked: {}, posts: [], more: false, reached: false, busy: null, reply: null, sending: [], line: Promise.resolve(), seen: 0, loaded: false, wrote: '', md: null, follow: true };
 
 // ── What came from the server ──
 function chTake(chat) {
@@ -27,10 +29,14 @@ function chTake(chat) {
   var at = -1;
   for (var i = 0; first && i < _ch.posts.length; i++) if (_ch.posts[i].id === first.id) at = i;
   // Older pages that were read stay above; after a gap they would read as if nothing were missing.
-  if (at > 0) next = _ch.posts.slice(0, at).concat(next);
+  // What a post waits for is told of the newest ones only: of these nobody would say that it is over.
+  if (at > 0) next = _ch.posts.slice(0, at).map(function (p) { return Object.assign({}, p, { waits: null }); }).concat(next);
   else _ch.reached = false;
   if (!_ch.reached) _ch.more = chat.more === true;
   _ch.posts = next;
+  // The posts before one have none: they say nothing of what waits.
+  _ch.requests = chat.requests || [];
+  _ch.next = chat.next || '';
   _ch.busy = chat.busy || null;
   if (!_ch.busy) _ch.reply = null;
   _ch.loaded = true;
@@ -167,7 +173,11 @@ function chFile(file) {
   return new Promise(function (resolve, reject) {
     var reader = new FileReader();
     reader.onerror = function () { reject(reader.error); };
-    reader.onload = function () { resolve({ name: file.name, mimetype: file.type || 'application/octet-stream', data: String(reader.result).split(',')[1] || '' }); };
+    reader.onload = function () {
+      var out = { name: file.name, mimetype: file.type || 'application/octet-stream', data: String(reader.result).split(',')[1] || '' };
+      if (pfSpoken(file)) out.spoken = true;
+      resolve(out);
+    };
     reader.readAsDataURL(file);
   });
 }
@@ -177,6 +187,7 @@ function chQueue(item) {
 }
 async function chPost(item) {
   if (_ch.sending.indexOf(item) < 0) return;
+  await _pfSaved.ch;
   var files;
   try { files = await Promise.all(item.files.map(chFile)); } catch (_e) {
     chGiveBack(item, '붙인 파일을 읽지 못했습니다. 파일을 다시 붙여 주세요');
@@ -276,7 +287,7 @@ function chTaskOf(ref) {
 }
 function chChip(ref) {
   var t = chTaskOf(ref);
-  var how = { 'new': '새 작업', again: '이어서' }[ref.how];
+  var how = { 'new': '새 작업', again: '이어서', approved: '승인 전달', passing: '승인 전달 중', held: '앞 병합 뒤 전달', waiting: '새 말에 답한 뒤 전달' }[ref.how];
   var tag = how ? '<span class="ch-how">' + how + '</span>' : '';
   if (!t) return ref.how === 'new' ? '<li><span class="ch-chip"><span class="ui-spinner is-sm" aria-hidden="true"></span>' + tag + '<span class="ch-name">시작하는 중</span></span></li>' : '';
   var state = PP_NOTES[t.note] ? [PP_NOTES[t.note].label, PP_NOTES[t.note].tone] : CH_GROUPS[t.group] || ['', 'idle'];
@@ -290,6 +301,13 @@ function chSuggestion(s, old) {
     : ppCan('instruct') && !ppArchived() && !old ? '<button type="button" class="ui-btn is-sm" data-act="chStart" data-id="' + escAttr(s.id) + '" data-fk="' + escAttr('start:' + s.id) + '">시작하기</button>' : '';
   return '<li class="ch-idea"><div><strong>' + esc(s.title) + '</strong>' + (s.context ? '<p>' + esc(s.context) + '</p>' : '') + '</div>' + end + '</li>';
 }
+// A press opens it large, where a place in it can be marked for the project (image-marks-client.ts).
+function chPicture(url, name, cls, inner) {
+  return '<button type="button" class="' + cls + '" data-act="chPicture" data-src="' + escAttr(url) + '" data-name="' + escAttr(name) + '" title="크게 보고 표시하기">' + inner + '</button>';
+}
+PJ_ACTS.chPicture = function (btn) {
+  imOpen({ src: btn.getAttribute('data-src'), name: btn.getAttribute('data-name'), composer: ppArchived() ? null : pjEl('ch-composer') });
+};
 function chFiles(files) {
   var out = '';
   for (var i = 0; files && i < files.length; i++) {
@@ -297,7 +315,7 @@ function chFiles(files) {
     var url = f.id ? pjUrl(_pp.id, '/chat/files/' + encodeURIComponent(f.id)) : '';
     var picture = /^image\/(png|jpeg|gif|webp)$/.test(f.mimetype || '');
     out += !url ? '<li><span class="ui-chip is-sm">' + esc(f.name) + '</span></li>'
-      : picture ? '<li><a href="' + escAttr(url) + '" target="_blank" rel="noopener"><img src="' + escAttr(url) + '" alt="' + escAttr(f.name) + '" loading="lazy"></a></li>'
+      : picture ? '<li>' + chPicture(url, f.name, 'ch-picture', '<img src="' + escAttr(url) + '" alt="' + escAttr(f.name) + '" loading="lazy">') + '</li>'
       : '<li><a class="ui-chip is-sm" href="' + escAttr(url) + '" download="' + escAttr(f.name) + '">' + esc(f.name) + '</a></li>';
   }
   return out ? '<ul class="ch-files">' + out + '</ul>' : '';
@@ -322,10 +340,65 @@ var CH_STATES = {
 };
 function chPerson(p) {
   var state = '';
+  var again = p.mine && !ppArchived() && !p.old ? ' <button type="button" class="ui-btn is-sm" data-act="chAgain" data-id="' + escAttr(p.id) + '" data-fk="' + escAttr('again:' + p.id) + '">다시 묻기</button>' : '';
   if (p.state === 'held') state = chLine('wait', p.mine ? ppOwnerName() + '님의 허락을 기다립니다. 허락하면 답합니다' : '허락을 기다리는 말입니다') + chAsk(p);
-  else if (p.state === 'failed') state = chLine('fail', p.error || '답하지 못했습니다', p.mine && !ppArchived() && !p.old ? ' <button type="button" class="ui-btn is-sm" data-act="chAgain" data-id="' + escAttr(p.id) + '" data-fk="' + escAttr('again:' + p.id) + '">다시 묻기</button>' : '');
+  else if (p.state === 'failed') state = chLine('fail', p.error || '답하지 못했습니다', again);
   else if (CH_STATES[p.state] && (p.state !== 'queued' || _ch.busy)) state = chLine(CH_STATES[p.state][0], CH_STATES[p.state][1]);
+  if (p.holdsUp) state += chLine('wait', '이 말이 앞의 승인을 바꿀 수 있습니다. 다시 묻거나 다시 승인할 때까지 그 승인으로는 아무것도 하지 않습니다', p.state === 'failed' ? '' : again);
   return '<div class="ch-who"><strong>' + esc(p.name || '') + '</strong><span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-say">' + esc(p.text) + '</div>' : '') + chFiles(p.files) + state;
+}
+// What the project answered for them. Several in a row, with nothing said between them, are one line that opens.
+function chDecided(d) {
+  var t = chTaskOf(d);
+  var name = t ? '<button type="button" class="ch-link" data-act="chOpen" data-task="' + escAttr(t.taskId) + '">' + esc(ppTaskName(t)) + '</button>' : '';
+  var what = d.kind === 'permission' ? (d.answer === 'deny' ? '실행을 거절했습니다' : '실행을 승인했습니다') : '질문에 답했습니다';
+  var lost = d.state === 'lost' ? ' <span data-tone="fail">전달하지 못했습니다</span>' : d.state === 'begun' ? ' <span data-tone="wait">작업에 닿았는지 아직 확인하지 못했습니다</span>' : '';
+  return '<li>' + name + '<p>' + esc(d.what) + '</p><p><strong>' + what + '</strong>' + (d.kind === 'question' ? ': ' + esc(d.answer) : '') + lost + '</p>'
+    + '<p>' + (d.said ? (d.said.words ? '시킨 말: “' + esc(d.said.words) + '”' : '이미 시킨 일입니다') : esc(d.because)) + '</p></li>';
+}
+function chAnswers(all) {
+  return '<details class="ch-decided"><summary>' + (all.length === 1 ? '작업의 요청 1건을 대신 처리했습니다' : '작업의 요청 ' + all.length + '건을 대신 처리했습니다') + '</summary><ul>' + all.map(chDecided).join('') + '</ul></details>';
+}
+// What the project did with tasks, and what it asks whether to do.
+var CH_ACT_ENDS = { doing: ['run', '하는 중'], declined: ['idle', '하지 않기로 했습니다'] };
+function chActTask(t) {
+  return t.taskId && ppTask(t.taskId) ? '<button type="button" class="ch-link" data-act="chOpen" data-task="' + escAttr(t.taskId) + '">' + esc(t.title) + '</button>' : '<span>' + esc(t.title) + '</span>';
+}
+function chAct(a) {
+  var many = a.tasks.length > 1;
+  var names = '<ul class="ch-act-tasks">' + a.tasks.map(function (t) { return '<li>' + chActTask(t) + (t.shown ? ' <q>' + esc(t.shown) + '</q>' : '') + '</li>'; }).join('') + '</ul>';
+  var ask = a.state === 'open' && a.may;
+  var offer = esc(a.offer || a.name);
+  var title = !ask ? esc(a.name) : !many ? offer : a.act === 'take_in' ? a.tasks.length + '개 작업을 프로젝트에 추가할까요?' : a.act === 'take_out' ? a.tasks.length + '개 작업을 프로젝트에서 뺄까요?' : a.tasks.length + '개 작업: ' + offer;
+  var end = CH_ACT_ENDS[a.state];
+  return '<li class="ch-act" data-state="' + escAttr(a.state) + '"><p><strong>' + title + '</strong>' + (a.value ? ' <q>' + esc(a.value) + '</q>' : '') + (end ? ' <span class="ui-status" data-tone="' + end[0] + '">' + end[1] + '</span>' : '') + '</p>'
+    + (a.tasks.length > 4 ? '<details><summary>' + a.tasks.length + '개 작업 보기</summary>' + names + '</details>' : names)
+    + '<p class="ch-act-why">' + (a.said ? (a.said.words ? '시킨 말: “' + esc(a.said.words) + '”' : '이미 시킨 일입니다') : esc(a.because)) + '</p>'
+    + (a.error ? '<p class="ui-status-line" data-tone="fail">' + esc(a.error) + '</p>' : '')
+    + (ask && !ppArchived() ? '<div class="ch-act-btns"><button type="button" class="ui-btn is-primary is-sm" data-act="chAct" data-yes="1" data-id="' + escAttr(a.id) + '" data-fk="' + escAttr('yes:' + a.id) + '">' + (a.act === 'take_in' ? '추가하기' : a.act === 'take_out' ? '빼기' : '하기') + '</button><button type="button" class="ui-btn is-sm" data-act="chAct" data-id="' + escAttr(a.id) + '" data-fk="' + escAttr('no:' + a.id) + '">안 함</button></div>' : '')
+    + '</li>';
+}
+PJ_ACTS.chAct = async function (btn) {
+  var yes = btn.getAttribute('data-yes') === '1';
+  pjBusy(btn, true);
+  var r = await apiWrite('POST', pjUrl(_pp.id, '/chat/acts/' + encodeURIComponent(btn.getAttribute('data-id'))), { yes: yes }, CH_WAIT_MS);
+  pjBusy(btn, false);
+  if (!r.ok) pjToast({ title: '하지 못했습니다', description: r.error, tone: 'error', duration: 12000 });
+  chRead();
+};
+function chOnlyAnswers(p) {
+  return p.by === 'project' && !!p.decided && !p.text && !p.results && !p.acts && !p.suggestions && !p.cut;
+}
+var CH_KINDS = { pr: 'PR', issue: '이슈', doc: '문서', link: '링크', image: '그림', audio: '음성', video: '영상', html: '페이지', markdown: '문서', pdf: 'PDF', text: '글', file: '파일' };
+var CH_PR = { open: ['열림', 'done'], draft: ['초안', 'idle'], merged: ['병합됨', 'done'], closed: ['닫힘', 'idle'] };
+function chResult(r) {
+  var a = r.artifact;
+  var url = a ? '/api/dashboard/session/' + encodeURIComponent(a.conversationId) + '/artifacts/' + encodeURIComponent(a.id) + '/content' : pjHref(r.url);
+  if (!url) return '';
+  var state = CH_PR[r.state] ? ppChip(CH_PR[r.state][0], CH_PR[r.state][1]) : '';
+  var see = r.kind === 'image' && a ? '<img src="' + escAttr(url) + '" alt="' + escAttr(r.title) + '" loading="lazy">' : '';
+  if (see) return '<li>' + chPicture(url, r.title, 'ch-made is-picture', see + '<span class="ch-kind">그림</span><span class="ch-name">' + esc(r.title) + '</span>') + '</li>';
+  return '<li><a class="ch-made" href="' + escAttr(url) + '" target="_blank" rel="noopener noreferrer"><span class="ch-kind">' + (CH_KINDS[r.kind] || '파일') + '</span><span class="ch-name">' + esc(r.title) + '</span>' + state + '</a></li>';
 }
 var CH_CUTS = {
   stopped: '여기서 멈췄습니다. 이미 작업에 시킨 일은 계속합니다',
@@ -335,6 +408,9 @@ var CH_CUTS = {
 function chProject(p) {
   return '<div class="ch-who"><strong>' + esc(ppProject().name) + '</strong><span>' + pjAgo(p.at) + '</span></div>'
     + (p.text ? '<div class="ch-text">' + chText(p.text) + '</div>' : '')
+    + (p.results ? '<ul class="ch-results" aria-label="결과물">' + p.results.map(chResult).join('') + '</ul>' : '')
+    + (p.acts ? '<ul class="ch-acts" aria-label="작업에 한 일">' + p.acts.map(chAct).join('') + '</ul>' : '')
+    + (p.decided ? chAnswers(p.decided) : '')
     + (p.tasks ? '<ul class="ch-chips" aria-label="작업">' + p.tasks.map(chChip).join('') + '</ul>' : '')
     + (p.suggestions ? '<ul class="ch-ideas" aria-label="제안">' + p.suggestions.map(function (s) { return chSuggestion(s, p.old); }).join('') + '</ul>' : '')
     + (CH_CUTS[p.cut] ? chLine('idle', CH_CUTS[p.cut]) : '');
@@ -351,6 +427,13 @@ var CH_DOING = {
   start_task: '새 작업을 시작하는 중',
   instruct_task: '작업에 시키는 중',
   pass_answer: '작업에 답을 전하는 중',
+  answer_request: '작업의 요청에 답하는 중',
+  pass_approval: '승인을 전하는 중',
+  withdraw_approval: '승인을 거두는 중',
+  show_results: '결과물을 고르는 중',
+  act_on_tasks: '작업을 관리하는 중',
+  read_task_part: '작업의 내용을 읽는 중',
+  find_tasks_outside: '프로젝트 밖의 작업을 찾는 중',
   suggest_tasks: '제안을 쓰는 중',
   project_memory: '메모리에 적는 중',
 };
@@ -370,12 +453,21 @@ function chPaint() {
   var i;
   for (i = 0; i < _ch.posts.length; i++) {
     var p = _ch.posts[i];
+    if (chOnlyAnswers(p)) {
+      // Under the first of them, so that the line stays where it is when one more comes.
+      var first = p;
+      var all = p.decided;
+      while (_ch.posts[i + 1] && chOnlyAnswers(_ch.posts[i + 1])) all = all.concat(_ch.posts[++i].decided);
+      rows.push({ k: first.id, h: '<div class="ch-who"><strong>' + esc(ppProject().name) + '</strong><span>' + pjAgo(_ch.posts[i].at) + '</span></div>' + chAnswers(all), c: 'ch-post is-note' });
+      continue;
+    }
     rows.push(p.by === 'person' ? { k: p.id, h: chPerson(p), c: 'ch-post is-person' + (p.mine ? ' is-mine' : '') } : { k: p.id, h: chProject(p), c: 'ch-post' });
   }
   for (i = 0; i < _ch.sending.length; i++) rows.push({ k: 'send:' + _ch.sending[i].id, h: chSending(_ch.sending[i]), c: 'ch-post is-person is-mine' });
   if (_ch.busy) rows.push({ k: 'reply ' + _ch.busy.turn, h: chWriting(), c: 'ch-post' });
   var newest = rows.length ? rows[rows.length - 1].k : '';
   pjPaintRows(pjEl('ch-posts'), rows);
+  chPaintRequests();
   pjShow('ch-loading', !_ch.loaded);
   pjShow('ch-more', _ch.more && _ch.posts.length > 0);
   pjShow('ch-empty', _ch.loaded && !rows.length && !ppArchived());
@@ -384,6 +476,29 @@ function chPaint() {
   _ch.newest = newest;
   if (box.scrollHeight <= box.clientHeight) pjShow('ch-down', false);
   chPaintField();
+}
+// Which request it is: another plan of the same task is another one.
+function chAskId(ask) {
+  return ask.seen || ask.approvalId || [ask.what, ask.revision, ask.decisionId].filter(function (x) { return x !== undefined; }).join(':');
+}
+// Always the last thing in the conversation, however old they are: what is answered goes.
+function chPaintRequests() {
+  _ch.asked = {};
+  var rows = ppArchived() ? [] : _ch.requests.map(function (r) {
+    var t = ppTask(r.taskId) || { taskId: r.taskId, sessionKey: r.sessionKey };
+    _ch.asked[r.taskId] = tsAskKey(t, r.ask);
+    return {
+      // Another question is another row: what was typed for one is not there for the next.
+      k: 'ask:' + r.taskId + ':' + chAskId(r.ask),
+      // Its buttons are its own: what is pressed here never hands the focus to the same button of another request.
+      h: '<section class="ts-ask" data-asks="' + escAttr(r.taskId) + '"><button type="button" class="ch-link" data-act="chOpen" data-task="' + escAttr(r.taskId) + '">' + esc(ppTaskName(t)) + '</button>' + tsAskHtml(t, r.ask, 'ch-' + r.taskId).split(' data-fk="').join(' data-fk="' + escAttr(r.taskId + ' ' + chAskId(r.ask) + ' ')) + '</section>',
+    };
+  });
+  var inside = pjEl('ch-asks').contains(document.activeElement);
+  pjPaintRows(pjEl('ch-asks'), rows);
+  // The one that had it is answered: on to the conversation, not to the next one's yes.
+  if (inside) pjFocusIfLost('#ch-scroll');
+  pjShow('ch-asks', rows.length > 0);
 }
 function chEnd() {
   var box = pjEl('ch-scroll');
@@ -409,17 +524,15 @@ function chPaintField() {
     attach: true,
     image: true,
     camera: true,
-    voice: false,
     hint: true,
     minRows: PP_ROOMY.matches ? 2 : 1,
     maxRows: 8,
     disabled: ppArchived() ? '보관한 프로젝트에는 말할 수 없습니다' : false,
   };
-  var key = JSON.stringify(data);
-  if (box._chData !== key) {
-    box._chData = key;
-    box.data = data;
-  }
+  pfSet(box, pfField('ch', data, !guest && !_ch.busy && !_ch.sending.length ? _ch.next : ''));
+  pfNextBtn('ch');
+  var p = ppProject();
+  pfPicker('ch', ppArchived() || !_pjCtx ? null : { model: p.chatModel || _pjCtx.defaultModel, effort: p.chatEffort || 'medium' }, '이 프로젝트 채팅의 모델 · 추론 강도', ppCan('own') ? '' : '프로젝트를 만든 사람만 바꿀 수 있습니다');
   var old = !_pjMe || ppArchived() || !(chOld().text || chOld().again.length) ? '' : '<p>' + '이 브라우저에 전에 쓰다 만 글이 있습니다. 누가 썼는지는 알 수 없습니다.' + '</p><button type="button" class="ui-btn is-sm" data-act="chOldTake">' + '불러오기' + '</button><button type="button" class="ui-btn is-sm" data-act="chOldDrop">' + '지우기' + '</button>';
   pjPaint(pjEl('ch-about'), old + (ppArchived() || !guest ? '' : admin ? '<p>관리자 모드라서 묻지 않고 바로 답합니다. 지시한 작업의 허락 목록에 내 이름이 올라갑니다.</p>'
     : '<p>프로젝트를 만든 ' + esc(ppOwnerName()) + '님에게 먼저 묻습니다. 허락하면 내 계정과 비용으로 답하고 작업을 시킵니다.</p>' + (_pjAdmin ? peAdminBtn() : '')));

@@ -118,19 +118,25 @@ export function settleWithin(post: Promise<unknown>, ms: number): Promise<{ fail
 /** What a send into a thread became: taken (ran or queued), refused (settled without), or no answer in time. */
 export type HandOver = 'taken' | 'refused' | 'timeout';
 
-/** Run `send` and wait for its receipt: `onAccepted` fires (taken), or `send` settles first (refused). */
+/**
+ * Run `send` and wait for its receipt: `onAccepted` fires (taken), or `send` settles first (refused). `late`: told what
+ * became of it after all, once, when there was no answer in time.
+ */
 export function handOver(
   send: (onAccepted: () => void) => Promise<unknown>,
   timeoutMs: number,
   logger: Warn,
+  late?: (end: Exclude<HandOver, 'timeout'>) => void,
 ): Promise<HandOver> {
   return new Promise<HandOver>((resolve) => {
-    let done = false;
+    let done: HandOver | undefined;
     const finish = (v: HandOver) => {
-      if (done) return;
-      done = true;
+      const before = done;
+      if (before && (before !== 'timeout' || v === 'timeout')) return;
+      done = v;
       clearTimeout(timer);
-      resolve(v);
+      if (before) late?.(v as Exclude<HandOver, 'timeout'>);
+      else resolve(v);
     };
     const timer = setTimeout(() => finish('timeout'), timeoutMs);
     timer.unref?.();

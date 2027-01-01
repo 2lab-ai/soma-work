@@ -72,12 +72,23 @@ export interface AnswerPermissionPromptArgs {
    * someone else. Re-checked: `actor` must be in ADMIN_USERS.
    */
   adminMode?: boolean;
+  /**
+   * The project's chat answers for the requester by itself (.prd/50 O13), what its grades leave to it. The task and the
+   * work log are told so. Never for a call the AI advised against.
+   */
+  byProject?: true;
+  /** The words of `actor` in the project's chat that gave it, when it was no press on a card: they go on record. */
+  said?: string;
+  /** Whether that yes still holds, asked last, with nothing between it and the answer. */
+  stands?: () => boolean;
 }
 
 export type PermissionPromptAnswer =
   | { ok: true; pending: PendingApproval; disabledRuleIds: string[] }
-  | { ok: false; reason: 'not_found' | 'already_answered' }
+  | { ok: false; reason: 'not_found' | 'already_answered' | 'taken_back' }
   | { ok: false; reason: 'not_requester'; requester?: string }
+  /** The project's chat may not say this one: its person answers. */
+  | { ok: false; reason: 'needs_person' }
   /** The AI advised against the call: ask the requester again, then answer `approve_confirmed`. */
   | { ok: false; reason: 'confirm_required'; advice: PermissionAdvice };
 
@@ -146,10 +157,52 @@ function ruleScopeKey(pending: PendingApproval, sessions: DangerousRuleSessions)
   return pending.channel ? sessions.getSessionKey(pending.channel, pending.thread_ts) : undefined;
 }
 
+/** Answers under way that may still let go of their claim (`stands`), by their prompt. */
+const provisional = new Map<string, Set<Promise<unknown>>>();
+
 export async function answerPermissionPrompt(args: AnswerPermissionPromptArgs): Promise<PermissionPromptAnswer> {
+  if (!args.stands) return answer(args);
+  const run = answer(args);
+  // All of them: one that came second and lost must not hide the one that has the prompt.
+  const under = provisional.get(args.approvalId) ?? new Set();
+  provisional.set(args.approvalId, under.add(run));
+  try {
+    return await run;
+  } finally {
+    under.delete(run);
+    if (!under.size) provisional.delete(args.approvalId);
+  }
+}
+
+/** One answer has the prompt. Whoever meets one that may still be taken back waits for what becomes of it. */
+async function claim({ approvalId, stands }: AnswerPermissionPromptArgs): Promise<boolean> {
+  if (await sharedStore.claimPermissionResponse(approvalId)) return true;
+  const other = stands ? undefined : provisional.get(approvalId);
+  if (!other) return false;
+  await Promise.allSettled(other);
+  return sharedStore.claimPermissionResponse(approvalId);
+}
+
+/** How long an answer given for a person waits until the prompt's card is up. */
+const POSTED_WAIT_MS = 20_000;
+const POSTED_LOOK_MS = 250;
+
+/** The prompt, once its server takes an answer to it (`PendingApproval.posted`). */
+async function postedPrompt(approvalId: string): Promise<PendingApproval | null> {
+  const until = Date.now() + POSTED_WAIT_MS;
+  for (;;) {
+    const pending = await loadPermissionPrompt(approvalId);
+    if (pending?.posted !== false) return pending;
+    if (Date.now() >= until) return null;
+    await new Promise((resolve) => setTimeout(resolve, POSTED_LOOK_MS));
+  }
+}
+
+async function answer(args: AnswerPermissionPromptArgs): Promise<PermissionPromptAnswer> {
   const { approvalId, actor, decision, sessions, thread } = args;
 
-  const pending = await loadPermissionPrompt(approvalId);
+  // Nobody saw it yet when the project answers, or words from the chat do: they may be faster than the card.
+  const pending = await (args.byProject || args.said ? postedPrompt(approvalId) : loadPermissionPrompt(approvalId));
   if (!pending) return { ok: false, reason: 'not_found' };
   if (thread && !promptBelongsToThread(pending, thread)) return { ok: false, reason: 'not_found' };
   const requester = !!actor && !!pending.user && actor === pending.user;
@@ -157,22 +210,37 @@ export async function answerPermissionPrompt(args: AnswerPermissionPromptArgs): 
   if (!actor || (!requester && !adminForRequester)) {
     return { ok: false, reason: 'not_requester', requester: pending.user };
   }
+  // By itself the project may turn a call down, and allow what the bot's own look at it finds right.
+  const itsOwn = decision === 'deny' || (decision === 'approve' && pending.advice?.recommendation === 'approve');
+  if (args.byProject && !itsOwn) {
+    return { ok: false, reason: 'needs_person' };
+  }
   // Before the claim: the prompt stays open for the confirmed answer.
-  if (pending.advice && needsSecondConfirmation(pending, decision, approvalId, actor)) {
+  // Of a yes said in the project's chat it was looked whether the words are about this very call, which was shown there.
+  if (!args.said && pending.advice && needsSecondConfirmation(pending, decision, approvalId, actor)) {
     const now = Date.now();
     pruneFirstAsks(now);
     firstAsks.set(firstAskKey(approvalId, actor), { actor, at: now });
     return { ok: false, reason: 'confirm_required', advice: pending.advice };
   }
 
-  if (!(await sharedStore.claimPermissionResponse(approvalId))) return { ok: false, reason: 'already_answered' };
+  if (!(await claim(args))) return { ok: false, reason: 'already_answered' };
   // Claimed: this prompt gets no further answer, so its first ask is spent.
   forgetFirstAsks(approvalId);
   // The MCP server may have timed out between the load and the claim. The
   // claim stays, so nobody else answers it either.
   if (!(await sharedStore.getPendingApproval(approvalId))) return { ok: false, reason: 'not_found' };
 
+  // Taken back meanwhile: the prompt stays open for a person.
+  if (args.stands && !args.stands()) {
+    await sharedStore.releasePermissionClaim(approvalId);
+    return { ok: false, reason: 'taken_back' };
+  }
+
   const { response, disabledRuleIds } = responseFor(decision, pending, sessions);
+  if (args.byProject) {
+    response.message = `${decision === 'approve' ? 'Approved' : 'Denied'} by the project for the user`;
+  }
   try {
     await sharedStore.storePermissionResponse(approvalId, response);
   } catch (error) {
@@ -188,6 +256,8 @@ export async function answerPermissionPrompt(args: AnswerPermissionPromptArgs): 
     decision === 'approve_disable_rule' && disabledRuleIds.length === 0 ? 'approve' : decision,
     actor,
     sessions,
+    args.said,
+    args.byProject,
   );
   // Only the winner, and only once its answer is stored: silence the rules.
   if (sessions && disabledRuleIds.length > 0) {
@@ -236,6 +306,8 @@ function recordAnswer(
   decision: PermissionPromptDecision,
   actor: string,
   sessions: DangerousRuleSessions | undefined,
+  said: string | undefined,
+  byProject: true | undefined,
 ): void {
   try {
     const session = pending.channel ? sessions?.getSession?.(pending.channel, pending.thread_ts) : undefined;
@@ -245,7 +317,8 @@ function recordAnswer(
     const tool = String(pending.tool_name ?? '');
     const ai = pending.advice?.recommendation;
     const call = callSummary(pending.input);
-    const text = [line.head, tool, call, ai ? ADVICE_WORDS[ai] : ''].filter(Boolean).join(' · ');
+    const chat = !said && byProject ? '프로젝트가 대신 답함' : '';
+    const text = [line.head, tool, call, ai ? ADVICE_WORDS[ai] : '', chat].filter(Boolean).join(' · ');
     recordConversationWorkLog(
       conversationId,
       {
@@ -254,6 +327,7 @@ function recordAnswer(
         tool,
         ok: line.ok,
         permission: { decision, by: actor, ...(ai ? { ai } : {}) },
+        ...(said ? { chatQuote: said } : {}),
       },
       { sessionKey: sessions?.getSessionKey(pending.channel ?? '', pending.thread_ts) },
     );

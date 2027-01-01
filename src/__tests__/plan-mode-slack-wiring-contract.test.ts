@@ -39,7 +39,7 @@ describe('index.ts — plan mode on every session (#853)', () => {
     );
     expect(decider).not.toMatch(/isBusy/);
     expect(decider).toMatch(
-      /sendPlan: \(key, text, actorUserId, opts\) =>[\s\S]*injectDashboardMessage\(key, text, undefined, \[\], actorUserId, undefined, \{\s*onAccepted: \(\) => resolve\(true\),\s*verbatim: true,\s*\.\.\.\(opts\?\.adminMode \? \{ adminMode: true as const \} : \{\}\),\s*\}\)\.then\(\s*\(\) => resolve\(false\)/,
+      /sendPlan: \(key, text, actorUserId, opts\) =>[\s\S]*injectDashboardMessage\(key, text, undefined, \[\], actorUserId, undefined, \{\s*onAccepted: \(\) => resolve\(true\),\s*verbatim: true,\s*\.\.\.\(opts\?\.adminMode \? \{ adminMode: true as const \} : \{\}\),\s*\.\.\.\(opts\?\.stands \? \{ stillFits: opts\.stands \} : \{\}\),\s*\}\)\.then\(\s*\(\) => resolve\(false\)/,
     );
     // #855 — one kind of work session: every plan is a Slack session's.
     const handler = section('setDashboardTaskPlanHandler(', ');\n');

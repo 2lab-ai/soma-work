@@ -101,6 +101,8 @@ export interface WorkLogInput {
   anchor?: string;
   /** A `permission` entry's answer (SSOT 2026-11-02 T1). */
   permission?: WorkLogPermission;
+  /** The person said yes in the project's chat, in these words: the page writes what stands around them. */
+  chatQuote?: string;
 }
 
 /** An entry as pages and the live broadcast carry it: its raw is described, never included. */
