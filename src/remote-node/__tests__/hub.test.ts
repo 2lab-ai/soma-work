@@ -612,6 +612,22 @@ describe('channel tokens (C2 · C3)', () => {
     expect(main.services.hub.liveTurnsOf(node.id)).toEqual([]);
   });
 
+  it('… while one that it had opened goes on over its connection: what the CLI said last is still on its way', async () => {
+    const node = addNode();
+    const peer = await login(node, { agentVersion: '0.7.1' });
+    await peer.next('pong');
+    const { data, channel } = await silentData(peer, node);
+    const frames: string[] = [];
+    channel.onFrame((frame) => frames.push(frame.type));
+    data.send(JSON.stringify({ type: 'resume', lastSeenSeq: 0 }));
+    await vi.waitFor(() => expect(channel.neverOpened).toBe(false));
+    peer.send({ type: 'turn-ended', sessionKey: TURN.sessionKey, turnId: TURN.turnId, cleared: true });
+    await peer.next('turn-ended-ack');
+    data.send(JSON.stringify({ seq: 1, type: 'exit', code: 0, signal: null, cleared: true }));
+    await vi.waitFor(() => expect(frames).toEqual(['exit']));
+    expect(channel.isClosed).toBe(false);
+  });
+
   /** The turn's data connection is there, and its node has not sent the first message of it. */
   async function silentData(peer: Peer, node: Node) {
     const { promise, frame } = await asked(peer, node);

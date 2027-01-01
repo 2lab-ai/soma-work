@@ -347,6 +347,18 @@ describe('a turn that did not start on its node', () => {
     expect(session.nodeUploads).toBeUndefined();
   });
 
+  it('… also when the hub, and not the gate, finds it away at the end: nothing was to go to the main host', async () => {
+    tries('lost', ...Array.from({ length: 70 }, () => 'offline' as const));
+    const turn = runTurn(card());
+    await pass(100);
+    online = false;
+    await pass(59 * 60_000);
+    look = () => true; // at the gate it is there from now on, and gone when the hub asks it
+    for (let seconds = 0; seconds < 200 && !turn.over; seconds++) await pass(1_000);
+    expect(asked.length).toBeGreaterThan(30);
+    expect(turn.error?.message).toMatch(/^노드와의 연결이 .*하나도 실행되지 않았습니다. 다시 보내 주세요$/);
+  });
+
   it('… and not one that was removed: the gate’s refusal is the end, at once', async () => {
     tries('offline', 'opens');
     const session = card({ nodeUploads: UPLOADS });
