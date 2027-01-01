@@ -9,6 +9,14 @@ vi.mock('../../../user-settings-store', () => ({
   userSettingsStore: { getUserDefaultModel: vi.fn(() => 'm') },
 }));
 vi.mock('../../../admin-utils', () => ({ isAdminUser: vi.fn((u: string) => u === 'U_ADMIN') }));
+const project = vi.hoisted(() => ({ waits: false, asked: [] as string[] }));
+vi.mock('../../../projects/crons', () => ({
+  CRON_WAITS_TEXT: 'waits',
+  projectStopOf: (job: { letIn?: object }) => (project.waits && !job.letIn ? 'waits' : undefined),
+}));
+vi.mock('../../../conversation/project-crons', () => ({
+  askAboutCron: (job: { name: string }) => project.asked.push(job.name),
+}));
 vi.mock('../../../cron-scheduler', () => ({ getActiveCronScheduler: vi.fn(() => undefined) }));
 
 import { CronStorage, outputChannelsOf } from 'somalib/cron/cron-storage';
@@ -91,10 +99,33 @@ describe('cron output', () => {
     'cron output report C0AAA team',
     'cron output report WEEKLY',
     'cron output report C0AAA UPDATES',
+    'cron output report WEEKLYREPORT',
+    'cron output report none <@U0ANN>',
     'cron output',
   ])('changes nothing on %s', async (text) => {
     expect(await type(text)).toContain('cron output <name>');
     expect(job()).not.toHaveProperty('outputChannels');
+  });
+
+  it('clears for the owner who names themself, as it always did', async () => {
+    await type('cron output report C0AAA');
+    await type('cron output report none <@U_ALICE>');
+    expect(job()).not.toHaveProperty('outputChannels');
+  });
+
+  it('says that a project’s job waits again once its channels changed, and asks the project’s owner once', async () => {
+    Object.assign(project, { waits: true, asked: [] });
+    const file = path.join(dir, 'cron-jobs.json');
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    Object.assign(data.jobs[0], { projectId: 'p1', letIn: { by: 'U_BOB', at: 1 } });
+    fs.writeFileSync(file, JSON.stringify(data));
+    expect(await type('cron output report C0AAA U0ANN12345')).toContain('다시 허락');
+    expect(project.asked).toEqual(['report']);
+    // The same list again is no change: nothing new to ask about.
+    expect(await type('cron output report C0AAA U0ANN12345')).toContain('다시 허락');
+    expect(project.asked).toEqual(['report']);
+    project.waits = false;
+    expect(await type('cron output report C0AAA')).not.toContain('다시 허락');
   });
 
   it('is the owner’s alone: not another user’s, nor an admin’s', async () => {
@@ -178,5 +209,18 @@ describe('the storage', () => {
     await type('cron output report C0CCC C0AAA');
     storage.updateJob('U_ALICE', 'report', { outputChannels: ['C0AAA', 'C0CCC', 'C0AAA'] }, 'U_ADMIN');
     expect(job()).not.toHaveProperty('editedByOther');
+  });
+});
+
+describe('a target that only posts the prompt', () => {
+  it.each(['dm', 'thread 1.1'])('says so wherever one sets or reads it: %s', async (target) => {
+    expect(await type(`cron target report ${target}`)).toContain('실행하지 않음');
+    const { blocks } = buildCronCard({ jobs: storage.getAll(), isAdmin: false });
+    const section = blocks.find((b) => b.type === 'section' && b.text.text.includes('*report*'));
+    expect(section.text.text).toContain('프롬프트 글만, 실행 안 함');
+    const select = blocks
+      .find((b) => b.type === 'actions')
+      .elements.find((e: { action_id: string }) => e.action_id.includes('target'));
+    expect(select.initial_option.text.text).toContain('글만');
   });
 });

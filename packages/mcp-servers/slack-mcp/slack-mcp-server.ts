@@ -118,6 +118,18 @@ const ARTIFACT_KEY_PARAM =
 
 /** Slack cuts a longer text off without a word. */
 const MAX_TEXT = 40_000;
+/** What that is in a file at most: UTF-8 takes three bytes for one of the characters Slack counts (four for a pair). */
+export const MAX_TEXT_FILE_BYTES = MAX_TEXT * 3;
+const TEXT_TOO_LONG = `text_file is too long for one message (${MAX_TEXT} characters): post its first part, then the others under it (thread_ts), or the whole file with send_file.`;
+
+/** The text of a file, which is UTF-8: another encoding would be posted with its characters replaced. */
+function utf8Text(bytes: Buffer): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error('text_file is not UTF-8 text: write it as UTF-8 first');
+  }
+}
 
 const BLOCKS_NOTE = 'Block Kit blocks that only show something (max 50): no buttons, no inputs';
 
@@ -395,7 +407,7 @@ export class SlackMcpServer extends BaseMcpServer {
           'post it (include_metadata). next_cursor reads on. In a channel it gives the page BEFORE this one (older',
           'messages, again oldest first: put them in front), in a thread the page after it.',
           'has_more without next_cursor: ask again, in a channel with latest = the first ts here, in a thread with oldest = the last.',
-          "Of a person's DM it gives only what this cron job posted there.",
+          "Of a person's DM it gives only what this cron job posted there; incomplete says that it did not look through all of it.",
           where,
         ].join('\n'),
         inputSchema: {
@@ -434,7 +446,7 @@ export class SlackMcpServer extends BaseMcpServer {
             },
             text_file: {
               type: 'string',
-              description: `Instead of text: the absolute path of a text file, posted as it is (at most ${MAX_TEXT} characters)`,
+              description: `Instead of text: the absolute path of a text file, in UTF-8, posted as it is (at most ${MAX_TEXT} characters)`,
             },
             blocks: { type: 'array', items: { type: 'object' }, description: BLOCKS_NOTE },
             metadata: {
@@ -585,23 +597,27 @@ export class SlackMcpServer extends BaseMcpServer {
   /** The post with the text its file holds: a file `send_file` may send, short enough for one message. */
   private async withFileText({ text_file, ...args }: PostChannelArgs): Promise<PostChannelArgs> {
     if (args.text !== undefined) throw new Error('Give either text or text_file');
+    // A node's file is brought here by the path that names it: nothing else may name one of this host's.
+    if (typeof text_file !== 'string' || !text_file) throw new Error('text_file must be the absolute path of a file');
     const roots = uploadRoots(this.env);
-    const { resolvedPath, cleanup } = await validateFilePath(String(text_file), roots.own, roots.extra);
-    const file = await fs.open(resolvedPath);
+    const limit = { bytes: MAX_TEXT_FILE_BYTES, refusal: () => TEXT_TOO_LONG };
+    const { resolvedPath, cleanup } = await validateFilePath(text_file, roots.own, roots.extra, limit);
     try {
-      // UTF-8 takes three bytes at most for one of the characters Slack counts (four for a pair): one byte more than
-      // that is read, never the whole of a file that is too long.
-      const parts: Buffer[] = [];
-      for await (const part of file.createReadStream({ end: MAX_TEXT * 3, autoClose: false })) parts.push(part);
-      const text = Buffer.concat(parts).toString('utf8');
-      if (text.length > MAX_TEXT) {
-        throw new Error(
-          `text_file is too long for one message (${MAX_TEXT} characters): post its first part, then the others under it (thread_ts), or the whole file with send_file.`,
-        );
+      const file = await fs.open(resolvedPath);
+      try {
+        // One byte more than fits says that it is too long: never the whole of a file that grew meanwhile.
+        const parts: Buffer[] = [];
+        const bytes = file.createReadStream({ end: MAX_TEXT_FILE_BYTES, autoClose: false });
+        for await (const part of bytes) parts.push(part);
+        const read = Buffer.concat(parts);
+        if (read.length > MAX_TEXT_FILE_BYTES) throw new Error(TEXT_TOO_LONG);
+        const text = utf8Text(read);
+        if (text.length > MAX_TEXT) throw new Error(TEXT_TOO_LONG);
+        return { ...args, text };
+      } finally {
+        await file.close();
       }
-      return { ...args, text };
     } finally {
-      await file.close();
       await cleanup?.();
     }
   }

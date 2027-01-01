@@ -12,14 +12,21 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { MAX_TEXT_FILE_BYTES } from '@soma/mcp-server-slack-mcp';
 import { fromWireData, MAX_FRAME_DATA_BYTES } from '@soma/remote-node/frames';
 
 /** The largest file the bridge brings over: slack-mcp's own upload cap (1 GiB, R9). */
 export const MAX_BRIDGED_FILE_BYTES = 1_073_741_824;
 
-/** The tools that take a file from the node, and the argument that names it. */
-export const BRIDGED_FILE_TOOLS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  'slack-mcp': { send_file: 'file_path', send_media: 'file_path', post_channel_message: 'text_file' },
+/** The tools that take a file from the node: the argument that names it, and how large it may be when not any size. */
+export const BRIDGED_FILE_TOOLS: Readonly<
+  Record<string, Readonly<Record<string, { readonly arg: string; readonly maxBytes?: number }>>>
+> = {
+  'slack-mcp': {
+    send_file: { arg: 'file_path' },
+    send_media: { arg: 'file_path' },
+    post_channel_message: { arg: 'text_file', maxBytes: MAX_TEXT_FILE_BYTES },
+  },
 };
 
 export class FileBridgeRefusedError extends Error {
@@ -75,14 +82,18 @@ export class FileBridge {
 
   /** `args` as the tool can use them here: with the copy's path in place of the node's, for a tool that takes a file. */
   async prepare(server: string, tool: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const key = BRIDGED_FILE_TOOLS[server]?.[tool];
-    if (!key || typeof args[key] !== 'string') return args;
-    return { ...args, [key]: await this.fetch(args[key] as string) };
+    const takes = BRIDGED_FILE_TOOLS[server]?.[tool];
+    const named = takes && args[takes.arg];
+    if (!takes || named === undefined) return args;
+    // Passed on as it is, the server could still read it as a path: one of this host's.
+    if (typeof named !== 'string') throw new FileBridgeRefusedError(`${takes.arg} must be a path`);
+    return { ...args, [takes.arg]: await this.fetch(named, takes.maxBytes) };
   }
 
-  /** Bring the node's file at `nodePath` here; resolves with the copy's path. */
-  async fetch(nodePath: string): Promise<string> {
+  /** Bring the node's file at `nodePath` here, of `atMost` bytes; resolves with the copy's path. */
+  async fetch(nodePath: string, atMost = this.maxBytes): Promise<string> {
     const { options } = this;
+    const maxBytes = Math.min(atMost, this.maxBytes);
     const inside = insideFolder(options.workDir, nodePath);
     if (!inside) throw new FileBridgeRefusedError(`${nodePath} is not inside this task's folder on the node`);
     if (!options.alive()) throw new FileBridgeRefusedError('the turn has ended');
@@ -96,12 +107,12 @@ export class FileBridge {
         const answer = await options.read({ path: inside, offset: received, length: MAX_FRAME_DATA_BYTES });
         const size = Number(answer.size);
         if (!Number.isSafeInteger(size) || size < 0) throw new FileBridgeRefusedError('the node gave no file size');
-        if (size > this.maxBytes) {
-          throw new FileBridgeRefusedError(`the file is ${size} bytes, over the ${this.maxBytes}-byte cap`);
+        if (size > maxBytes) {
+          throw new FileBridgeRefusedError(`the file is ${size} bytes, over the ${maxBytes}-byte cap`);
         }
         const piece = fromWireData(answer.data ?? '');
         received += piece.length;
-        if (received > size || received > this.maxBytes) {
+        if (received > size || received > maxBytes) {
           throw new FileBridgeRefusedError(`the node sent more than the file's ${size} bytes`);
         }
         fs.writeSync(fd, piece);

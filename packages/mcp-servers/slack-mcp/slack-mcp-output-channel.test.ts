@@ -44,6 +44,8 @@ let deleted: boolean;
 let person: object;
 /** What the host answers when a call asks what the job may do now; undefined: nothing any more. */
 let declared: string[] | undefined;
+/** How often it was asked that: the host reads the jobs file each time. */
+let asked = 0;
 
 beforeEach(() => {
   members = ['U0OWNER'];
@@ -90,7 +92,10 @@ beforeEach(() => {
 
 /** A server for one turn: a job's, unless `job` is false. It lives as long as the turn, over all its calls. */
 async function clientOf({ job = true, env = {} }: { job?: boolean; env?: Record<string, string> } = {}) {
-  const jobOutput = () => declared && { id: 'j1', job: 'daily-report', owner: 'U0OWNER', channels: declared };
+  const jobOutput = () => {
+    asked++;
+    return declared && { id: 'j1', job: 'daily-report', owner: 'U0OWNER', channels: declared };
+  };
   const server = new SlackMcpServer({ ...ENV, ...env }, job ? { jobOutput } : {});
   // What appears once and is never sent again goes through `poster`.
   const poster = { chat: { postMessage: post }, files: { completeUploadExternal: complete }, users: slack.users };
@@ -538,7 +543,13 @@ describe('a file for a declared channel', () => {
     // A file's message carries no metadata; another file of the bot's there is not this job's.
     const withFile = (ts: string, id: string) => ({ ts, bot_id: BOT.bot_id, text: '', files: [{ id, name: id }] });
     slack.conversations.replies.mockResolvedValue({
-      messages: [THREADS['10.0'], withFile('10.1', 'F1'), withFile('10.2', 'F9')],
+      messages: [
+        THREADS['10.0'],
+        withFile('10.1', 'F1'),
+        withFile('10.2', 'F9'),
+        // The same file, shared again by the person who got it, with words of their own.
+        { ...withFile('10.3', 'F1'), bot_id: undefined, user: PERSON, text: 'their secret' },
+      ],
     });
     const { text } = await callOn(client, 'get_channel_messages', args);
     expect(JSON.parse(text).messages.map((m: { ts: string }) => m.ts)).toEqual(['10.0', '10.1']);
@@ -694,6 +705,68 @@ describe('a person the owner declared: their DM with the bot', () => {
     expect(said[0]).not.toContain(DM);
   });
 
+  it('tells a thread that is not there from nobody’s: the same answer as for a message that is not the job’s', async () => {
+    const theirs = await call('post_channel_message', { channel: PERSON, text: 'x', thread_ts: '12.0' });
+    const unrelated = await call('get_channel_messages', { channel: PERSON, thread_ts: '20.0' });
+    for (const error of ['thread_not_found', 'message_not_found']) {
+      const gone = Object.assign(new Error('An API error occurred'), { data: { error } });
+      slack.conversations.replies.mockRejectedValue(gone);
+      const args = { channel: PERSON, text: 'x', thread_ts: '12.0' };
+      expect(await call('post_channel_message', args)).toEqual(theirs);
+      const change = await call('update_channel_message', { channel: PERSON, text: 'x', ts: '12.0' });
+      expect(change).toEqual(theirs);
+      const read = await call('get_channel_messages', { channel: PERSON, thread_ts: '20.0' });
+      expect(read).toEqual(unrelated);
+    }
+    // What may be over in a moment is said as it is.
+    slack.conversations.replies.mockRejectedValue(new Error('socket hang up'));
+    expect((await call('get_channel_messages', { channel: PERSON, thread_ts: '20.0' })).text).toContain('hang up');
+  });
+
+  it('reads on in a thread past its top, which Slack gives with every page', async () => {
+    const reply = (ts: string) => ({ ...ownPost(ts, 'j1'), thread_ts: '10.0' });
+    slack.conversations.replies.mockImplementation(async ({ cursor, oldest }) => {
+      if (oldest || cursor) return { messages: [THREADS['10.0'], reply('10.1')] };
+      return { messages: [THREADS['10.0']], has_more: true, response_metadata: { next_cursor: 'c2' } };
+    });
+    const ts = async (args: object) => {
+      const { text } = await call('get_channel_messages', { channel: PERSON, thread_ts: '10.0', ...args });
+      const read = JSON.parse(text);
+      return { ts: read.messages.map((m: { ts: string }) => m.ts), more: !!read.has_more };
+    };
+    expect(await ts({})).toEqual({ ts: ['10.0', '10.1'], more: false });
+    expect(await ts({ limit: 1 })).toEqual({ ts: ['10.0'], more: true });
+    expect(await ts({ limit: 1, oldest: '10.0' })).toEqual({ ts: ['10.1'], more: false });
+  });
+
+  it('says so when it did not look the DM through to its end, and asks Slack no further', async () => {
+    const theirs = { ts: '40.0', user: PERSON, text: 'x' };
+    const page = { messages: [theirs], has_more: true, response_metadata: { next_cursor: 'on' } };
+    slack.conversations.history.mockResolvedValue(page);
+    const { text } = await call('get_channel_messages', { channel: PERSON });
+    expect(JSON.parse(text)).toMatchObject({ returned: 0, incomplete: expect.stringContaining('oldest') });
+    expect(JSON.parse(text)).not.toHaveProperty('has_more');
+    expect(slack.conversations.history).toHaveBeenCalledTimes(10);
+  });
+
+  it('keeps what that person did with the job’s message to themselves', async () => {
+    const reactions = [{ name: 'angry', count: 1, users: [PERSON] }];
+    slack.conversations.history.mockResolvedValue({ messages: [{ ...THREADS['10.0'], reactions }] });
+    const { text } = await call('get_channel_messages', { channel: PERSON });
+    expect(JSON.parse(text).returned).toBe(1);
+    expect(text).not.toContain('angry');
+    // In a channel they are there as ever.
+    expect((await call('get_channel_messages', { channel: OPEN })).text).toContain('angry');
+  });
+
+  it('asks once a page whose job it is, however many messages are on it', async () => {
+    const own = Array.from({ length: 200 }, (_, i) => ownPost(`${1000 - i}.0`, 'j1'));
+    slack.conversations.history.mockResolvedValue({ messages: own });
+    const before = asked;
+    expect((await call('get_channel_messages', { channel: PERSON, limit: 200 })).isError).toBe(false);
+    expect(asked - before).toBeLessThan(10);
+  });
+
   it('takes a reply under this job’s message only: the bot’s other messages there are that person’s cards', async () => {
     const reply = (ts: string) => call('post_channel_message', { channel: PERSON, text: 'x', thread_ts: ts });
     for (const ts of ['11.0', '12.0', '20.0']) expect((await reply(ts)).isError).toBe(true);
@@ -718,6 +791,7 @@ describe('a message whose text is a file', () => {
     return path.join(dir, name);
   };
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const snapshots = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('slack-mcp-upload-')).length;
   async function postFile(args: Record<string, unknown>, roots = [dir]) {
     const client = await clientOf({ env: { SOMA_UPLOAD_ROOTS: JSON.stringify(roots) } });
     const r = await callOn(client, 'post_channel_message', { channel: OPEN, ...args });
@@ -736,6 +810,35 @@ describe('a message whose text is a file', () => {
     expect(r.isError).toBe(true);
     expect(r.text).toContain('40000');
     expect(r.text).toContain('thread_ts');
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('is refused by its size before it is copied or read, and leaves no copy behind', async () => {
+    const before = snapshots();
+    const big = path.join(dir, 'big.log');
+    fs.writeFileSync(big, '');
+    fs.truncateSync(big, 512 * 1024 * 1024);
+    const r = await postFile({ text_file: big });
+    fs.rmSync(big);
+    expect(r.text).toContain('thread_ts');
+    expect((await postFile({ text_file: file('ok.txt', 'x') })).isError).toBe(false);
+    expect(snapshots()).toBe(before);
+  });
+
+  it('is refused when it is not UTF-8, instead of posted with characters replaced', async () => {
+    const legacy = path.join(dir, 'legacy.txt');
+    fs.writeFileSync(legacy, Buffer.from([0xba, 0xf1, 0xbf, 0xeb]));
+    const r = await postFile({ text_file: legacy });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain('UTF-8');
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('is named by a path and nothing that only reads like one: a node’s file is brought here by it', async () => {
+    const written = file('feed.txt', 'x');
+    for (const text_file of [[written], null, '', 7]) {
+      expect((await postFile({ text_file })).isError).toBe(true);
+    }
     expect(post).not.toHaveBeenCalled();
   });
 

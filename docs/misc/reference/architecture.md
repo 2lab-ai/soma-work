@@ -216,7 +216,7 @@ their own turn, in the order they came.
 channel for a guest of the workspace: only as a member — asked again right before a file appears); replies and files
 only under the bot's own message, a change only to one this job posted (its posts carry `cron_job` in their metadata); for a declared person their DM
 with the bot (`conversations.open`; a guest's job writes to its owner only), of which the job reads, answers and changes
-only what it posted itself — the rest of that DM is that person's; blocks that only show something (a button
+only what it posted itself — the rest of that DM is that person's, and no cursor, count, reaction or error tells of it; blocks that only show something (a button
 under the bot's name would be handled as the bot's own). It posts and shares once and never retries by itself: an answer
 that did not come, or Slack's own failure, is reported as *may have been posted*; a rate limit is a plain no. Names and
 permalinks are waited for 3 s at most. A file sent there is no artifact of the card (`elsewhere` in the reply): the

@@ -127,6 +127,20 @@ describe('the file bridge (V4b.4)', () => {
     await expect(b.prepare('slack-mcp', 'post_channel_message', { text_file: '/etc/hosts' })).rejects.toBeInstanceOf(
       FileBridgeRefusedError,
     );
+    // A text is one message at most: a larger file is refused at its first piece, a file to send is not.
+    nodeFiles.set(`${WORK}/big.log`, Buffer.alloc(120_001, 0x41));
+    reads = [];
+    await expect(b.prepare('slack-mcp', 'post_channel_message', { text_file: `${WORK}/big.log` })).rejects.toThrow(
+      /120000-byte cap/,
+    );
+    expect(reads).toHaveLength(1);
+    await b.prepare('slack-mcp', 'send_file', { file_path: `${WORK}/big.log` });
+    // What is no path is not passed on: it could name a file of this host.
+    for (const text_file of [[`${WORK}/x.png`], null, 7]) {
+      await expect(b.prepare('slack-mcp', 'post_channel_message', { text_file })).rejects.toBeInstanceOf(
+        FileBridgeRefusedError,
+      );
+    }
     const other = { file_path: `${WORK}/x.png` };
     expect(await b.prepare('slack-mcp', 'send_thread_message', other)).toBe(other);
     expect(await b.prepare('model-command', 'send_file', other)).toBe(other);

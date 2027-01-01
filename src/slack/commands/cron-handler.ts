@@ -9,10 +9,12 @@ import {
   isValidCronExpression,
   isValidCronName,
   MAX_OUTPUT_CHANNELS,
+  outputChannelsOf,
 } from 'somalib/cron/cron-storage';
 import { isAdminUser } from '../../admin-utils';
 import { getActiveCronScheduler } from '../../cron-scheduler';
 import { DATA_DIR } from '../../env-paths';
+import { CRON_WAITS_TEXT, projectStopOf } from '../../projects/crons';
 import { userSettingsStore } from '../../user-settings-store';
 import { buildCronCard, outputMentions } from '../cron-blocks';
 import {
@@ -274,7 +276,7 @@ export class CronCommandHandler implements CommandHandler {
       if (!explicitTs && !resolved.job.threadTs) {
         patch.channel = ctx.channel;
       }
-      desc = `thread(ts:${ts}) — 해당 스레드에 답글`;
+      desc = `thread(ts:${ts}) — 프롬프트 글만 그 스레드에 답글 (모델은 실행하지 않음)`;
     }
 
     const updated = this.storage().updateJob(resolved.owner, name, patch, editorOf(ctx));
@@ -413,7 +415,9 @@ export class CronCommandHandler implements CommandHandler {
     }
     // A person at the end is one who gets the output, not the job's owner as in the other commands: it is one's own job.
     const [name, ...rest] = args;
-    const clear = rest.length === 1 && ['none', '없음'].includes(rest[0].toLowerCase());
+    // `none` may still name the owner after it, as the other commands do: it can mean nobody else.
+    const toSelf = rest.length === 2 && parseUserRef(rest[1]) === ctx.user;
+    const clear = (rest.length === 1 || toSelf) && ['none', '없음'].includes(rest[0].toLowerCase());
     const channels = clear ? [] : [...new Set(rest.map(outputIdOf))];
     if (!name || !channels.every(isOutputId) || (!clear && channels.length === 0)) {
       await ctx.say({
@@ -446,6 +450,15 @@ export class CronCommandHandler implements CommandHandler {
       text: updated ? `✅ *${name}* 게시 채널 → ${now}` : `❌ 크론잡 \`${name}\` 을 찾을 수 없습니다.`,
       thread_ts: ctx.threadTs,
     });
+    // Its project's owner let in a job that posted elsewhere: it waits for their word again.
+    if (!updated || projectStopOf(updated) !== CRON_WAITS_TEXT) return;
+    await ctx.say({
+      text: '⚠️ 이 잡은 프로젝트를 만든 사람이 다시 허락할 때까지 실행하지 않습니다.',
+      thread_ts: ctx.threadTs,
+    });
+    const [was, is] = [resolved.job, updated].map((job) => JSON.stringify(outputChannelsOf(job.outputChannels) ?? []));
+    // Loaded here: it brings the dashboard with it.
+    if (was !== is) (await import('../../conversation/project-crons')).askAboutCron(updated);
   }
 
   private async changeSchedule(ctx: CommandContext, args: string[]): Promise<void> {
@@ -679,9 +692,13 @@ function channelIdOf(token: string): string {
   return token.match(/^<#([CDG][A-Z0-9_]+)(\|[^>]*)?>$/)?.[1] ?? token;
 }
 
-/** Where `cron output` may send: a channel, or a person by mention or by an id as long as Slack's (no word in capitals). */
+/**
+ * Where `cron output` may send: a channel, or a person by mention, or by an id as long as Slack's and with a digit in
+ * it (a word in capitals would replace a list that works; an id without one is given as a mention).
+ */
 function outputIdOf(token: string): string | undefined {
-  const person = token.match(/^<@([UW][A-Z0-9_]+)(\|[^>]*)?>$/)?.[1] ?? token.match(/^[UW][A-Z0-9]{8,}$/)?.[0];
+  const bare = /^(?=.*\d)[UW][A-Z0-9]{8,}$/;
+  const person = token.match(/^<@([UW][A-Z0-9_]+)(\|[^>]*)?>$/)?.[1] ?? token.match(bare)?.[0];
   const id = person ?? channelIdOf(token);
   return isOutputId(id) && (person || !isPersonId(id)) ? id : undefined;
 }

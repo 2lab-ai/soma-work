@@ -137,6 +137,12 @@ function askOwner(project: Project, job: CronJob): boolean {
   return true;
 }
 
+/** The same for a job that was changed elsewhere than on the project's page (`cron output`). */
+export function askAboutCron(job: CronJob): void {
+  const project = job.projectId === undefined ? undefined : projectVault().get(job.projectId);
+  if (project) askOwner(project, job);
+}
+
 /** People's jobs of the project that were let in one by one wait again: their permission was taken back. */
 export function takeBackCrons(projectId: string, userId: string): void {
   for (const job of jobsOfProject(projectId)) {

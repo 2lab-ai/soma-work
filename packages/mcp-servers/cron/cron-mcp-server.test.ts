@@ -1138,3 +1138,13 @@ describe('a job whose target only posts its prompt', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
+
+describe('cron_update', () => {
+  it('says what becomes of the thread when a thread job is made to run: it is kept until it is cleared', () => {
+    const tool = advertised().find((t) => t.name === 'cron_update');
+    for (const said of [tool.description, tool.inputSchema.properties.target.description]) {
+      expect(said).toContain('clear_threadTs');
+      expect(said).not.toContain('clears thread anchor');
+    }
+  });
+});

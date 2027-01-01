@@ -63,13 +63,25 @@ interface ChannelRange {
   cursor?: string;
   include_all_metadata?: boolean;
 }
-type SlackPage = Pick<ConversationsHistoryResponse, 'messages' | 'has_more' | 'response_metadata'>;
+type SlackPage = Pick<ConversationsHistoryResponse, 'messages' | 'has_more' | 'response_metadata'> & {
+  /** A DM was not looked through to the end of the range. */
+  incomplete?: true;
+};
 type SlackMessage = NonNullable<SlackPage['messages']>[number];
 
 /** A person among the output channels. */
 const isPerson = (id: string): boolean => /^[UW]/.test(id);
 /** Where a person's messages from the bot are. */
 const isDm = (at: string): boolean => at.startsWith('D');
+
+/** What Slack says of a message that is not there. Of a DM that is told like a message that is not the job's. */
+const NOT_THERE = new Set(['thread_not_found', 'message_not_found']);
+const isNotThere = (error: unknown): boolean =>
+  NOT_THERE.has((error as { data?: { error?: string } } | null)?.data?.error ?? '');
+
+const INCOMPLETE =
+  'This DM was not looked through to the end of the range: what is missing here may be there all the same. ' +
+  'Ask again for a shorter range (oldest, such as the start of today).';
 
 const NO_TEXT = 'text is required (with blocks it is what a notification shows)';
 
@@ -235,31 +247,44 @@ export class OutputChannels {
     return threadTs;
   }
 
-  /** This job posted it: its posts carry its id, and its files are known for as long as the turn. */
-  private isMine(message: SlackMessage | undefined): boolean {
+  /**
+   * This job posted it, when the bot did (`byBot`): its posts carry its id, and its files are known for as long as the
+   * turn. A file alone says nothing of who shared it there.
+   */
+  private isMine(message: SlackMessage | undefined, job = this.job()?.id): boolean {
     const by = (message?.metadata?.event_payload as Record<string, unknown> | undefined)?.[MARK];
-    if (by !== undefined && by === this.job()?.id) return true;
+    if (by !== undefined && by === job) return true;
     return message?.files?.some(({ id }) => id !== undefined && this.files.has(id)) ?? false;
+  }
+
+  /** Tells this bot's messages from everyone else's. */
+  private async byBot(): Promise<(message: SlackMessage) => boolean> {
+    const { user_id, bot_id } = await this.slack.auth.test();
+    return (message) => (!!bot_id && message.bot_id === bot_id) || (!!user_id && message.user === user_id);
   }
 
   /** The message `ts` in `channel` when this bot posted it. */
   private async botsMessage(channel: string, ts: string): Promise<SlackMessage | undefined> {
-    const [{ user_id, bot_id }, { messages }] = await Promise.all([
-      this.slack.auth.test(),
+    const [ofBot, { messages }] = await Promise.all([
+      this.byBot(),
       // A reply comes with the message its thread is under.
-      this.slack.conversations.replies({
-        channel,
-        ts,
-        oldest: ts,
-        latest: ts,
-        inclusive: true,
-        limit: 10,
-        include_all_metadata: true,
-      }),
+      this.slack.conversations
+        .replies({
+          channel,
+          ts,
+          oldest: ts,
+          latest: ts,
+          inclusive: true,
+          limit: 10,
+          include_all_metadata: true,
+        })
+        .catch((error): SlackPage => {
+          if (isDm(channel) && isNotThere(error)) return {};
+          throw error;
+        }),
     ]);
     const message = messages?.find((m) => m.ts === ts);
-    const own = message && ((!!bot_id && message.bot_id === bot_id) || (!!user_id && message.user === user_id));
-    return own ? message : undefined;
+    return message && ofBot(message) ? message : undefined;
   }
 
   /**
@@ -278,15 +303,28 @@ export class OutputChannels {
 
   /**
    * What this job posted in a DM, in Slack's order. The rest is that person's: the pages are turned here, so that no
-   * cursor (it holds a message's time), no count and no empty page tells of it.
+   * cursor (it holds a message's time), no count, no empty page and no error tells of it.
    */
   private async ownInDm(range: ChannelRange, limit: number, threadTs?: string): Promise<SlackPage> {
+    const ofBot = await this.byBot();
+    const { oldest, latest } = range;
+    // Slack gives the top of a thread with every page of it, whatever the range.
+    const seen = new Set<string | undefined>();
+    const isNew = ({ ts }: SlackMessage): boolean => {
+      const asked = (!oldest || Number(ts) > Number(oldest)) && (!latest || Number(ts) < Number(latest));
+      return asked && !seen.has(ts) && !!seen.add(ts);
+    };
     const own: SlackMessage[] = [];
     let from: ChannelRange | undefined = { ...range, limit: MAX_LIMIT, include_all_metadata: true, cursor: undefined };
     for (let turned = 0; from && turned < DM_PAGES && own.length <= limit; turned++) {
-      const page: SlackPage = await this.page(from, threadTs);
+      const page: SlackPage = await this.page(from, threadTs).catch((error): SlackPage => {
+        if (isNotThere(error)) return {};
+        throw error;
+      });
       const messages = page.messages ?? [];
-      own.push(...messages.filter((m) => this.isMine(m)));
+      // Once a page: the host reads its jobs file for it.
+      const job = this.job()?.id;
+      own.push(...messages.filter((m) => ofBot(m) && this.isMine(m, job) && isNew(m)));
       const cursor = page.response_metadata?.next_cursor || undefined;
       const last = messages.at(-1)?.ts;
       if (cursor) from = { ...from, cursor };
@@ -294,9 +332,11 @@ export class OutputChannels {
         from = { ...from, cursor: undefined, ...(threadTs ? { oldest: last } : { latest: last }) };
       } else from = undefined;
     }
-    const shown = own.slice(0, limit).map(({ reply_count: _theirsToo, ...message }) => message);
-    // Not looked through to its end counts as more: a job must not take that for "not posted yet".
-    return { messages: shown, has_more: own.length > limit || from !== undefined };
+    // Replies and reactions are that person's too.
+    const shown = own.slice(0, limit).map(({ reply_count: _count, reactions: _reactions, ...message }) => message);
+    const more = own.length > limit;
+    // A job must not take "not found so far" for "not posted yet".
+    return { messages: shown, has_more: more, ...(from && !more ? { incomplete: true } : {}) };
   }
 
   private page(range: ChannelRange, threadTs?: string): Promise<SlackPage> {
@@ -337,6 +377,7 @@ export class OutputChannels {
       })),
       // There are more in the range, with or without a cursor (Slack gives none for some ranges).
       ...(page.has_more ? { has_more: true } : {}),
+      ...(page.incomplete ? { incomplete: INCOMPLETE } : {}),
       // The page before this one in a channel (older messages), the page after it in a thread.
       ...(page.response_metadata?.next_cursor ? { next_cursor: page.response_metadata.next_cursor } : {}),
     };

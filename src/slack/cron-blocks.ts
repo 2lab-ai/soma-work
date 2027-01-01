@@ -113,7 +113,7 @@ function currentModelValue(job: CronJob): string {
 function targetOptions(): { text: { type: 'plain_text'; text: string }; value: string }[] {
   return [
     { text: { type: 'plain_text' as const, text: '채널 새 메시지' }, value: 'channel' },
-    { text: { type: 'plain_text' as const, text: '스레드 답글' }, value: 'thread' },
+    { text: { type: 'plain_text' as const, text: '스레드 답글 — 글만' }, value: 'thread' },
     { text: { type: 'plain_text' as const, text: '오너에게 DM — 글만' }, value: 'dm' },
   ];
 }
@@ -138,7 +138,7 @@ function describeTargetShort(job: CronJob): string {
   const target = job.target ?? 'channel';
   if (target === 'channel') return `채널(<#${job.channel}>)`;
   if (target === 'dm') return 'DM(오너) — 프롬프트 글만, 실행 안 함';
-  return `스레드(<#${job.channel}> ts:${job.threadTs ?? '?'})`;
+  return `스레드(<#${job.channel}> ts:${job.threadTs ?? '?'}) — 프롬프트 글만, 실행 안 함`;
 }
 
 /**

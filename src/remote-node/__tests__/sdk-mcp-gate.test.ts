@@ -11,6 +11,7 @@ import { z } from 'zod';
 import type { NodeTurnPolicy } from '../../agent-runtime/node-placement';
 import { evaluateToolPolicy, type ToolPolicyContext } from '../../agent-runtime/policy/tool-policy';
 import { CallClearance, TURN_ENDED_MESSAGE } from '../call-clearance';
+import { FileBridge } from '../file-bridge';
 import { type GateTransport, gateSdkMcpServers, type NodeFiles, UNASKED_PROMPT_MESSAGE } from '../sdk-mcp-gate';
 
 const PROMPT_TOOL = 'mcp__permission-prompt__permission_prompt';
@@ -332,6 +333,22 @@ describe('one of the main side’s own servers on a node turn', () => {
     clearance.clear(TOOL, NODE_ARGS);
     const answer = await deliver(side, 'tools/call', { name: 'send_file', arguments: NODE_ARGS });
     expect(JSON.stringify(answer)).toContain('Blocked: /node/work/a.txt is not inside');
+    expect(runs).toHaveLength(0);
+  });
+
+  it('a file named by something that is no path does not reach the server: it could name this host’s', async () => {
+    const files = new FileBridge({
+      workDir: '/node/work',
+      alive: () => true,
+      read: async () => {
+        throw new Error('not asked');
+      },
+    });
+    const { side, runs } = await connectOne('slack-mcp', 'post_channel_message', { files });
+    const args = { channel: 'C1', text_file: ['/node/work/a.txt'] };
+    clearance.clear('mcp__slack-mcp__post_channel_message', args);
+    const answer = await deliver(side, 'tools/call', { name: 'post_channel_message', arguments: args });
+    expect(JSON.stringify(answer)).toContain('Blocked: text_file');
     expect(runs).toHaveLength(0);
   });
 
