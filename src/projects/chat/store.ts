@@ -48,6 +48,8 @@ export interface ChatSuggestion {
   taskId?: string;
   /** The person's post it comes from, and its words: they go along. */
   rootPostId: string;
+  /** All the posts these are the words of: what goes with them has gone where it is started. */
+  posts?: string[];
   words: string;
   files?: string[];
   state: 'open' | 'starting' | 'started';
@@ -478,6 +480,17 @@ export class ChatStore {
    * The end of the running turn: its post, the posts it answered, the events it told and what it cost, in one write.
    * False when it is not the turn that runs: of a late end only the cost counts.
    */
+  /** What a running turn has read of private tasks. Its end may never be written: the next try must know it. */
+  noteReads(turnId: string, about: readonly string[]): void {
+    const { turn } = this.read();
+    if (turn?.id !== turnId || !turn.postIds.length) return;
+    this.change((next) => {
+      for (const post of next.posts) {
+        if (turn.postIds.includes(post.id)) post.about = [...new Set([...(post.about ?? []), ...about])];
+      }
+    });
+  }
+
   endTurn(turnId: string, end: TurnEnd): boolean {
     const runs = this.read().turn?.id === turnId;
     if (!runs && !end.usage) return false;

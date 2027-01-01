@@ -57,6 +57,10 @@ export interface TurnScope {
   reported: readonly string[];
   /** Told of every tool the turn uses, for whoever waits for its answer. */
   using?(tool: string): void;
+  /** It was stopped, or its project was put away: it gives nothing any more. */
+  over?(): boolean;
+  /** The private tasks it has read so far: kept before it has their words, for the try after one that is cut off. */
+  reads?(about: readonly string[]): void;
 }
 
 type Answer = { text: string; isError?: true };
@@ -92,6 +96,7 @@ export class TurnTools {
   /** The tasks it met: only these become links. */
   readonly met = new Set<string>();
   readonly refs: ChatTaskRef[] = [];
+  private kept = 0;
   private giving: Promise<unknown> = Promise.resolve();
   readonly suggestions: ChatSuggestion[] = [];
   /** It ran into a limit of the host's. */
@@ -284,14 +289,19 @@ export class TurnTools {
     return `Given already for this message: ${before.map((order) => `“${order.title}”`).join(', ')}. Only if this is other work, call again with \`other_work: true\`.`;
   }
 
-  /** One after the other: where one goes decides what the next one may say. */
-  private give(input: Parameters<TurnTools['giveNow']>[0]): Promise<Answer> {
-    const given = this.giving.then(() => this.giveNow(input));
+  /**
+   * One after the other: where one goes decides what the next one may say. All that is asked before one is given is asked
+   * when its turn comes, also whether the reply still goes on.
+   */
+  private inLine(give: () => Promise<Answer>): Promise<Answer> {
+    const given = this.giving.then(() =>
+      this.scope.over?.() ? refuse('This reply was stopped. Nothing was sent.') : give(),
+    );
     this.giving = given.catch(() => undefined);
     return given;
   }
 
-  private async giveNow(input: {
+  private async give(input: {
     task?: ProjectTaskView;
     title: string;
     context?: string;
@@ -384,6 +394,7 @@ export class TurnTools {
     }
     const own = { text: part.text, postId: post.id, whole: part.whole };
     if (saidPrivate(`${part.under}\n${part.text}`)) return { why: SAYS_PRIVATE };
+    if (part.bare) return { why: ITS_HEADING };
     if (!part.whole) return own;
     // A private task was given of the same message, in this turn or an earlier one: a part of it is for that one.
     const tasks = this.scope.host.board(this.scope.project).tasks;
@@ -464,6 +475,7 @@ export class TurnTools {
         context: this.nameless(item.context).slice(0, CONTEXT_MAX),
         ...(task ? { taskId: task.taskId } : {}),
         rootPostId: said?.postIds[0] ?? order?.rootPostId ?? '',
+        ...(said || order ? { posts: said?.postIds ?? order?.posts ?? [order?.rootPostId ?? ''] } : {}),
         words: said?.words ?? order?.words ?? '',
         ...(files?.length ? { files } : {}),
         state: 'open',
@@ -527,7 +539,11 @@ export class TurnTools {
       run: async (args) => {
         this.scope.using?.(name);
         try {
-          return await run(args as z.infer<z.ZodObject<T>>);
+          const answer = await run(args as z.infer<z.ZodObject<T>>);
+          const read = [...this.about, ...this.unnamed, ...this.unmade];
+          if (read.length > this.kept) this.scope.reads?.(read);
+          this.kept = read.length;
+          return answer;
         } catch (error) {
           logger.error('A tool of a project’s chat failed', { projectId: this.scope.project.id, tool: name, error });
           return refuse('This did not work now. Tell the person so.');
@@ -570,24 +586,26 @@ export class TurnTools {
         'Start a new task for work no task has. Look with list_tasks first. Call it once for each piece of work.',
         { title, context, after_task: afterTask, other_work: otherWork },
         (args) =>
-          this.give({
-            title: args.title,
-            context: args.context,
-            afterTask: args.after_task,
-            otherWork: args.other_work,
-          }),
+          this.inLine(() =>
+            this.give({
+              title: args.title,
+              context: args.context,
+              afterTask: args.after_task,
+              otherWork: args.other_work,
+            }),
+          ),
       ),
       define(
         'instruct_task',
         'Go on in a task that is there, running, resting or over. One that is over is opened again.',
         { task: z.string(), context, words, all_of_it: allOfIt, after_task: afterTask, other_work: otherWork },
-        (args) => this.instruct(args),
+        (args) => this.inLine(() => this.instruct(args)),
       ),
       define(
         'pass_answer',
         'Send what the person wrote here, word for word, as the answer to the question a task asks now.',
         { task: z.string(), words, all_of_it: allOfIt },
-        ({ task, words: part, all_of_it }) => this.passAnswer(task, part, all_of_it),
+        ({ task, words: part, all_of_it }) => this.inLine(() => this.passAnswer(task, part, all_of_it)),
       ),
       define(
         'suggest_tasks',
@@ -637,6 +655,8 @@ const ALL_OF_IT =
   'This is the whole message, and it has several sentences. Send only those that are for this task. If all of them are, and nothing in it is for the private work, call again with `all_of_it: true`.';
 const SAYS_PRIVATE =
   'These words say themselves that something is private. Send only what is for this task; if nothing else is, tell the person to write it in that task.';
+const ITS_HEADING =
+  'These words stand under a heading, which may say whom they are for. Copy the heading with them, from there on without a gap.';
 const NO_TASK = 'This project has no such task that the person can see. `list_tasks` names those there are.';
 /** What a memory item the chat saved names as its source. */
 export const CHAT_SOURCE = 'chat';

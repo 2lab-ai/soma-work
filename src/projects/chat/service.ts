@@ -245,8 +245,8 @@ export class ProjectChats {
           : await desk.give(project, {
               runId: `press:${suggestion.id}`,
               rootPostId: suggestion.id,
-              // Whose words it has: the messages it came from are known to have gone there.
-              ...(known.post.answers?.length ? { posts: known.post.answers } : {}),
+              // The messages it has the words of are known to have gone there.
+              ...(suggestion.posts?.length ? { posts: suggestion.posts } : {}),
               words: suggestion.words,
               userId,
               lang: currentDisplayLang(),
@@ -611,6 +611,8 @@ export class ProjectChats {
         live.growing = { ...live.growing, text: '', doing: tool };
         host.growing(project.id);
       },
+      over: () => signal.aborted || this.live.get(project.id) !== live,
+      reads: (about) => chat.noteReads(turn.id, about),
       ...(turn.kind === 'person'
         ? {
             said: {

@@ -150,12 +150,13 @@ const lettersOf = (text: string): string[] => {
 
 /**
  * The part of what a person wrote that has these words, as they wrote it; undefined when it is not theirs. `cut`: it is,
- * but not in whole sentences or lines, which could turn what it says around ("do not merge" without its end).
+ * but not in whole sentences or lines, which could turn what it says around ("do not merge" without its end). `under`: the
+ * headings over it; `bare`: it needs the last of them, which may say whom it is for.
  */
 export function partOf(
   said: string,
   words: string,
-): { text: string; whole: boolean; under: string } | 'cut' | undefined {
+): { text: string; whole: boolean; under: string; bare: boolean } | 'cut' | undefined {
   // Compared in one spelling of its letters, given back in theirs.
   const letters = lettersOf(said);
   const all = letters.map((each) => each.normalize('NFC')).join('');
@@ -179,8 +180,11 @@ export function partOf(
       const before = all.slice(0, index);
       const after = all.slice(index + text.length);
       if (endsHere(before, text) && endsHere(text, after)) {
-        const under = headingsOver(before, text);
-        return { text: original(index, index + text.length), whole: text === all.trim(), under };
+        const over = headingsOver(before, text);
+        const under = over.join('\n');
+        const last = over[over.length - 1];
+        const bare = !!last && !FOR_ALL.test(last) && text.split('\n', 1)[0].search(ANY_HEADING) < 0;
+        return { text: original(index, index + text.length), whole: text === all.trim(), under, bare };
       }
       cut = true;
     }
@@ -188,24 +192,50 @@ export function partOf(
   return cut ? 'cut' : undefined;
 }
 
-/** A line that says what the ones below it are: “Private:”, “## Private”, “**Private**”. */
-const HEADING = /^[ \t]*(#{1,6}[ \t].*|\*\*.+\*\*[:：]?|.*[:：][*_]*)[ \t]*$/gm;
+/** A line that says what the ones below it are: “Private:”, “**Private**”; and with a rank: “## Private”. */
+const LABEL = /^[ \t]*(\*\*.+\*\*[:：]?|[^#\s].*[:：][*_]*)[ \t]*$/gm;
+const RANKED = /^ {0,3}(#{1,6})[ \t].*$/;
+const ANY_HEADING = new RegExp(`${RANKED.source}|${LABEL.source}`);
+/** What stands under one of these is for everyone. */
+const FOR_ALL = /^[\s#*]*(public|for everyone|공개|전체 공개)[\s*]*[:：]?[\s*]*$/i;
 
-/** The headings a part stands under, also over an empty line. Rather one too many than one too few. */
-function headingsOver(before: string, text: string): string {
-  const blocks = before.split(/\n[ \t]*\n/);
+/** The headings a part stands under, the nearest last, also over empty lines. Rather one too many than one too few. */
+function headingsOver(before: string, text: string): string[] {
+  // Those with a rank hold until one of the same or a higher rank.
+  const ranked: { rank: number; line: string }[] = [];
+  const close = (rank: number): void => {
+    while (ranked.length && ranked[ranked.length - 1].rank >= rank) ranked.pop();
+  };
+  let section: string[] = [];
+  for (const line of before.split('\n')) {
+    const rank = line.match(RANKED)?.[1].length;
+    if (!rank) {
+      section.push(line);
+      continue;
+    }
+    close(rank);
+    ranked.push({ rank, line });
+    section = [];
+  }
+  const own = text.split('\n', 1)[0].match(RANKED)?.[1].length;
+  if (own) close(own);
+  return [...ranked.map(({ line }) => line), ...(own ? [] : labelsOver(section.join('\n'), text))];
+}
+
+/** … and those without one, in their section. */
+function labelsOver(before: string, text: string): string[] {
   const found: string[] = [];
   let own = true;
-  for (const block of blocks.reverse()) {
-    const headings = block.match(HEADING) ?? [];
-    const only = headings.length > 0 && !block.replace(HEADING, '').trim();
+  for (const block of before.split(/\n[ \t]*\n/).reverse()) {
+    const labels = block.match(LABEL) ?? [];
+    const only = labels.length > 0 && !block.replace(LABEL, '').trim();
     // Over these there was one already: what comes before it is another section.
     if (!own && found.length && !only) break;
     // Its lines are under it; after an empty line that is so for a list that goes on.
-    if (own || only || /^\s*([-*•]|\d+[.)])\s/.test(text)) found.push(...headings);
+    if (own || only || /^\s*([-*•]|\d+[.)])\s/.test(text)) found.unshift(...labels);
     own = false;
   }
-  return found.join('\n');
+  return found;
 }
 
 /**
@@ -237,7 +267,7 @@ export const severalSentences = (text: string): boolean => /(\n|[。！？]|[.!?
 
 /** Words by which people say themselves that something is not for everyone. */
 const SAID_PRIVATE =
-  /비공개|비밀(?!번호)|기밀|대외비|\b(private(ly)?|confidential|secret(ly)?|off[\s-]+the[\s-]+record|DMs?)\b/i;
+  /비공개|비밀(?!번호)|기밀|대외비|(전달|공유|공개|말)하지\s*마|\b(private(ly)?|confidential|secret(ly)?|off[\s-]+the[\s-]+record|DMs?|(do not|don['’]?t) (forward|share|pass))\b/i;
 export const saidPrivate = (text: string): boolean => SAID_PRIVATE.test(text.normalize('NFC'));
 
 /** The same words again are the same order, however they are spaced. */

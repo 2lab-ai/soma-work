@@ -539,6 +539,46 @@ describe('what is written while it answers is not lost (O22)', () => {
     expect(last().answers).toHaveLength(2);
   });
 
+  it('what stood in line behind another order is not given any more once the reply is stopped', async () => {
+    let first = (_sent: OrderSent) => {};
+    startTask = () => new Promise((resolve) => (first = resolve));
+    const why: string[] = [];
+    script = async ({ call }) => {
+      const both = ['A', 'B'].map((name) => call('start_task', { title: name, context: '' }));
+      for (const each of await Promise.all(both)) if (each.why) why.push(each.why);
+      return 'ok';
+    };
+    await say('do A and B');
+    chats.stop(project.id, chats.chat(project.id).read().turn?.id ?? '');
+    startTask = undefined;
+    first({ state: 'refused', message: 'no' });
+    await settle(LOOK_AGAIN_MS);
+    expect(chats.chat(project.id).read().orders).toHaveLength(1);
+    expect(why).toHaveLength(2);
+    expect(arrived).toEqual([]);
+  });
+
+  it('an answer that stood in line is not given to the question that came instead', async () => {
+    put('a');
+    let first = (_sent: OrderSent) => {};
+    startTask = () => new Promise((resolve) => (first = resolve));
+    waits.set('a', { kind: 'question', id: 'q1', text: 'Which colour?', at: Date.now() - 1 });
+    let answer: { ok?: boolean; why?: string } = {};
+    script = async ({ call }) => {
+      const started = call('start_task', { title: 'B', context: '' });
+      const passed = call('pass_answer', { task: 'a' });
+      await Promise.resolve();
+      waits.set('a', { kind: 'question', id: 'q1', text: 'Which size?', at: Date.now() + 1000 });
+      first({ state: 'sent', taskId: 'b' });
+      await started;
+      answer = await passed;
+      return 'ok';
+    };
+    await say('Blue.');
+    expect(answer.why).toContain('after the person wrote');
+    expect(arrived).toEqual([]);
+  });
+
   it('a stopped reply stays as far as it got', async () => {
     script = ({ signal, write }) =>
       new Promise((resolve) => {
@@ -1269,6 +1309,9 @@ describe('private tasks (O17, S12)', () => {
       ['the heading over them says so', { words: '- We sell in May.' }, 'private'],
       ['the heading over their list says so, with a line between', { words: '- It costs five.' }, 'private'],
       ['a heading in another form says so', { words: '- We hire Kim.' }, 'private'],
+      ['the heading over a part of its section says so', { words: '- Our offer is $9m.' }, 'private'],
+      ['the line over them says not to pass it on', { words: '계약 금액은 5억 원입니다.' }, 'private'],
+      ['they leave out the heading over them', { words: '- It stays with us.' }, 'heading'],
       ['they leave out a condition after a dash', { words: 'Send “Approved.”' }, 'whole sentences'],
       ['they leave out what is said of a quote in Korean', { words: '이렇게 보내: "승인됨."' }, 'whole sentences'],
       ['they say so with hyphens', { words: 'Off-the-record: we sell.' }, 'private'],
@@ -1286,6 +1329,10 @@ describe('private tasks (O17, S12)', () => {
         May: 'Private:\n- Nobody knows yet.\n- We sell in May.\n\nPaint it blue.',
         'Off-the': 'Off-the-record: we sell. Paint it blue.',
         'It costs': 'Private:\n\n- It costs five.\n\nPublic:\n\n- Paint it blue.',
+        offer:
+          '## Private\nFor leadership only.\n\n### Negotiations:\n- Our offer is $9m.\n\n## Site\n- Paint it blue.',
+        계약: '다음 내용은 전달하지 마세요:\n계약 금액은 5억 원입니다.\n\n색은 파랑입니다.',
+        'stays with': 'Only for you:\n- It stays with us.\n\nPaint it blue.',
         Kim: '## Confidential\n\n- We hire Kim.\n\n## Site\n\n- Paint it blue.',
         '“Approved': 'Send “Approved.” — only after legal signs off.',
         승인됨: '이렇게 보내: "승인됨." 라고, 법무가 끝난 뒤에만.',
@@ -1303,6 +1350,13 @@ describe('private tasks (O17, S12)', () => {
 
     it.each(['- Paint it blue.', '- Add a footer.'])('a line under a heading for all: %s', async (words) => {
       const both = 'Private:\n\n- It costs five.\n\nPublic:\n- Paint it blue.\n- Add a footer.';
+      expect((await calls('instruct_task', { task: 'open', context: '', words }, {}, both)).ok).toBe(true);
+      expect(arrived.map(({ order }) => order.words)).toEqual([words]);
+    });
+
+    it('a section with its heading, beside one that is private', async () => {
+      const both = '## Private\nFor leadership only.\n\n### Offer\n- It is $9m.\n\n## Site\n- Paint it blue.';
+      const words = '## Site\n- Paint it blue.';
       expect((await calls('instruct_task', { task: 'open', context: '', words }, {}, both)).ok).toBe(true);
       expect(arrived.map(({ order }) => order.words)).toEqual([words]);
     });
@@ -1352,6 +1406,64 @@ describe('private tasks (O17, S12)', () => {
       await settle(LOOK_AGAIN_MS);
       expect(next.why).toContain('private task');
       expect(arrived).toEqual([]);
+    });
+
+    it('nor when the bot went down after the first try had read it', async () => {
+      script = ({ call }) => call('read_task', { task: 'secret' }).then(() => new Promise(() => {}));
+      await say(WORDS);
+      expect(posts()[0].about).toEqual(['secret']);
+      let next: { why?: string } = {};
+      script = async ({ call }) => {
+        next = await call('instruct_task', { task: 'open', context: '' });
+        return 'ok';
+      };
+      await killAndRestart();
+      await settle(LOOK_AGAIN_MS);
+      expect(next.why).toContain('private task');
+      expect(arrived).toEqual([]);
+    });
+
+    it('nor when a private channel was meant that could not know what had been read', async () => {
+      put('dm', { channelId: 'D0OWNER' });
+      placeOf = () => CLOSED;
+      let answer: { why?: string } = {};
+      script = async ({ call }) => {
+        await call('read_task', { task: 'dm' });
+        await call('start_task', { title: 'Hush', context: '' });
+        answer = await call('instruct_task', { task: 'open', context: '', words: WORDS, all_of_it: true });
+        return 'ok';
+      };
+      await say(WORDS);
+      expect(answer.why).toContain('private task');
+      expect(arrived).toEqual([]);
+    });
+
+    it('nor when a suggestion under the report of a public task took it to the private one', async () => {
+      put('other');
+      script = async ({ call }) => {
+        await call('read_task', { task: 'secret' });
+        await call('instruct_task', { task: 'open', context: '', words: 'Paint the login page blue.' });
+        throw new Error('the model is away');
+      };
+      const id = chats.say(project, { userId: OWNER, text: WORDS })?.post.id as string;
+      await settle(LOOK_AGAIN_MS);
+      script = async ({ call }) => {
+        await call('suggest_tasks', { items: [{ title: 'Go on', context: '', task: 'secret', after_task: 'open' }] });
+        return 'Shall I?';
+      };
+      await ended('open');
+      await settle(NEWS_QUIET_MS);
+      const suggestion = written().flatMap((post) => post.suggestions ?? [])[0];
+      await chats.start(project, suggestion.id, OWNER);
+      let next: { why?: string } = {};
+      script = async ({ call }) => {
+        next = await call('instruct_task', { task: 'other', context: '', words: WORDS, all_of_it: true });
+        return 'ok';
+      };
+      chats.sayAgain(project.id, id);
+      await settle(LOOK_AGAIN_MS);
+      expect(next.why).toContain('private task');
+      expect(arrived.map(({ order }) => order.taskId)).toEqual(['open', 'secret']);
     });
 
     it('nor when a pressed suggestion took it to the private one', async () => {
