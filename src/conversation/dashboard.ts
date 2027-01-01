@@ -177,6 +177,8 @@ import {
   followInstruction,
   instructionStagesOf,
   noteInstructionStage,
+  instructionStageOf,
+  instructionUnderWay,
 } from './instruction-progress';
 import { type ComposerMenuWhere, type ComposerTriggerRow, composerTriggers } from './composer-menus';
 import { buildCronEditPatch, cronJobDetail } from './cron-edit';
@@ -2276,6 +2278,18 @@ async function inTurn<T>(number: string, run: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Taken out of a line by a person. An answer that is kept for a request sent again does not know of it. */
+function takenOut(key: string, ref: string): boolean {
+  const row = _followupHandler?.view(key)?.items.find((each) => each.message.dashboardClientRef === ref);
+  // A task that closes cancels its rows too, also those the model had already.
+  if (row && isFollowupDelivered(row)) return false;
+  return row?.state === 'cancelled' || getActiveUserTaskQueue()?.queue.tookOut(key, ref) === true;
+}
+
+function refuseIfTakenOut(key: string, ref: string): void {
+  if (takenOut(key, ref)) throw new InstructionRefusedError(409, '대기열에서 뺀 지시라 다시 보내지 않았습니다');
+}
+
 /** What became of an instruction that has arrived before under this number, or undefined: it is new. */
 async function sentAlready(
   key: string,
@@ -2290,16 +2304,15 @@ async function sentAlready(
     return { ok: true, pendingApproval: true };
   }
   const line = getActiveUserTaskQueue()?.queue;
-  if (line?.tookOut(key, ref)) throw new InstructionRefusedError(409, '대기열에서 뺀 지시라 다시 보내지 않았습니다');
+  refuseIfTakenOut(key, ref);
   // Its turn is on the way: it has left the line, and the conversation does not have it yet.
-  const stage = instructionStagesOf(key).find((each) => each.ref === ref)?.stage;
+  const stage = instructionStageOf(key, ref);
   if (stage === 'answered' || hasAnswered(session, { ref, by: sender })) return { ok: true, answer: 'thread' };
   // The model never had it, though it is on record: it goes again.
   if (stage === 'not-delivered') return undefined;
   if (stage && ON_ITS_WAY.has(stage) && (stage !== 'queued' || line?.waitsAs(key, ref) !== false)) return { ok: true };
   const waits = _followupHandler?.view(key)?.items ?? [];
   const item = waits.find((each) => each.message.dashboardClientRef === ref);
-  if (item?.state === 'cancelled') throw new InstructionRefusedError(409, '대기열에서 뺀 지시라 다시 보내지 않았습니다');
   if (item || line?.waitsAs(key, ref)) return { ok: true };
   const id = session.conversationId;
   const turns = id ? (await getConversation(id))?.turns : undefined;
@@ -4062,18 +4075,23 @@ export function turnOf(sessionKey: string): number | undefined {
 export function heldSendsOf(
   sessionKey: string,
   userId: string,
-): { ref: string; state: 'asked' | 'approved' | 'refused' | 'lost' | 'answered'; decidedAt?: number }[] {
-  const held = userId ? (_instructionApprovals?.sendsOf?.(sessionKey, userId) ?? []) : [];
-  if (!held.length) return held;
+): { ref: string; state: 'asked' | 'approved' | 'refused' | 'lost' | 'cancelled' | 'answered'; decidedAt?: number }[] {
+  const asked = userId ? (_instructionApprovals?.sendsOf?.(sessionKey, userId) ?? []) : [];
+  if (!asked.length) return asked;
+  // Held a second time under the same number: what waits now counts, else what was said last.
+  const byRef = new Map<string, (typeof asked)[number]>();
+  for (const each of asked) if (byRef.get(each.ref)?.state !== 'asked') byRef.set(each.ref, each);
+  const held = [...byRef.values()];
   // Let in, and then nothing kept it, or a command took it and answered in the thread.
-  const stages = new Map(instructionStagesOf(sessionKey).map(({ ref, stage }) => [ref, stage]));
-  const cameTo = { refused: 'lost', answered: 'answered' } as const;
+  const cameTo = { refused: 'lost', 'not-delivered': 'lost', answered: 'answered' } as const;
   const session = getAllSessions().get(sessionKey);
   return held.map((each) => {
-    const stage = hasAnswered(session, { ref: each.ref, by: userId }) ? 'answered' : stages.get(each.ref);
-    return each.state === 'approved' && (stage === 'refused' || stage === 'answered')
-      ? { ...each, state: cameTo[stage] }
-      : each;
+    const stage = hasAnswered(session, { ref: each.ref, by: userId }) ? 'answered' : instructionStageOf(sessionKey, each.ref);
+    if (each.state !== 'approved') return each;
+    if (stage === 'refused' || stage === 'not-delivered' || stage === 'answered') return { ...each, state: cameTo[stage] };
+    if (takenOut(sessionKey, each.ref)) return { ...each, state: 'cancelled' };
+    // It still runs, a command that Slack keeps waiting for one: on its way as at the moment of the yes.
+    return instructionUnderWay(sessionKey, each.ref) ? { ...each, decidedAt: Date.now() } : each;
   });
 }
 
@@ -6428,6 +6446,7 @@ export async function registerDashboardRoutes(
       try {
         // The refusals are asked inside the one run: an instruction that went in is not refused when it is sent again.
         const send = () => (ref ? inTurn(JSON.stringify([sender, originalKey, ref]), instruct) : instruct());
+        if (ref && requestId) refuseIfTakenOut(originalKey, ref);
         reply.send(await (requestId ? _onceCommands([sender ?? '', originalKey, requestId], send) : send()));
       } catch (error) {
         if (error instanceof InstructionRefusedError) {
@@ -24721,7 +24740,7 @@ function wlEntryOf(st, e) {
   var x = { id: String(seq) };
   if (typeof e.ts === 'number' && isFinite(e.ts)) x.at = e.ts;
   var rewound = st && st.rewinds ? rewoundBy(st.rewinds, Number(e.ts)) : null;
-  var text = String(e.text || '');
+  var text = String(e.text || '') + (e.chatQuote ? ' · 프로젝트 채팅에서 “' + e.chatQuote + '”' : '');
   var tool = e.tool ? String(e.tool) : '';
   if (kind === 'permission') {
     // SSOT 2026-11-02 T1 — a person's answer to a permission prompt: a badge naming the

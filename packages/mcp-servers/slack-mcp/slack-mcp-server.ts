@@ -11,13 +11,15 @@
  *   - send_file: Upload a file to the current Slack thread
  *   - send_media: Upload media (image/audio/video) to the current Slack thread
  *   - send_link: Post a URL the session serves or published to the current Slack thread
+ *   - get_channel_messages, post_channel_message, update_channel_message, and channel + thread_ts on send_file /
+ *     send_media: a cron job's turn only, in the channels its owner declared on the job (#1584, `helpers/output-channel.ts`)
  *
  * What send_file / send_media / send_link send is recorded by the daemon as the
  * session's artifacts (the dashboard's 산출물) — src/conversation/artifact-capture.ts.
  *
  * Settings (from McpConfigBuilder; one server per turn, in the bot's process):
  *   - SLACK_BOT_TOKEN: Bot token for Slack API calls
- *   - SLACK_MCP_CONTEXT: JSON { channel, threadTs, mentionTs }
+ *   - SLACK_MCP_CONTEXT: JSON { channel, threadTs, mentionTs, output? }
  *   - SOMA_ARTIFACT_INDEX: the session's artifact index (read only) — an upload's version (#1074)
  *   - SOMA_DISPLAY_LANG: `ko` | `en` — the language of the version line in an upload's comment
  *   - SOMA_DOWNLOAD_DIR: where download_thread_file saves (the speaker's uploads directory); else the OS temp dir
@@ -25,7 +27,7 @@
  *   - SOMA_UPLOAD_EXTRA_ROOTS: JSON array of roots an admin may upload from beside /tmp (its uploads directory)
  */
 
-import { retryPolicies, WebClient } from '@slack/web-api';
+import { ErrorCode, retryPolicies, WebClient, type WebClientOptions } from '@slack/web-api';
 import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
 import type {
   McpServerEnv,
@@ -59,9 +61,15 @@ import {
 } from './helpers/file-validator.js';
 import { type LinkClient, postLink, validateLinkUrl } from './helpers/link.js';
 import { formatSingleMessage } from './helpers/message-formatter.js';
+import {
+  OutputChannels,
+  type PostChannelArgs,
+  type ReadChannelArgs,
+  type UpdateChannelArgs,
+} from './helpers/output-channel.js';
 import { fetchMessagesAfter, fetchMessagesBefore, fetchThreadSlice, getTotalCount } from './helpers/thread-fetcher.js';
 import { saveBody, type Upload, uploadFile } from './helpers/transfer.js';
-import type { GetThreadMessagesResult, SlackMcpContext, SlackMcpHost, ThreadOutputPort } from './types.js';
+import type { GetThreadMessagesResult, JobOutput, SlackMcpContext, SlackMcpHost, ThreadOutputPort } from './types.js';
 
 // ── Constants ────────────────────────────────────────────
 
@@ -108,21 +116,49 @@ const ARTIFACT_KEY_NOTE = [
 const ARTIFACT_KEY_PARAM =
   'Optional. Names the artifact this file is a version of (e.g. "weekly-report", "pr-1074-body"). The same key = the next version of it.';
 
+const BLOCKS_NOTE = 'Block Kit blocks that only show something (max 50): no buttons, no inputs';
+
+/** #1584 — where else an upload of a cron job's turn may go. */
+const UPLOAD_TARGET = {
+  channel: {
+    type: 'string',
+    description:
+      "One of this cron job's output channels: the file goes there instead of your own thread. Needs thread_ts.",
+  },
+  thread_ts: {
+    type: 'string',
+    description: 'With channel: the ts of the message this bot posted there (post_channel_message returned it).',
+  },
+};
+
+interface UploadTarget {
+  channel: string;
+  threadTs: string;
+  /** #1584 — an output channel: puts the file there, once, if the job may still use the channel by then. */
+  shareThere?: <T>(share: () => Promise<T>) => Promise<T>;
+}
+
 // ── Server ───────────────────────────────────────────────
 
-export type { SlackMcpHost, ThreadOutputPort } from './types.js';
+export type { JobOutput, SlackMcpContext, SlackMcpHost, ThreadOutputPort } from './types.js';
 
 export class SlackMcpServer extends BaseMcpServer {
   /** #1074 — one upload of a key at a time, and the versions this server sent before the daemon records them. */
   private readonly uploadVersions = new UploadVersions();
   private slack: WebClient;
+  /** Sends a request once, never again by itself (`OutputChannels.post`). */
+  private poster: WebClient;
   private token: string;
   private context: SlackMcpContext;
   private readonly threadOutput: ThreadOutputPort | undefined;
+  /** #1584 — what the cron job whose work this turn does may do now; undefined on any other turn. */
+  private readonly jobOutput: SlackMcpHost['jobOutput'];
+  private readonly names = new Map<string, string>();
 
   constructor(env: McpServerEnv, host: SlackMcpHost = {}) {
     super('slack-mcp', env, '4.0.0');
     this.threadOutput = host.threadOutput;
+    this.jobOutput = host.jobOutput;
 
     const token = this.env.SLACK_BOT_TOKEN;
     if (!token) {
@@ -134,15 +170,23 @@ export class SlackMcpServer extends BaseMcpServer {
       throw new Error('SLACK_MCP_CONTEXT is required');
     }
 
+    const requestInterceptor: WebClientOptions['requestInterceptor'] = (request) => {
+      const signal = callSignal.getStore();
+      // The client tries again after any error but a TypeError: a call that is over must not go on for minutes.
+      if (signal?.aborted) throw new TypeError('The call was cancelled');
+      return Object.assign(request, { signal });
+    };
     this.slack = new WebClient(token, {
       ...SLACK_CLIENT_OPTIONS,
       retryConfig: retryPolicies.fiveRetriesInFiveMinutes,
-      requestInterceptor: (request) => {
-        const signal = callSignal.getStore();
-        // The client tries again after any error but a TypeError: a call that is over must not go on for minutes.
-        if (signal?.aborted) throw new TypeError('The call was cancelled');
-        return Object.assign(request, { signal });
-      },
+      requestInterceptor,
+    });
+    this.poster = new WebClient(token, {
+      ...SLACK_CLIENT_OPTIONS,
+      retryConfig: { retries: 0 },
+      // A rate limit is a plain no, told apart from an answer that did not come.
+      rejectRateLimitedCalls: true,
+      requestInterceptor,
     });
     this.token = token;
     try {
@@ -162,6 +206,7 @@ export class SlackMcpServer extends BaseMcpServer {
   }
 
   defineTools(): ToolDefinition[] {
+    const uploadTarget = this.jobOutput ? UPLOAD_TARGET : {};
     return [
       {
         name: 'get_thread_messages',
@@ -262,6 +307,7 @@ export class SlackMcpServer extends BaseMcpServer {
             },
             thread: { type: 'string', description: 'Which thread to upload to: "work" (default) or "source"' },
             artifact_key: { type: 'string', description: ARTIFACT_KEY_PARAM },
+            ...uploadTarget,
           },
           required: ['file_path'],
         },
@@ -288,6 +334,7 @@ export class SlackMcpServer extends BaseMcpServer {
             initial_comment: { type: 'string', description: 'Message posted alongside the media' },
             thread: { type: 'string', description: 'Which thread to upload to: "work" (default) or "source"' },
             artifact_key: { type: 'string', description: ARTIFACT_KEY_PARAM },
+            ...uploadTarget,
           },
           required: ['file_path'],
         },
@@ -319,6 +366,88 @@ export class SlackMcpServer extends BaseMcpServer {
           required: ['url'],
         },
       },
+      ...(this.jobOutput ? this.channelTools(this.jobOutput()) : []),
+    ];
+  }
+
+  /** #1584 — a cron job's turn: how it reads and posts in the channels its owner declared on the job. */
+  private channelTools(now: JobOutput | undefined): ToolDefinition[] {
+    const where = !now
+      ? 'This cron job may not use any channel now.'
+      : now.channels.length > 0
+        ? `Output channels of this cron job (${now.job}): ${now.channels.join(', ')}.`
+        : `This cron job (${now.job}) has no output channel yet: its owner types "cron output ${now.job} <#channel>" in Slack first.`;
+    const channel = { type: 'string', description: "Channel ID: one of this cron job's output channels" };
+    return [
+      {
+        name: 'get_channel_messages',
+        description: [
+          'Read messages of a channel this cron job reports to (or of one thread in it), oldest first, with the real',
+          "names of the people. Use it to see what was said there, and whether today's report is already up before you",
+          'post it (include_metadata). next_cursor reads on. In a channel it gives the page BEFORE this one (older',
+          'messages, again oldest first: put them in front), in a thread the page after it.',
+          'has_more without next_cursor: ask again, in a channel with latest = the first ts here, in a thread with oldest = the last.',
+          where,
+        ].join('\n'),
+        inputSchema: {
+          type: 'object' as const,
+          properties: {
+            channel,
+            thread_ts: { type: 'string', description: 'Read this thread of the channel instead of the channel itself' },
+            oldest: { type: 'string', description: 'Only messages after this time (Unix seconds, or a message ts)' },
+            latest: { type: 'string', description: 'Only messages before this time (Unix seconds, or a message ts)' },
+            limit: { type: 'number', description: 'Messages per page (default: 50, max: 200)' },
+            cursor: { type: 'string', description: 'next_cursor of the page before' },
+            include_metadata: { type: 'boolean', description: "Also each message's metadata (the marker you posted)" },
+            include_blocks: { type: 'boolean', description: "Also each message's Block Kit blocks" },
+          },
+          required: ['channel'],
+        },
+      },
+      {
+        name: 'post_channel_message',
+        description: [
+          'Post as the bot in a channel this cron job reports to: a new message, or with thread_ts a reply under a',
+          'message this bot posted there. Returns its ts and permalink; files go under it with send_file / send_media',
+          '(channel + thread_ts). This is the way to post a report outside your own thread: never look for a bot token.',
+          'Links are not unfurled. For your own thread use send_thread_message.',
+          where,
+        ].join('\n'),
+        inputSchema: {
+          type: 'object' as const,
+          properties: {
+            channel,
+            text: {
+              type: 'string',
+              description:
+                'Slack mrkdwn, sent as written (*bold*, _italic_, <url|label>). With blocks: the notification.',
+            },
+            blocks: { type: 'array', items: { type: 'object' }, description: BLOCKS_NOTE },
+            metadata: {
+              type: 'object',
+              description:
+                'Message metadata { event_type, event_payload }: a marker get_channel_messages can find again, e.g. the date of a daily report',
+            },
+            thread_ts: { type: 'string', description: 'Reply under this message (one this bot posted in the channel)' },
+          },
+          required: ['channel', 'text'],
+        },
+      },
+      {
+        name: 'update_channel_message',
+        description:
+          'Change a message this cron job posted in a channel this cron job reports to (a report that says how far the work is). Give text and blocks as they should be now: without blocks it shows its text alone.',
+        inputSchema: {
+          type: 'object' as const,
+          properties: {
+            channel,
+            ts: { type: 'string', description: 'The ts post_channel_message returned' },
+            text: { type: 'string', description: 'Slack mrkdwn, as in post_channel_message' },
+            blocks: { type: 'array', items: { type: 'object' }, description: BLOCKS_NOTE },
+          },
+          required: ['channel', 'ts', 'text'],
+        },
+      },
     ];
   }
 
@@ -340,6 +469,16 @@ export class SlackMcpServer extends BaseMcpServer {
         return await this.handleSendMedia(args as any);
       case 'send_link':
         return await this.handleSendLink(args as any);
+      case 'get_channel_messages':
+        return this.answer(await this.outputChannels(name).read(args as ReadChannelArgs));
+      case 'post_channel_message':
+        return await this.handlePostChannelMessage(args as PostChannelArgs);
+      case 'update_channel_message':
+        // This thread's messages are the host's (the card's header, its question).
+        if (args.channel === this.context.channel && args.ts === this.context.threadTs) {
+          throw new Error('That is the top of your own thread: it is not yours to change');
+        }
+        return this.answer(await this.outputChannels(name).update(args as UpdateChannelArgs));
       default:
         throw new Error(`Unknown tool: ${name}`);
     }
@@ -352,7 +491,10 @@ export class SlackMcpServer extends BaseMcpServer {
     this.logger.failure(toolName, error);
 
     const slackErrorCode = (error as any)?.data?.error as string | undefined;
-    const isRateLimited = (error as any)?.status === 429 || slackErrorCode === 'ratelimited';
+    // A client that does not wait out a rate limit itself (`poster`) says how long it is.
+    const waitSeconds = (error as any)?.code === ErrorCode.RateLimitedError ? (error as any).retryAfter : undefined;
+    const isRateLimited =
+      waitSeconds !== undefined || (error as any)?.status === 429 || slackErrorCode === 'ratelimited';
     const isAuthError = slackErrorCode === 'invalid_auth' || slackErrorCode === 'not_authed';
     const message = error instanceof Error ? error.message : String(error);
 
@@ -364,7 +506,9 @@ export class SlackMcpServer extends BaseMcpServer {
             error: message,
             ...(slackErrorCode ? { slack_error: slackErrorCode } : {}),
             retryable: isRateLimited,
+            ...(waitSeconds !== undefined ? { retry_after_seconds: waitSeconds } : {}),
             ...(isAuthError ? { hint: 'Bot token may be invalid or expired' } : {}),
+            ...(slackErrorCode === 'not_in_channel' ? { hint: 'Someone must invite the bot to that channel' } : {}),
           }),
         },
       ],
@@ -395,6 +539,49 @@ export class SlackMcpServer extends BaseMcpServer {
     }
     // default: work thread
     return { channel: this.context.channel, threadTs: this.context.threadTs };
+  }
+
+  // ── a cron job's output channels (#1584) ─────────────
+
+  private answer(reply: object): ToolResult {
+    return { content: [{ type: 'text' as const, text: JSON.stringify(reply, null, 2) }] };
+  }
+
+  /** The job's channels; a turn that does no job's work has none, whatever it calls. */
+  private outputChannels(tool: string): OutputChannels {
+    if (!this.jobOutput) throw new Error(`${tool}: only a cron job's turn posts outside its own thread`);
+    return new OutputChannels(this.slack, this.poster, this.jobOutput, this.names);
+  }
+
+  private async handlePostChannelMessage(args: PostChannelArgs): Promise<ToolResult> {
+    // What is said in this thread goes through the host: its place in the line, the conversation's record.
+    if (args.channel === this.context.channel && args.thread_ts === this.context.threadTs) {
+      throw new Error('That is your own thread: use send_thread_message');
+    }
+    const reply = await this.outputChannels('post_channel_message').post(args);
+    this.logger.info('Posted to an output channel', {
+      job: this.jobOutput?.()?.job,
+      channel: reply.channel,
+      ts: reply.ts,
+    });
+    return this.answer(reply);
+  }
+
+  /** Where an upload goes: this session's thread, or under the bot's own message in an output channel. */
+  private async resolveUpload(args: { thread?: string; channel?: string; thread_ts?: string }): Promise<UploadTarget> {
+    if (args.channel === undefined && args.thread_ts === undefined) return this.resolveThread(args.thread);
+    if (args.thread !== undefined) throw new Error('Give either thread, or channel with thread_ts');
+    // This thread by its address is this thread: its line, its versions, the card's artifacts.
+    if (args.channel === this.context.channel && args.thread_ts === this.context.threadTs) return this.resolveThread();
+    const outputs = this.outputChannels('An upload with channel or thread_ts');
+    const channel = await outputs.open(args.channel);
+    if (!args.thread_ts) throw new Error('thread_ts is required with channel: post_channel_message first, then its ts');
+    const threadTs = await outputs.ownThread(channel, args.thread_ts);
+    const shareThere: UploadTarget['shareThere'] = async (share) => {
+      await outputs.open(channel);
+      return outputs.once(share, threadTs);
+    };
+    return { channel, threadTs, shareThere };
   }
 
   // ── get_thread_messages ──────────────────────────────
@@ -630,7 +817,19 @@ export class SlackMcpServer extends BaseMcpServer {
     artifactKey: unknown,
     initialComment: string | undefined,
     uploadArgs: Upload,
+    shareThere?: UploadTarget['shareThere'],
   ): Promise<{ version: UploadVersion | null; uploadedFile: any }> {
+    if (shareThere) {
+      // A file for another channel is no artifact of this card, so no version of one.
+      if (initialComment) uploadArgs.initial_comment = initialComment;
+      const bytes = this.slack.files;
+      const files = {
+        getUploadURLExternal: bytes.getUploadURLExternal.bind(bytes),
+        completeUploadExternal: this.poster.files.completeUploadExternal.bind(this.poster.files),
+      };
+      const uploadedFile = await uploadFile({ files }, file, uploadArgs, callSignal.getStore(), shareThere);
+      return { version: null, uploadedFile };
+    }
     return this.uploadVersions.serialize(uploadKey(displayName, artifactKey), async () => {
       const version = await this.uploadVersion(file, displayName, artifactKey);
       const comment = commentWithVersion(version?.note ?? '', initialComment);
@@ -670,14 +869,16 @@ export class SlackMcpServer extends BaseMcpServer {
     initial_comment?: string;
     url?: string;
     thread?: string;
+    channel?: string;
+    thread_ts?: string;
     artifact_key?: string;
   }): Promise<ToolResult> {
+    const resolved = await this.resolveUpload(args);
     // A non-admin's file is uploaded from a snapshot the bot took of the file it checked, never re-read by path.
     const roots = uploadRoots(this.env);
     const { resolvedPath, size, cleanup } = await validateFilePath(args.file_path, roots.own, roots.extra);
     try {
       const displayName = args.filename || path.basename(resolvedPath);
-      const resolved = this.resolveThread(args.thread);
       // Checked before the upload, so a bad URL uploads nothing.
       const url = args.url !== undefined && args.url !== '' ? validateLinkUrl(args.url) : undefined;
       this.logger.info('Uploading file', {
@@ -699,6 +900,7 @@ export class SlackMcpServer extends BaseMcpServer {
         args.artifact_key,
         args.initial_comment,
         uploadArgs,
+        resolved.shareThere,
       );
 
       if (!uploadedFile?.id) {
@@ -720,6 +922,7 @@ export class SlackMcpServer extends BaseMcpServer {
               permalink: uploadedFile.permalink || '',
               channel: resolved.channel,
               thread_ts: resolved.threadTs,
+              ...(resolved.shareThere ? { elsewhere: true } : {}),
               ...versionFields(version),
             }),
           },
@@ -739,14 +942,16 @@ export class SlackMcpServer extends BaseMcpServer {
     alt_text?: string;
     initial_comment?: string;
     thread?: string;
+    channel?: string;
+    thread_ts?: string;
     artifact_key?: string;
   }): Promise<ToolResult> {
+    const resolved = await this.resolveUpload(args);
     // A non-admin's file is uploaded from a snapshot the bot took of the file it checked, never re-read by path.
     const roots = uploadRoots(this.env);
     const { resolvedPath, size, cleanup } = await validateFilePath(args.file_path, roots.own, roots.extra);
     try {
       const displayName = args.filename || path.basename(resolvedPath);
-      const resolved = this.resolveThread(args.thread);
 
       const ext = path.extname(resolvedPath).toLowerCase().slice(1);
       if (!ALLOWED_MEDIA_EXTENSIONS.has(ext)) {
@@ -775,6 +980,7 @@ export class SlackMcpServer extends BaseMcpServer {
         args.artifact_key,
         args.initial_comment,
         uploadArgs,
+        resolved.shareThere,
       );
 
       if (!uploadedFile?.id) {
@@ -796,6 +1002,7 @@ export class SlackMcpServer extends BaseMcpServer {
               permalink: uploadedFile.permalink || '',
               channel: resolved.channel,
               thread_ts: resolved.threadTs,
+              ...(resolved.shareThere ? { elsewhere: true } : {}),
               ...versionFields(version),
             }),
           },

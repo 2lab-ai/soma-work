@@ -135,6 +135,6 @@ describe('#854 — every door a Slack event comes in by drops the host-only fiel
   it('W6 — the assistant-thread door (app.assistant → handleMessage) strips them as EventRouter does', () => {
     const handler = fs.readFileSync(path.join(__dirname, '..', 'slack-handler.ts'), 'utf8');
     const door = section('createAssistantContainer({', '}),', handler);
-    expect(door).toMatch(/handleMessage: \(event, say\) => this\.handleMessage\(withoutHostOnlyFields\(event\), say\)/);
+    expect(door).toMatch(/handleMessage: \(event, say\) => this\.handleMessage\(saidInSlack\(event\), say\)/);
   });
 });

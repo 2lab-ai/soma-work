@@ -15,7 +15,7 @@
  * The action handler enforces this; the blocks only carry addressing.
  */
 
-import { type CronJob, describeCronPrecheck } from 'somalib/cron/cron-storage';
+import { type CronJob, describeCronPrecheck, MAX_OUTPUT_CHANNELS, outputChannelsOf } from 'somalib/cron/cron-storage';
 import { AVAILABLE_MODELS } from '../user-settings-store';
 import { userMention } from './user-mention';
 
@@ -140,6 +140,13 @@ function describeTargetShort(job: CronJob): string {
  * change: every dropdown mutation re-renders the card, so the new value MUST
  * be visible here as text (initial_option alone is too subtle to notice).
  */
+/** The jobs file is edited by hand too, and a section takes 3,000 characters. */
+function outputChannelMentions(channels: string[]): string {
+  const shown = channels.slice(0, MAX_OUTPUT_CHANNELS).map((c) => `<#${c}>`);
+  const rest = channels.length - shown.length;
+  return `${shown.join(', ')}${rest > 0 ? ` 외 ${rest}개` : ''}`;
+}
+
 function jobSection(job: CronJob, showOwner: boolean): Record<string, any> {
   const ownerStr = showOwner ? ` · owner ${userMention(job.owner)}` : '';
   // The last real fire. lastRunMinute is the dedup key, which a precheck skip also advances.
@@ -149,6 +156,9 @@ function jobSection(job: CronJob, showOwner: boolean): Record<string, any> {
   // Who else may pull the ▶ trigger. Silent when nobody was granted, so the
   // usual card is unchanged — and auditable the moment a grant exists.
   const allow = job.runAllowlist?.length ? `\n실행 허용: ${job.runAllowlist.map((u) => `<@${u}>`).join(', ')}` : '';
+  // #1584 — where else its turn may post; set by `cron output`, so shown only once it is.
+  const channels = outputChannelsOf(job.outputChannels);
+  const outputs = channels ? `\n게시 채널: ${outputChannelMentions(channels)}` : '';
   // Set only in the jobs file on the host — read-only here, no button changes it.
   const precheckLine = describeCronPrecheck(job.precheck);
   const precheck = precheckLine ? `\n사전 검사 (호스트 설정): \`${precheckLine}\`` : '';
@@ -161,7 +171,7 @@ function jobSection(job: CronJob, showOwner: boolean): Record<string, any> {
     type: 'section',
     text: {
       type: 'mrkdwn',
-      text: `*${job.name}*${ownerStr} · \`${job.expression}\` · last: ${last}\n${settings}${allow}${precheck}${condition}\n↳ _${prompt}_`,
+      text: `*${job.name}*${ownerStr} · \`${job.expression}\` · last: ${last}\n${settings}${outputs}${allow}${precheck}${condition}\n↳ _${prompt}_`,
     },
   };
 }

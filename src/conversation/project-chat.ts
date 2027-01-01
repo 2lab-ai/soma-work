@@ -20,6 +20,7 @@ import { newTaskRefusal } from '../projects/access';
 import { byNumber, type ProjectTaskView } from '../projects/board';
 import { seesPost, seesTask } from '../projects/chat/access';
 import { getProjectChats } from '../projects/chat/active';
+import { POST_ASKS_MS } from '../projects/chat/approvals';
 import type { ProjectChats } from '../projects/chat/service';
 import { type ChatPost, type ChatTaskRef, permissionsAsked } from '../projects/chat/store';
 import { type Project, projectVault } from '../projects/vault';
@@ -62,10 +63,20 @@ function postJson(see: Seeing, post: ChatPost, old: boolean) {
   const { userId, state, error, files, cut, answers } = post;
   const tasks = post.tasks?.filter((ref) => refSeen(see, ref));
   const suggestions = post.suggestions?.filter(({ taskId }) => !taskId || refSeen(see, { taskId }));
-  // What a “go ahead” after this post can mean: the host shows it, whatever the post says of it, while it is open.
-  const waits = permissionsAsked(post)
+  // What a “go ahead” after this post can mean: the host shows it, whatever the post says of it, while that is so.
+  const asks = !old && Date.now() - post.at <= POST_ASKS_MS;
+  const inParts = (text: string) =>
+    text
+      .split(' · ')
+      .map((part) => t(part))
+      .join(' · ');
+  const waits = (asks ? permissionsAsked(post) : [])
     .filter(({ taskId, id }) => refSeen(see, { taskId }) && see.stillWaits(taskId, id))
-    .map(({ taskId, text, card, at }) => ({ taskId, ...(card ? { card } : { text: t(text) }), ...(at ? { at } : {}) }));
+    .map(({ taskId, text, card, at }) => ({
+      taskId,
+      ...(card ? { card } : { text: inParts(text) }),
+      ...(at ? { at } : {}),
+    }));
   return {
     id: post.id,
     at: post.at,
@@ -77,6 +88,7 @@ function postJson(see: Seeing, post: ChatPost, old: boolean) {
     // The page's own copy of what it sent goes when this comes.
     ...(post.requestId && userId === see.viewer.userId ? { requestId: post.requestId } : {}),
     ...(error ? { error } : {}),
+    ...(post.holdsUp ? { holdsUp: true as const } : {}),
     ...(files?.length ? { files } : {}),
     ...(answers?.length ? { answers } : {}),
     ...(cut ? { cut } : {}),

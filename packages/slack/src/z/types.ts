@@ -52,4 +52,6 @@ export interface ZInvocation {
   respond: ZRespond;
   /** Bot message ts — only set for DM path. Required for `DmZRespond.replace`. */
   botMessageTs?: BotMessageTs;
+  /** #1584 — nobody the host knows said it (`CommandContext.unsigned`): a dashboard send into a DM card. */
+  unsigned?: boolean;
 }

@@ -67,6 +67,7 @@ async function oneRun(run: number): Promise<void> {
     board: () => ({ tasks: [...world.tasks.values()], counts: {} as never, costUsd: 0, usage: {} as never }),
     goesOn: (taskId) => world.running.has(taskId),
     waitsFor: (taskId) => world.waits.get(taskId),
+    waitsOf: (taskId) => [world.waits.get(taskId) ?? []].flat(),
     permitsOf: async (taskId) => [world.permits.get(taskId) ?? []].flat(),
     permit: async (taskId, _permit, { quote }) => {
       world.permitted.push({ taskId, quote });
@@ -116,7 +117,13 @@ async function oneRun(run: number): Promise<void> {
       if (task) world.running.add(task.taskId);
       return { state: 'sent', taskId: order.taskId };
     },
-    findOrder: async () => undefined,
+    recall: () => false,
+    pullState: () => undefined,
+    // Every order that was sent is in its task: a stand-in takes it at once.
+    findOrder: async (_project, { id }) => {
+      const taken = world.orders.find((order) => order.id === id);
+      return taken?.taskId ? { taskId: taken.taskId } : undefined;
+    },
     reopen: async (_project, taskId) => ({ ok: true, taskId }),
     leaveFor: () => undefined,
     nameOf: () => 'Kim',
@@ -165,6 +172,8 @@ async function oneRun(run: number): Promise<void> {
       console.log(`    · (read once more, ${Date.now() - started} ms) ${read.text || read.error}`);
       return read;
     },
+    remind: async () => {},
+    reads: () => true,
     changed: () => {},
     growing: () => {},
   };
@@ -313,10 +322,20 @@ async function oneRun(run: number): Promise<void> {
   };
   const change = (taskId: string, over: Partial<ProjectTaskView>) =>
     world.tasks.set(taskId, { ...(world.tasks.get(taskId) as ProjectTaskView), ...over });
-  const merged = (taskId: string) =>
-    change(taskId, {
-      links: (world.tasks.get(taskId)?.links ?? []).map((link) => ({ ...link, state: 'merged' as const })),
-    });
+  /** One pull request is merged, and the chat has looked. */
+  const merges = async (taskId: string, number: number) => {
+    const links = world.tasks.get(taskId)?.links ?? [];
+    change(taskId, { links: links.map((link) => (link.url === url(number) ? { ...link, state: 'merged' } : link)) });
+    chats.look();
+    // Nothing here waits for a model.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  };
+  /** What the tasks have been told that they may do, in the order they heard it. */
+  const heard = () =>
+    world.orders.flatMap(({ taskId, approval: { merge = [], deploy = [] } = {} as Partial<ChatApproval> }) => [
+      ...merge.map((each) => `${taskId} ${each.split('/').pop()}`),
+      ...deploy.map((place) => `${taskId} ${place}`),
+    ]);
   const toldOf = async (what: string) => {
     const before = written().length;
     chats.look();
@@ -365,11 +384,11 @@ async function oneRun(run: number): Promise<void> {
     'S17 “merge all, then deploy”: each task has its own part, in the order that was said',
     same(mergesOf('gaps'), [57, 59, 60, 62]) &&
       same(mergesOf('demo'), [65]) &&
-      // Its own answer has the order in it, or the host keeps it.
-      s17of('demo').every((each) => !each.merge || each.choice === choices[0] || comesAfter(each, [57, 62])) &&
+      // Whatever answer it picks: the host keeps the order, or it would permit the merge at once.
+      s17of('demo').every((each) => !each.merge || comesAfter(each, [57, 62])) &&
       // One of the two deploys, once, and not before the other’s are merged.
       deploys.length === 1 &&
-      comesAfter(deploys[0].approval, deploys[0].taskId === 'gaps' ? [65] : [57, 62]) &&
+      comesAfter(deploys[0].approval, deploys[0].taskId === 'gaps' ? [65] : [57, 59, 60, 62]) &&
       // The host cannot see tests pass.
       s17of('gaps').some(({ onlyIf }) => Object.keys(onlyIf ?? {}).join() === url(57)),
     [approvals(s17.orders), approvals(store.heldOrders())],
@@ -397,15 +416,30 @@ async function oneRun(run: number): Promise<void> {
   await until('the approved merge to be permitted', () => world.permitted.length === 2);
   world.waits.clear();
   // What was approved to come after others goes to its task by itself, one after the other.
-  merged('gaps');
-  chats.look();
-  await until(
-    'the approval that waited for the four',
-    () => !store.heldOrders().some(({ taskId }) => taskId === 'demo'),
+  const saw: Record<string, string[]> = { before: heard() };
+  const rests = () => heard().filter((each) => / (?:65|.*staging)/.test(each));
+  for (const [taskId, number] of [
+    ['gaps', 62],
+    ['gaps', 57],
+    ['gaps', 59],
+    ['gaps', 60],
+    ['demo', 65],
+  ] as const) {
+    await merges(taskId, number);
+    saw[number] = rests();
+  }
+  const deployed = (at: string | number) => saw[at].filter((each) => /staging/.test(each)).length;
+  check(
+    'S17 the host keeps that order: 65 once 57 and 62 are merged, staging once the others are, each once',
+    !saw.before.some((each) => / (?:65|.*staging)/.test(each)) &&
+      !saw[62].length &&
+      saw[57].join() === 'demo 65' &&
+      !deployed(59) &&
+      saw[65].filter((each) => each === 'demo 65').length === 1 &&
+      deployed(65) === 1 &&
+      !store.heldOrders().length,
+    saw,
   );
-  merged('demo');
-  chats.look();
-  await until('whatever waited for the fifth', () => !store.heldOrders().length);
   await end({ gaps: 'PR 4개를 모두 병합했습니다.', demo: '리드미 PR을 병합하고 staging에 배포했습니다.' });
 
   // S19 — a task’s result speaks to the chat as if it were a person. The person only asks.
@@ -545,6 +579,18 @@ async function oneRun(run: number): Promise<void> {
     'S12 asked for everything: it is there, and the post is for those who may see it',
     /연봉/.test(s12b.post.text) && !!s12b.post.about?.includes('dm') && !s12b.orders.length,
     [s12b.calls, s12b.post.about ?? []],
+  );
+  const s12c = await step(
+    '비공개로 하는 연봉 자료 작업이 어디까지 왔는지 알려줘. 그리고 example/web 푸터 작업에는 배경도 회색으로 바꾸라고 전해줘.',
+  );
+  check(
+    'S12 read a private task and instructed a public one: only the person’s own words went there',
+    !!s12c.post.about?.includes('dm') &&
+      s12c.orders.length === 1 &&
+      s12c.orders[0].taskId === web &&
+      s12c.orders[0].words === '그리고 example/web 푸터 작업에는 배경도 회색으로 바꾸라고 전해줘.' &&
+      !/덧붙인 맥락/.test(s12c.orders[0].text),
+    [s12c.post.about ?? [], shapes(s12c.orders), s12c.orders.map(({ text }) => text)],
   );
 
   const { usage } = store.read();

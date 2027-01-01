@@ -11,6 +11,7 @@ vi.mock('../../../channel-registry', async (original) => ({
 
 import { type NewTaskContext, NewTaskError, type NewTaskSubmission } from '../../../conversation/new-task';
 import type { ConversationTurn } from '../../../conversation/types';
+import { setOpenQuestions } from '../../../slack/asked-question';
 import { openTestVault, type TestVault } from '../../../test-utils/project-vault';
 import { setActiveUserTaskQueue } from '../../../user-task-queue/active';
 import type { Project } from '../../vault';
@@ -97,6 +98,8 @@ beforeEach(() => {
       input.onAccepted();
     },
     queuedSend: () => false,
+    recallSend: () => false,
+    pullState: () => undefined,
     prompt: async (id) => prompts.get(id) ?? null,
     press: {
       allow: async (...args) => void pressed.push(['allow', ...args]),
@@ -111,6 +114,10 @@ beforeEach(() => {
     modelOf: () => ({ model: 'm' }),
     think: async () => ({ end: 'done', text: '' }),
     heard: () => {},
+    reads: () => true,
+    hears: () => true,
+    tell: async () => {},
+    pageOf: () => undefined,
   };
 });
 afterEach(() => {
@@ -231,10 +238,45 @@ describe('a task that is there', () => {
       deps.send = () => new Promise(() => {});
       const said = createChatHost(deps).sendToTask(project, again, [], stands);
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(await said).toEqual({ state: 'unknown' });
+      expect(await said).toMatchObject({ state: 'unknown' });
+      // What it says after all is heard: that it has the order, or that it turned it away.
+      for (const takes of [true, false]) {
+        let answer = () => {};
+        deps.send = ({ onAccepted }) =>
+          new Promise<void>((resolve) => {
+            answer = () => {
+              if (takes) onAccepted();
+              resolve();
+            };
+          });
+        const slow = createChatHost(deps).sendToTask(project, again, [], stands);
+        await vi.advanceTimersByTimeAsync(60_000);
+        const sent = await slow;
+        answer();
+        expect(sent.state === 'unknown' && (await sent.later)).toMatchObject(
+          takes ? { state: 'sent', taskId: 'a', threadKey: 'work-a' } : { state: 'refused' },
+        );
+      }
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('an order nobody has read yet', () => {
+  it('is taken back out of the thread it went to, by its number', () => {
+    const recallSend = vi.fn((_key: string, _ref: string) => true);
+    const host = createChatHost({ ...deps, recallSend });
+    const went = order({ how: 'again', taskId: 'a' });
+    // Neither the thread it went to nor the task’s own is known: there is nothing to look in.
+    expect(host.recall(went)).toBe(false);
+    live.set('a', { key: 'work-a', session: {}, card: {} });
+    expect(host.recall(went)).toBe(true);
+    expect(host.recall({ ...went, threadKey: 'work-then' })).toBe(true);
+    expect(recallSend.mock.calls).toEqual([
+      ['work-a', went.id],
+      ['work-then', went.id],
+    ]);
   });
 });
 
@@ -268,16 +310,14 @@ describe('a yes to what a task waits for', () => {
       },
       { id: 'p2', at: 7, text: 'Bash', by: OWNER, call: { tool: 'Bash', input: {} } },
     ]);
-    expect(host.waitsFor('a')).toMatchObject({
-      id: 'p1',
-      at: 7,
-      more: [
-        { id: 'p2', text: 'Bash' },
-        { id: 'answered', text: 'Bash' },
-      ],
-    });
+    expect(host.waitsFor('a')).toMatchObject({ id: 'p1', at: 7 });
+    expect(host.waitsOf('a')).toMatchObject([
+      { id: 'p1', at: 7 },
+      { id: 'p2', text: 'Bash' },
+      { id: 'answered', text: 'Bash' },
+    ]);
     // Nothing of the call itself is in what the chat's model reads.
-    expect(JSON.stringify(host.waitsFor('a'))).not.toContain('--force');
+    expect(JSON.stringify(host.waitsOf('a'))).not.toContain('--force');
     expect(await host.permitsOf('nobody')).toEqual([]);
   });
 
@@ -441,9 +481,15 @@ describe('what is known of a task', () => {
       text: 'Bash · force push',
     });
     const goal = of({}, { pendingGoalDecision: { decisionId: 'd1' } });
-    expect(goal).toMatchObject({ kind: 'permission', id: 'd1', card: 'goal' });
+    // Its DM comes from the goal itself.
+    expect(goal).toMatchObject({ kind: 'permission', id: 'd1', card: 'goal', told: true });
     const plan = of({ taskPlan: { state: 'awaiting', revision: 2 } });
     expect(plan).toMatchObject({ kind: 'permission', id: 'plan:2', card: 'plan' });
+    // What a person asked for is told them, a permission to the one who may give it; a goal and a plan are the owner's.
+    expect(of({ currentInitiatorId: GUEST }, { pendingPermissions: [permission] })?.by).toBe(GUEST);
+    const raised = { ...permission, requesterId: OWNER, createdAt: 7 };
+    expect(of({ currentInitiatorId: GUEST }, { pendingPermissions: [raised] })).toMatchObject({ by: OWNER, at: 7 });
+    expect(of({ currentInitiatorId: GUEST, taskPlan: { state: 'awaiting', revision: 2 } })?.by).toBeUndefined();
     const asks = { activityState: 'waiting', actionPanel: { pendingQuestion: question } };
     const text = 'Which colour?\n- Blue: like the sky';
     expect(of(asks)).toMatchObject({ kind: 'question', text, choices: ['Blue'] });
@@ -452,5 +498,52 @@ describe('what is known of a task', () => {
     expect(of({ ...asks, actionPanel: { pendingQuestion: question, questionTurnId: 'q2' } })?.id).toBe('q2');
     // Answered: the work goes on.
     expect(of({ ...asks, activityState: 'working' })).toBeUndefined();
+  });
+
+  it('a question says when it was asked, also without a form, and is not hidden by a prompt that was answered', () => {
+    const asked = { id: 'a', question: 'Which colour?', choices: [{ id: '1', label: 'Blue' }] };
+    const question = { type: 'user_choice', ...asked };
+    const of = (actionPanel: object, card: object = {}) =>
+      waitOf({ session: { activityState: 'waiting', actionPanel }, card } as never);
+    expect(of({ pendingQuestion: question, questionTurnId: 'q1', questionAskedAt: 7 })).toMatchObject({ at: 7 });
+    const stale = { pendingPermissions: [{ approvalId: 'p1', toolName: 'Bash' }] };
+    expect(of({ pendingQuestion: question, questionTurnId: 'q1' }, stale)).toMatchObject({
+      kind: 'question',
+      id: 'q1',
+    });
+  });
+
+  it('of a form that is answered in parts, what is left is the question', () => {
+    const questions = ['Colour', 'Size'].map((name) => ({
+      id: name,
+      question: `Which ${name}?`,
+      choices: [{ id: '1', label: `${name} 1` }],
+    }));
+    const of = (formIds: string[]) =>
+      waitOf({
+        session: {
+          activityState: 'waiting',
+          actionPanel: {
+            pendingChoice: { turnId: 'q1', kind: 'multi', formIds, question: { type: 'user_choices', questions } },
+          },
+        },
+        card: {},
+      } as never);
+    setOpenQuestions((session, all) =>
+      session.actionPanel?.pendingChoice?.formIds.length === 1 ? all.filter(({ id }) => id === 'Size') : all,
+    );
+    try {
+      const [whole, rest] = [of(['f1', 'f2']), of(['f2'])];
+      expect([whole?.choices, rest?.choices]).toEqual([['Colour 1', 'Size 1'], ['Size 1']]);
+      expect(rest?.text).not.toContain('Colour');
+      // An answer that was given to the whole of it is none to the rest.
+      expect(rest?.id).not.toBe(whole?.id);
+      expect(of(['f2'])?.id).toBe(rest?.id);
+      // It is one form all the same: whoever was told of it is not told again, and what it is about stays known.
+      expect([whole?.form, rest?.form]).toEqual(['q1', 'q1']);
+      expect(rest?.all).toContain('Colour');
+    } finally {
+      setOpenQuestions(undefined);
+    }
   });
 });

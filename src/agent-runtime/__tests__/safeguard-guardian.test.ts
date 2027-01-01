@@ -12,7 +12,7 @@ import * as fs from 'node:fs';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../claude-code/build-stream-options';
-import { PermissionAdviceBoard, permissionAdviceBoard, resolvePermissionAdvice } from '../policy/permission-advice';
+import { PermissionAdviceBoard, permissionAdviceBoard, settlePermissionPrompt } from '../policy/permission-advice';
 import { LlmSafetyClassifier, type SafetyClassifier } from '../policy/safety-classifier';
 
 const BLOCK =
@@ -47,7 +47,9 @@ describe('LlmSafetyClassifier: a guardian call the safeguards blocked', () => {
   });
 
   it('reports nothing for an ordinary reply', async () => {
-    const verdict = await new LlmSafetyClassifier(async () => '{"verdict":"ask","reason":"broad"}').classify(req);
+    const verdict = await new LlmSafetyClassifier(async () => '{"recommendation":"deny","reason":"broad"}').classify(
+      req,
+    );
     expect(verdict.safeguardFlag).toBeUndefined();
   });
 });
@@ -158,8 +160,12 @@ describe('policy hook: the guardian blocked by the safeguards', () => {
 describe('permission advice: the guardian blocked by the safeguards', () => {
   it('reports the flag for the session and leaves the prompt without advice', async () => {
     const onSafeguardFlag = vi.fn();
-    const advice = await resolvePermissionAdvice({
-      board: new PermissionAdviceBoard(),
+    const board = new PermissionAdviceBoard();
+    board.pass('S1', 'toolu_1', 'Bash', { command: 'rm -rf ./build' }, { by: 'policy' });
+    const settled = await settlePermissionPrompt({
+      board,
+      mode: 'auto',
+      toolUseId: 'toolu_1',
       scope: 'S1',
       toolName: 'Bash',
       input: { command: 'rm -rf ./build' },
@@ -169,7 +175,7 @@ describe('permission advice: the guardian blocked by the safeguards', () => {
       },
       onSafeguardFlag,
     });
-    expect(advice).toBeNull();
+    expect(settled).toMatchObject({ decision: 'ask', advice: null });
     expect(onSafeguardFlag).toHaveBeenCalledWith(expect.objectContaining(FLAG));
   });
 });

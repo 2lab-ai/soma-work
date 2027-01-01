@@ -13,11 +13,12 @@ import { offeredNewTaskModels } from '../../../conversation/new-task-provider';
 import { InstructionApprovals, setInstructionApprovals } from '../../../instruction-approval';
 import { openTestVault, type TestVault } from '../../../test-utils/project-vault';
 import { userSettingsStore } from '../../../user-settings-store';
+import { setActiveUserTaskQueue } from '../../../user-task-queue/active';
 import type { Project } from '../../vault';
 import { setProjectChats } from '../active';
 import type { ProjectChats } from '../service';
 import type { ChatPost } from '../store';
-import { leaveFor, modelOf, press, tellProjectChat } from '../wire';
+import { hears, leaveFor, modelOf, outOfLine, press, tellProjectChat } from '../wire';
 
 const OWNER = 'U0OWNER1';
 const GUEST = 'U0GUEST1';
@@ -89,7 +90,9 @@ describe('a yes said in the chat (O26)', () => {
     const session = { conversationId: 'c1', channelId: 'C1', ownerId: OWNER, activityState: 'idle' };
     setDashboardSessionAccessor(() => new Map([['k', session]]) as never);
     const logged: string[] = [];
-    setStreamExecutorProviders({ appendWorkLog: (id, { text }) => void logged.push(`${id} ${text}`) });
+    setStreamExecutorProviders({
+      appendWorkLog: (id, { text, chatQuote }) => void logged.push(`${id} ${text} “${chatQuote}”`),
+    });
     expect(await press.goOn('k', { goalId: 'g1', decisionId: 'd1' }, yes)).toBeUndefined();
     expect(await press.startPlan('k', 2, yes)).toBeUndefined();
     // In whose words it was given stays with the task; for a call the one place that answers prompts sees to it.
@@ -122,6 +125,22 @@ describe('a yes said in the chat (O26)', () => {
   });
 });
 
+describe('an approval that waits in its person’s line', () => {
+  afterEach(() => setActiveUserTaskQueue(undefined));
+
+  it('is taken out of it by its number, while nobody has started it', () => {
+    const entry = (id: string, state: string, dashboardClientRef: string) => ({
+      ...{ id, state, sessionKey: 'k', userId: OWNER, message: { dashboardClientRef } },
+    });
+    const entries = [entry('e1', 'admitted', 'o-1'), entry('e2', 'waiting', 'o-2')];
+    const cancel = vi.fn(() => ({ ok: true }));
+    expect(outOfLine('k', 'o-2')).toBe(false);
+    setActiveUserTaskQueue({ queue: { snapshot: () => ({ entries }), cancel } } as never);
+    expect([outOfLine('k', 'o-1'), outOfLine('other', 'o-2'), outOfLine('k', 'o-2')]).toEqual([false, false, true]);
+    expect(cancel.mock.calls).toEqual([['e2', OWNER]]);
+  });
+});
+
 describe('what the chat thinks with (O19)', () => {
   it('its own model and effort, whatever its tasks start with; else those of whoever asks', () => {
     const mine = userSettingsStore.getUserDefaultModel(OWNER);
@@ -134,6 +153,17 @@ describe('what the chat thinks with (O19)', () => {
     expect(set({ chatModel: other.nickname, chatEffort: 'low' })).toEqual({ model: other.model, effort: 'low' });
     // One that is not offered any more, or an effort it does not know: the chat still answers.
     expect(set({ chatModel: 'gone', chatEffort: 'gone' })).toEqual({ model: mine, effort: 'medium' });
+  });
+});
+
+describe('who gets a DM for what waits', () => {
+  it('everyone who did not switch DMs off', () => {
+    expect(hears(OWNER)).toBe(true);
+    userSettingsStore.patchNotification(OWNER, { slackDm: true });
+    expect(hears(OWNER)).toBe(true);
+    userSettingsStore.patchNotification(OWNER, { slackDm: false });
+    expect(hears(OWNER)).toBe(false);
+    userSettingsStore.patchNotification(OWNER, { slackDm: undefined });
   });
 });
 

@@ -46,6 +46,7 @@ describe('archive → restore keeps the context anchor (L3)', () => {
     session.sessionId = SID;
     session.compactionCount = 0;
     session.contextAnchor = A(7);
+    session.answeredSends = [{ ref: 'pj-0a1b2c', by: OWNER }];
     if (nodePlacement) session.nodePlacement = nodePlacement as never;
     const key = registry.getSessionKey('C1680', thread);
     expect(registry.terminateSession(key)).toBe(true);
@@ -55,6 +56,8 @@ describe('archive → restore keeps the context anchor (L3)', () => {
     expect(registry.restoreArchivedSession(archived!, cwd)).toMatchObject({ ok: true });
     const restored = registry.getSession('C1680', thread)!;
     expect(restored.contextAnchor).toBe(A(7));
+    // Nor does it take a command again that it had.
+    expect(restored.answeredSends).toEqual([{ ref: 'pj-0a1b2c', by: OWNER }]);
     const onChain = activeChainFilter(restored, () => TEXT);
     expect(onChain?.(U(6))).toBe(true);
     expect(onChain?.(U(5))).toBe(false);
@@ -65,6 +68,17 @@ describe('archive → restore keeps the context anchor (L3)', () => {
         readTranscript: () => TEXT,
       }),
     ).toEqual({ ok: false, reason: 'not-in-transcript' });
+  });
+
+  it('#1584: and the cron job whose work went on in the card, for its goal to take up again', () => {
+    const registry = new SessionRegistry();
+    const session = registry.createSession(OWNER, 'Owner', 'C1680', '7.4');
+    session.sessionId = SID;
+    session.cronWork = { job: 'j1', now: false };
+    const key = registry.getSessionKey('C1680', '7.4');
+    expect(registry.terminateSession(key)).toBe(true);
+    registry.restoreArchivedSession(getArchiveStore().latest(key)!, `/tmp/${OWNER}/session_anchor_cron`);
+    expect(registry.getSession('C1680', '7.4')?.cronWork).toEqual({ job: 'j1', now: false });
   });
 
   it('an archived anchor of another conversation is not restored', () => {

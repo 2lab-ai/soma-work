@@ -93,6 +93,7 @@ export class CompactActionHandler {
       await this.ctx.messageHandler(
         {
           user: userId,
+          saidBy: userId,
           channel,
           thread_ts: threadTs,
           ts: body.message?.ts ?? '',

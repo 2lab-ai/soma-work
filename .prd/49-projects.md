@@ -82,7 +82,7 @@ Status: in-progress — 바탕(프로젝트와 메모리, 공개와 허락, 크�
 | 번호 | 요구사항 | 어디서 |
 |---|---|---|
 | A1 | 공개 범위는 셋이다. **작업 진행**(기본: 로그인한 모두가 이름 · 목표 · 작업 · 비용 · 사용량을 본다), **작업 진행과 지침, 메모리**(읽기까지), **나만**(만든 사람과 관리자, 허락받은 사람). 지침과 메모리는 기본으로 만든 사람과 프로젝트 전체를 허락받은 사람만 읽는다 | `Project.share`(`work` · `all` · `owner`, 없으면 `work`) · `access.ts` `seenBy`(`inside` = 지침과 메모리) · `POST /api/projects/:id/share` |
-| A2 | 첫 대시보드 화면이 프로젝트의 진행을 보여 준다 | `dashboard-projects-client.ts`(프로젝트 줄: 내 답 · 검토 · 진행 중 · 허락 요청의 수와 지금 하는 작업) |
+| A2 | 첫 대시보드 화면이 프로젝트의 진행을 보여 준다 | `dashboard-projects-client.ts`(프로젝트 줄: 소유자의 이름과 내 것이면 `(나)`, 내 답 · 검토 · 진행 중 · 허락 요청의 수와 지금 하는 작업) |
 | A3 | 비공개 채널과 DM의 작업은 공개 범위와 상관없이 그 작업을 시킨 사람 · 프로젝트를 만든 사람 · 관리자만 본다. 개수와 사용량도 보이는 작업만 센다 | `project-views.ts` `boardFor` ← `task-visibility.ts` `canViewTask` |
 | A4 | 다른 사람의 지시는 프로젝트를 만든 사람에게 묻고 기다린다: **이 작업만 허용** · **이 프로젝트에서 계속 허용** · **거절**. 새 작업도 같다 | `src/instruction-approval.ts`(`pendingForProject`) · Slack DM `instruction-approval-blocks.ts` · 대시보드 카드 · `POST /api/projects/:id/asks/:ask`. 24시간 |
 | A5 | 허락은 프로젝트에 적고, 다음 지시부터 거둘 수 있다. 프로젝트 하나에만 통하고, 만든 사람의 다른 프로젝트나 다른 작업을 열지 않는다. 일반 작업에서 한 "항상 승인"은 프로젝트를 열지 않는다 | `vault.ts` `Project.guests`(전체) · 기록의 `allowed`(작업 하나) · 판단은 `mayInstruct` 하나 |

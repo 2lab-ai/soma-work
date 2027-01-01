@@ -533,6 +533,11 @@ async function main() {
       modelOf: () => ({ model: model ?? 'none', effort: 'medium' }),
       think: (input) => (model ? runHostToolTurn({ ...input, cwd, prices: { calculateTokenCost } }) : scripted(input)),
       heard: projectChatChanged,
+      // No Slack here.
+      reads: () => true,
+      hears: () => false,
+      tell: async () => {},
+      pageOf: () => undefined,
     }),
     DATA_DIR,
   );

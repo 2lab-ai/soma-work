@@ -43,6 +43,7 @@ registerSkillStore({
 // #771 — the English display catalogs (dashboard pages, Slack text): loading registers them.
 import '@soma/common/i18n-en';
 import { App, LogLevel, SocketModeReceiver } from '@slack/bolt';
+import { runWithDisplayLang } from '@soma/common/i18n';
 import { createCwdReader } from '@soma/common/process-sampler/cwd-reader';
 import { runReadOnly } from '@soma/common/process-sampler/read-only';
 import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
@@ -145,7 +146,11 @@ import {
   setCodeChangesRefresher,
   setCodeChangesSessionOf,
 } from './conversation/code-changes-routes';
-import { noteInstructionStage, setInstructionProgressListener } from './conversation/instruction-progress';
+import {
+  noteInstructionStage,
+  setInstructionProgressListener,
+  whileUnderWay,
+} from './conversation/instruction-progress';
 import { setMailboxRoutesSessionOwner } from './conversation/mailbox-routes';
 import type { NewTaskAttachment } from './conversation/new-task';
 import { createNewTaskProvider, createSlackSteerUploader } from './conversation/new-task-provider';
@@ -311,6 +316,7 @@ import {
 } from './slack/pipeline/stream-executor';
 import {
   enqueueOrActivateGoal,
+  noteGoalSigner,
   restoreGoalState,
   setGoalCapDecisionRetirer,
   snapshotGoalState,
@@ -1270,6 +1276,8 @@ async function start() {
             // #1533 — on a node card, a send with no signed-in actor runs as the owner but is marked `actorUnknown`
             // (no owner's sandbox-off for it); any other card's route context is as before #1533.
             ...(route ? { routeContext: route } : {}),
+            // #1584 — the sender's own words, signed: not the host's, nor an order the project's chat wrote for them.
+            ...(actorUserId && !extra.hostTurn && !extra.projectOrder ? { saidBy: actorUserId } : {}),
           } as any,
           dashboardSay,
         );
@@ -1465,6 +1473,7 @@ async function start() {
     setDashboardNewTaskProvider(newTasks);
 
     // The projects' chats: they start tasks as the new-task composer does, and speak into threads as the panel does.
+    const reminderClient = laneThreadPostClient(config.slack.botToken);
     const projectChats = startProjectChats({
       newTasks,
       send: ({ sessionKey, text, userId, files, order, stillFits, onAccepted }) =>
@@ -1474,6 +1483,14 @@ async function start() {
           stillFits,
         }),
       queuedSend: (sessionKey, clientRef) => slackHandler.queuedSend(sessionKey, clientRef),
+      recallSend: (sessionKey, clientRef) => slackHandler.recallSend(sessionKey, clientRef),
+      tell: (userId, message) =>
+        runWithDisplayLang(userSettingsStore.getUserDisplayLanguage(userId), async () => {
+          const channel = await slackHandler.getSlackApi().openDmChannel(userId);
+          // Not sent again by the client when its answer is lost: it may be there.
+          const { text, blocks } = message() ?? {};
+          return text && reminderClient.chat.postMessage({ channel, text, blocks: blocks as never });
+        }),
     });
 
     // Connect dashboard: real-time task updates
@@ -1804,11 +1821,9 @@ async function start() {
           return { ts: result.ts as string | undefined };
         };
         // Not awaited to its end: the turn runs on; a later held message queues behind it.
-        void slackHandler
-          .handleMessage(event as any, say)
-          .catch((error) =>
-            logger.error('Approved instruction failed to run', { requestId: request.requestId, error }),
-          );
+        void whileUnderWay(request.sessionKey, held.event.dashboardClientRef, () =>
+          slackHandler.handleMessage(event as any, say),
+        ).catch((error) => logger.error('Approved instruction failed to run', { requestId: request.requestId, error }));
       },
       broadcast: () => broadcastSessionUpdate(),
       links: (request) => ({
@@ -1860,6 +1875,7 @@ async function start() {
         actorUserId,
         userSettingsStore.getUserGoalMaxContinuations(actorUserId),
       );
+      noteGoalSigner(opened.goal, actorUserId);
       // A goal already in flight keeps the session: the plan's goal waits behind it (trinity R4, grok P2).
       if (!opened.activated) {
         logger.info('Plan goal queued behind the goal in flight', { position: opened.position });
@@ -2588,7 +2604,7 @@ async function start() {
           // The host's own text, never a command: verbatim skips command routing, so a skill named in the wake is
           // not called again (live 2026-11-16 — the router ran the environment skill a second time). A host turn,
           // never the user's answer.
-          routeContext: { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true },
+          routeContext: { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true, cardWake: 'work' },
         });
       },
       logger,
@@ -2682,7 +2698,7 @@ async function start() {
           text,
           synthetic: true,
           skipDispatch: true,
-          routeContext: { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true },
+          routeContext: { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true, cardWake: 'work' },
         });
       },
       logger,

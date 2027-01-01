@@ -96,18 +96,18 @@ export interface ActionHandlerDelegates {
       label: string,
       question: string,
       userId: string,
-      opts?: { adminMode?: boolean },
+      opts?: DashboardAnswerOptions,
     ): Promise<void>;
     handleMultiChoiceFromDashboard(
       sessionKey: string,
       selections: Record<string, { choiceId: string; label: string }>,
       userId: string,
-      opts?: { adminMode?: boolean },
+      opts?: DashboardAnswerOptions,
     ): Promise<void>;
     handleSubmitRecommendedFromDashboard(
       sessionKey: string,
       userId: string,
-      opts?: { adminMode?: boolean },
+      opts?: DashboardAnswerOptions,
     ): Promise<void>;
     /** #1474 — a typed reply answered the session's question: its forms leave the store, remembered answered. */
     takeAnsweredForms?(sessionKey: string, questionFormIds?: readonly string[]): number;
@@ -225,6 +225,20 @@ const CRON_EDIT_MODAL_CALLBACK_ID = 'cron_edit_modal_submit';
 const USER_SKILL_EDIT_MODAL_CALLBACK_ID = 'user_skill_edit_modal_submit';
 const USER_SKILL_RENAME_MODAL_CALLBACK_ID = 'user_skill_rename_modal_submit';
 const USER_SKILL_DELETE_MODAL_CALLBACK_ID = 'user_skill_delete_modal_submit';
+
+/** Who answers a question from the dashboard. */
+export interface DashboardAnswerOptions {
+  /** Z 2026-11-27 — a signed-in admin in 관리자 모드. */
+  adminMode?: boolean;
+  /** #1584 — the user signed in to answer; without it a viewer token answered, and the answer runs as the owner. */
+  signedIn?: boolean;
+}
+
+/** The options as a last argument, or none when nothing is set. */
+const answerOptions = (opts: DashboardAnswerOptions = {}): [] | [DashboardAnswerOptions] => {
+  const { adminMode, signedIn } = opts;
+  return adminMode || signedIn ? [{ ...(adminMode ? { adminMode } : {}), ...(signedIn ? { signedIn } : {}) }] : [];
+};
 
 /**
  * Slack action/view registration surface. Concrete handlers are supplied by
@@ -628,42 +642,36 @@ export class ActionHandlers {
     this.delegates.registerAuthActions?.(app);
   }
 
-  /** `opts.adminMode` (Z 2026-11-27): a signed-in admin in 관리자 모드 answered — passed on only when set. */
+  /** `opts.adminMode` (Z 2026-11-27): a signed-in admin in 관리자 모드 answered; `opts.signedIn` (#1584) — passed on only when set. */
   async handleDashboardChoiceAnswer(
     sessionKey: string,
     choiceId: string,
     label: string,
     question: string,
     userId: string,
-    opts?: { adminMode?: boolean },
+    opts?: DashboardAnswerOptions,
   ): Promise<void> {
     const handler = this.delegates.choiceHandler;
-    return opts?.adminMode
-      ? handler.handleChoiceFromDashboard(sessionKey, choiceId, label, question, userId, { adminMode: true })
-      : handler.handleChoiceFromDashboard(sessionKey, choiceId, label, question, userId);
+    return handler.handleChoiceFromDashboard(sessionKey, choiceId, label, question, userId, ...answerOptions(opts));
   }
 
   async handleDashboardMultiChoiceAnswer(
     sessionKey: string,
     selections: Record<string, { choiceId: string; label: string }>,
     userId: string,
-    opts?: { adminMode?: boolean },
+    opts?: DashboardAnswerOptions,
   ): Promise<void> {
     const handler = this.delegates.choiceHandler;
-    return opts?.adminMode
-      ? handler.handleMultiChoiceFromDashboard(sessionKey, selections, userId, { adminMode: true })
-      : handler.handleMultiChoiceFromDashboard(sessionKey, selections, userId);
+    return handler.handleMultiChoiceFromDashboard(sessionKey, selections, userId, ...answerOptions(opts));
   }
 
   async handleDashboardSubmitRecommended(
     sessionKey: string,
     userId: string,
-    opts?: { adminMode?: boolean },
+    opts?: DashboardAnswerOptions,
   ): Promise<void> {
     const handler = this.delegates.choiceHandler;
-    return opts?.adminMode
-      ? handler.handleSubmitRecommendedFromDashboard(sessionKey, userId, { adminMode: true })
-      : handler.handleSubmitRecommendedFromDashboard(sessionKey, userId);
+    return handler.handleSubmitRecommendedFromDashboard(sessionKey, userId, ...answerOptions(opts));
   }
 
   /** #1474 — a typed reply answered the session's question: its forms are answered too (see `takeAnsweredForms`). */

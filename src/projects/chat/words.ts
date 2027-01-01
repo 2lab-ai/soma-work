@@ -4,7 +4,8 @@
  */
 
 import { DISPLAY_LANGS, type DisplayLang } from '@soma/common/i18n';
-import type { ChatApproval, ChatOrder, ChatPost } from './store';
+import { isOrderRef } from './order-route';
+import { approvedThings, type ChatApproval, type ChatOrder, type ChatPost } from './store';
 
 /**
  * What the host writes around the words, in the language of whoever they are from. `nothing` stands in place of a part
@@ -173,7 +174,7 @@ export function orderParts(text: string): { words: string; added: string; approv
  * no order of the chat, is a person's own message, whatever they copied into it. One of before has none.
  */
 export const orderOf = (text: string, ref: string | undefined): ReturnType<typeof orderParts> =>
-  ref === undefined || ref.startsWith('o-') ? orderParts(text) : undefined;
+  ref === undefined || isOrderRef(ref) ? orderParts(text) : undefined;
 
 /** What the person said in an order; any other text is all of it. */
 export const saidIn = (text: string, ref?: string): string => orderOf(text, ref)?.words ?? text;
@@ -226,6 +227,84 @@ export const withoutTaskIds = (text: string, ids: Iterable<string>): string =>
 
 /** Said alone: there is nothing to tell the person. */
 export const NOTHING_NEW = 'NOTHING_NEW';
+
+/** The letters as they are written, each with its marks: "é" is one, however it is spelled. */
+const lettersOf = (text: string): string[] => {
+  type Segments = new () => { segment(text: string): Iterable<{ segment: string }> };
+  const { Segmenter } = Intl as unknown as { Segmenter: Segments };
+  return Array.from(new Segmenter().segment(text), ({ segment }) => segment);
+};
+
+/**
+ * The part of what a person wrote that has these words, as they wrote it; undefined when it is not theirs. `cut`: it is,
+ * but not in whole sentences or lines, which could turn what it says around ("do not merge" without its end).
+ */
+export function partOf(
+  said: string,
+  words: string,
+): { text: string; whole: boolean; under: string } | 'cut' | undefined {
+  // Compared in one spelling of its letters, given back in theirs.
+  const letters = lettersOf(said);
+  const all = letters.map((each) => each.normalize('NFC')).join('');
+  const original = (from: number, to: number): string => {
+    let at = 0;
+    return letters
+      .filter((each) => {
+        const start = at;
+        at += each.normalize('NFC').length;
+        return start >= from && start < to;
+      })
+      .join('');
+  };
+  const wanted = words.normalize('NFC').trim();
+  if (!wanted) return undefined;
+  const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let cut = false;
+  // As it was copied, before one that differs in its spaces.
+  for (const pattern of [literal(wanted), wanted.split(/\s+/).map(literal).join('\\s+')]) {
+    for (const { 0: text, index } of all.matchAll(new RegExp(pattern, 'g'))) {
+      const before = all.slice(0, index);
+      const after = all.slice(index + text.length);
+      if (endsHere(before, text) && endsHere(text, after)) {
+        // The lines over it that say what the ones below are: “Private:”.
+        const under = (
+          before
+            .split(/\n\s*\n/)
+            .pop()
+            ?.match(/^.*[:：][ \t]*$/gm) ?? []
+        ).join('\n');
+        return { text: original(index, index + text.length), whole: text === all.trim(), under };
+      }
+      cut = true;
+    }
+  }
+  return cut ? 'cut' : undefined;
+}
+
+/**
+ * Whether a sentence or a line is over between these two. Rather no than yes: what goes on in a small letter, or after a
+ * comma, may say when or for whom, and the stop of a quote inside a sentence, a number ("0.5") or a short form is none.
+ */
+function endsHere(before: string, after: string): boolean {
+  if (!before.trim() || !after.trim()) return true;
+  const gap = `${before.match(/\s*$/)?.[0]}${after.match(/^\s*/)?.[0]}`;
+  if (/\n\s*\n/.test(gap)) return true;
+  if (/^\s*\p{Ll}/u.test(after) || /[,:;、，：；]\s*$/.test(before)) return false;
+  if (gap.includes('\n') || /[。！？]["'”’」』)\]]*\s*$/.test(before)) return true;
+  return gap !== '' && /[.!?…]["'”’)\]]*\s*$/.test(before) && !SHORT_FORM.test(before);
+}
+
+/** The stop of a short form ends no sentence. Rather one sentence too long than half of one. */
+const SHORT_FORM =
+  /(^|[\s("'])([A-Za-z]|e\.g|i\.e|etc|vs|cf|al|nr|mr|mrs|ms|dr|st|approx|ca|resp|incl|excl|pp?|fig|inc|corp|ltd|llc|jr|sr)\.\s*$/i;
+
+/** Whether there is more than one sentence or line in it: then a part of it can be meant for somebody else. */
+export const severalSentences = (text: string): boolean => /(\n|[。！？]|[.!?…]["'”’)\]]*\s)\s*\S/.test(text.trim());
+
+/** Words by which people say themselves that something is not for everyone. */
+const SAID_PRIVATE =
+  /비공개|비밀(?!번호)|기밀|대외비|\b(private(ly)?|confidential|secret(ly)?|off[\s-]+the[\s-]+record|DMs?)\b/i;
+export const saidPrivate = (text: string): boolean => SAID_PRIVATE.test(text.normalize('NFC'));
 
 /** The same words again are the same order, however they are spaced. */
 export const sameWords = (text: string): string => text.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -315,8 +394,8 @@ const givenText = (given: readonly ChatOrder[]): string =>
   [
     'You were interrupted while you answered this. What you had already given to tasks for it, and must not give again:',
     ...given.map(
-      ({ how, approval, title }) =>
-        `- ${how === 'new' ? 'started' : approval ? 'approved in' : 'instructed'} “${title}”`,
+      ({ how, approval, takenBack, title }) =>
+        `- ${how === 'new' ? 'started' : approval ? 'approved in' : takenBack ? 'took an approval back in' : 'instructed'} “${title}”`,
     ),
   ].join('\n');
 
@@ -328,6 +407,21 @@ const heldText = (orders: readonly ChatOrder[]): string =>
       const stands = state === 'held' ? `held until ${approval?.after?.join(', ')} are merged` : 'passed on';
       return `- “${title}”: ${stands}`;
     }),
+  ].join('\n');
+
+/**
+ * What the one who writes had approved, and does not go on for something else they wrote that nobody could read. None: it
+ * is of a private task.
+ */
+const suspendedText = (orders: readonly (ChatOrder | undefined)[]): string =>
+  [
+    'After these approvals of theirs they wrote something that could not be answered and was not sent again. So the host',
+    'lets none of them go on until they send it again or approve anew. Say so in one line, and ask whether they still stand.',
+    ...orders.map((order) =>
+      order
+        ? `- “${order.title}”: ${approvedThings(order.approval as ChatApproval).join(', ')}`
+        : '- one in a private task: no more is to be said of it here',
+    ),
   ].join('\n');
 
 export const reportText = (
@@ -362,7 +456,13 @@ export function messageText(
   posts: readonly { post: ChatPost; name: string }[],
   given: readonly ChatOrder[],
   now: number,
+  suspended: readonly (ChatOrder | undefined)[] = [],
 ): string {
   const said = posts.map(({ post, name }) => `<message from=${JSON.stringify(name)}>\n${post.text}\n</message>`);
-  return [`It is ${clock(now)}.`, ...said, ...(given.length ? [givenText(given)] : [])].join('\n\n');
+  return [
+    `It is ${clock(now)}.`,
+    ...said,
+    ...(given.length ? [givenText(given)] : []),
+    ...(suspended.length ? [suspendedText(suspended)] : []),
+  ].join('\n\n');
 }

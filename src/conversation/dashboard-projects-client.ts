@@ -1,6 +1,6 @@
 /**
- * The first dashboard screen's 프로젝트 strip, over the board: how each project the viewer sees is getting on (who made
- * it, its counts, the tasks it has now) and what waits for their word. The data is the project list's own
+ * The first dashboard screen's 프로젝트 strip, over the board: how each project the viewer sees is getting on (its
+ * owner, its counts, the tasks it has now) and what waits for their word. The data is the project list's own
  * (`GET /api/projects`, `/ws/projects`), and a card opens the project's page.
  *
  * Plain ES5 with no template syntax: it reaches the browser byte for byte (String.raw). It uses the dashboard's `esc`
@@ -18,7 +18,8 @@ export const PROJECT_STRIP_CSS = String.raw`
 .ps-card { display: grid; align-content: start; gap: 6px; height: 100%; min-width: 0; padding: 12px 14px; border: 1px solid var(--ib-card-border); border-radius: 12px; background: var(--ib-card); box-shadow: var(--ib-shadow); color: var(--ib-text); text-decoration: none; transition: border-color 150ms ease; }
 .ps-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .ps-top strong { flex: 1 1 auto; min-width: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ps-who { flex: none; max-width: 45%; font-size: 12px; color: var(--ib-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-who { flex: none; display: flex; gap: 4px; max-width: 55%; font-size: 12px; color: var(--ib-muted); white-space: nowrap; }
+.ps-who b { min-width: 0; font-weight: 500; color: var(--ib-text-2); overflow: hidden; text-overflow: ellipsis; }
 .ps-counts { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 12px; color: var(--ib-muted); font-variant-numeric: tabular-nums; }
 .ps-counts b { font-weight: 600; }
 .ps-counts [data-tone="wait"] { color: var(--ib-text); }
@@ -51,13 +52,15 @@ function psCardHtml(p) {
     return n ? '<span' + (tone ? ' data-tone="' + tone + '"' : '') + '>' + label + ' <b>' + Number(n) + '</b></span>' : '';
   }
   var counts = count('허락 요청', p.asks, 'wait') + count(p.mine ? '내 답 필요' : '답 필요', c.answer, 'wait') + count('검토', c.review) + count('진행 중', c.running);
+  var me = p.mine ? ' (나)' : '';
+  var who = '<span class="ps-who" title="' + escAttr(p.ownerName + me) + '"><span>' + '소유자' + '</span> <b>' + esc(p.ownerName) + '</b>' + (me ? '<span>' + me + '</span>' : '') + '</span>';
   var now = '';
   for (var i = 0; p.now && i < p.now.length; i++) {
     var t = p.now[i];
     var how = PS_NOW[t.note] || PS_NOW[t.group];
     if (how) now += '<span class="ps-now" data-tone="' + how[0] + '"><i></i><span>' + esc(t.title || '제목 없는 작업') + '</span><em>' + how[1] + '</em></span>';
   }
-  return '<li><a class="ps-card" href="/dashboard/projects/' + escAttr(encodeURIComponent(p.id)) + '"><span class="ps-top"><strong title="' + escAttr(p.name) + '">' + esc(p.name) + '</strong><span class="ps-who">' + (p.mine ? '내 프로젝트' : esc(p.ownerName || '')) + '</span></span>'
+  return '<li><a class="ps-card" href="/dashboard/projects/' + escAttr(encodeURIComponent(p.id)) + '"><span class="ps-top"><strong title="' + escAttr(p.name) + '">' + esc(p.name) + '</strong>' + who + '</span>'
     + '<span class="ps-counts">' + (counts || '<span>지금 하는 작업 없음</span>') + '</span>' + now + '</a></li>';
 }
 function psPaint(view) {

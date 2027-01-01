@@ -5,10 +5,14 @@
  * once (`reader.ts`).
  */
 
+import { prKey } from './pull-requests';
 import { type ChatOrder, isOrderOf, type TaskNumbers } from './store';
 
 /** An approval is for what is at hand: after this long it is asked for again. A starting point, not a measurement. */
 export const APPROVAL_LASTS_MS = 24 * 60 * 60_000;
+
+/** How long a post can be answered with a yes to what it told of. Who writes later may have forgotten what that was. */
+export const POST_ASKS_MS = 24 * 60 * 60_000;
 
 const plain = (text: string): string => text.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
 
@@ -43,16 +47,6 @@ export function saysWord(text: string, word: string): boolean {
   const literal = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return !!name && new RegExp(`(?<![a-z0-9_-])${literal}(?![a-z0-9_-])`).test(plain(text));
 }
-
-/** One pull request, however its address is written. */
-export function prKey(url: string): string | undefined {
-  const [, repo, number] = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?![\w-])/i.exec(url) ?? [];
-  return repo && `${repo.toLowerCase()}#${number}`;
-}
-
-/** The bare address of a pull request. What a model writes after one goes no further. */
-export const prUrl = (url: string): string | undefined =>
-  /^(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)(?:[/?#]\S*)?$/i.exec(url.trim())?.[1];
 
 // ── A call that an approved merge answers ──
 
@@ -147,8 +141,16 @@ export function mergedIn({ tool, input }: { tool: string; input: unknown }): str
 /** A call that has a merge in it, whatever else it does and whether or not it can be told of what. */
 export const mayMerge = ({ input }: { input: unknown }): boolean => /merge/i.test(JSON.stringify(input) ?? '');
 
-/** Whose leave it is, in which words; or that a merge waits for another one, or is approved only on a condition. */
-export type Leave = { userId: string; quote: string } | 'held' | 'condition' | undefined;
+/**
+ * Whose leave it is, in which words; or that a merge waits for another one, is approved only on a condition, or that
+ * nobody knows yet whether the task has the approval.
+ */
+export type Leave =
+  | { userId: string; quote: string; orders: ChatOrder[] }
+  | 'held'
+  | 'condition'
+  | 'unsure'
+  | undefined;
 
 /**
  * Whether a person's approvals give leave for this very call. The one place that says so, whoever asks and when: all it
@@ -171,6 +173,8 @@ export function leaveToMerge(
   }
   const by = merged.map((key) => standing.find(({ approval }) => approval?.merge?.some((url) => prKey(url) === key)));
   if (by.some((order) => order?.state === 'held')) return 'held';
+  // The task does the merge on the word it was given. While that may not have reached it, there is nothing to permit.
+  if (by.some((order) => order?.state === 'begun')) return 'unsure';
   const quotes = new Set<string>();
   for (const [at, order] of by.entries()) {
     if (!order?.approval || !isOrderOf(order, task) || order.userId !== by[0]?.userId) return undefined;
@@ -179,5 +183,6 @@ export function leaveToMerge(
     if (Object.keys(approval.onlyIf ?? {}).some((what) => prKey(what) === merged[at])) return 'condition';
     quotes.add(approval.quote);
   }
-  return { userId: by[0]?.userId as string, quote: [...quotes].join(' ') };
+  const from = by as ChatOrder[];
+  return { userId: from[0].userId, quote: [...quotes].join(' '), orders: [...new Set(from)] };
 }

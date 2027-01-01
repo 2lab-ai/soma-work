@@ -89,6 +89,7 @@ import {
 import { checkSecretAccess } from '../../secrets/secret-access';
 import { loadServerToolsSection } from '../../secrets/secret-usage';
 import { ADMIN_ONLY_SERVER_TOOLS } from '../../server-tools-admin/catalog';
+import { jobOutputOf } from '../../session/cron-output';
 import type { SessionRegistry } from '../../session-registry';
 import { isPlanPending } from '../../task-turn/task-plan';
 import type { ConversationSession, WorkflowType } from '../../types';
@@ -115,7 +116,7 @@ import {
 import { approvalRecordPaths, secretStoreDenyRules } from '../policy/devops-secret-guard';
 import { createNativeWriteCheck } from '../policy/native-write-boundary';
 import { noPathFacts, type PathFactsHost } from '../policy/path-facts';
-import { permissionAdviceBoard } from '../policy/permission-advice';
+import { type PolicyPass, permissionAdviceBoard } from '../policy/permission-advice';
 import { checkPlanPendingCall } from '../policy/plan-pending-guard';
 import type { SafetyClassifier, SafetyVerdict } from '../policy/safety-classifier';
 import {
@@ -436,10 +437,15 @@ export async function buildStreamOptions(
       projectTurn && slackContext && projectVault().mayInstruct(projectTurn.project, slackContext.user)
         ? projectTurn.project.id
         : undefined;
+    // #1584 — a turn that does a cron job's work: slack-mcp also posts to the channels declared on the job, and asks
+    // at every call what they are then.
+    const { cronJobId, user: jobSpeaker } = slackContext ?? {};
+    const jobOutput = cronJobId ? () => jobOutputOf(cronJobId, jobSpeaker) : undefined;
     const mcpSlackContext = slackContext && {
       ...slackContext,
       ...(session?.conversationId ? { conversationId: session.conversationId } : {}),
       ...(cronProject ? { cronProjectId: cronProject } : {}),
+      ...(jobOutput ? { jobOutput } : {}),
       ...(projectTurn ? { projectTask: true as const } : {}),
     };
     mcpConfig = await deps.mcpConfigBuilder.buildConfig(mcpSlackContext, modelCommandContext, execCtx);
@@ -620,7 +626,7 @@ export async function buildStreamOptions(
 
     const policyHook = async (
       input: HookInput,
-      _toolUseId?: string,
+      toolUseId?: string,
       hookOptions?: { signal?: AbortSignal },
     ): Promise<HookJSONOutput> => {
       const toolName = (input as { tool_name?: string }).tool_name || '';
@@ -643,6 +649,19 @@ export async function buildStreamOptions(
         if (!nodeClearances) return false;
         nodeClearances[kind](toolName, toolInput);
         return true;
+      };
+      // Z 2026-12-31 — the CLI may stop a Bash call the hook lets pass with a prompt of its own (its delete checks hold
+      // in `bypassPermissions` too): the record says what the policy answered for exactly this call. Not on a node card:
+      // the node gate answers its prompts, from its own records (sdk-mcp-gate.ts).
+      const sandboxed = !sandboxDisabled;
+      if (toolUseId) permissionAdviceBoard.forgetPass(hookSessionKey, toolUseId);
+      const passed = (by: PolicyPass['by']): void => {
+        if (toolName !== 'Bash' || !toolUseId || nodePlacement) return;
+        permissionAdviceBoard.pass(hookSessionKey, toolUseId, toolName, toolInput ?? {}, {
+          by,
+          cwd: hookCwd,
+          sandboxed,
+        });
       };
       const unrecorded: HookJSONOutput = {
         hookSpecificOutput: {
@@ -726,7 +745,8 @@ export async function buildStreamOptions(
                   command,
                   toolInput: toolInput ?? {},
                   matchedRuleIds: result.matchedRuleIds ?? [],
-                  cwd: workingDirectory,
+                  cwd: hookCwd,
+                  sandboxed,
                   user: policyUser,
                   // Default classifier model = the session's CURRENT model
                   // (#model-call-unify). Resolved on `options.model` earlier.
@@ -787,6 +807,7 @@ export async function buildStreamOptions(
               reason: verdict.reason,
             });
             if (!record('clear')) return unrecorded;
+            passed('guardian');
             return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
           }
           logger.warn('Auto-mode classifier escalating to Slack permission UI', {
@@ -803,6 +824,7 @@ export async function buildStreamOptions(
         }
         case 'allow':
           if (!record('clear')) return unrecorded;
+          passed('policy');
           return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
         case 'ask':
           // #1532 — the node-card case: a call nobody allowed goes to the person (pass is not an allow on a node).

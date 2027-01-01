@@ -1,6 +1,7 @@
 /** Whose words they are, what they name, and which calls an approved merge answers. */
 import { describe, expect, it } from 'vitest';
-import { APPROVAL_LASTS_MS, leaveToMerge, mergedIn, ownWords, prKey, prUrl, saysWord, sentencesOf } from '../approvals';
+import { APPROVAL_LASTS_MS, leaveToMerge, mergedIn, ownWords, saysWord, sentencesOf } from '../approvals';
+import { prKey, prUrl } from '../pull-requests';
 import type { ChatApproval, ChatOrder } from '../store';
 
 const PR = 'https://github.com/example/shop/pull/12';
@@ -131,10 +132,11 @@ describe('whether what was approved gives leave', () => {
   const leave = (call: typeof one, ...orders: ChatOrder[]) => leaveToMerge(call, TASK, orders, 200);
 
   it('a plain yes to each of them, from one person', () => {
-    expect(leave(one, order('sent', { merge: [PR] }))).toEqual({ userId: 'U1', quote: 'yes' });
+    const first = order('sent', { merge: [PR] });
+    expect(leave(one, first)).toEqual({ userId: 'U1', quote: 'yes', orders: [first] });
     expect(leave(both, order('sent', { merge: [PR] }))).toBeUndefined();
     const next = { merge: [NEXT], quote: 'that too' };
-    expect(leave(both, order('sent', { merge: [PR] }), order('begun', next))).toEqual({
+    expect(leave(both, order('sent', { merge: [PR] }), order('sent', next))).toMatchObject({
       userId: 'U1',
       quote: 'yes that too',
     });
@@ -145,6 +147,7 @@ describe('whether what was approved gives leave', () => {
   it('none on what waits, is on a condition, was taken back, went nowhere, or is old', () => {
     const plain = order('sent', { merge: [PR] });
     expect(leave(both, plain, order('held', { merge: [NEXT] }))).toBe('held');
+    expect(leave(both, plain, order('begun', { merge: [NEXT] }))).toBe('unsure');
     expect(leave(both, plain, order('sent', { merge: [NEXT], onlyIf: { [NEXT]: 'tests pass' } }))).toBe('condition');
     expect(leave(both, plain, order('refused', { merge: [NEXT] }))).toBeUndefined();
     expect(leave(both, plain, order('sent', { merge: [NEXT], over: true }))).toBeUndefined();

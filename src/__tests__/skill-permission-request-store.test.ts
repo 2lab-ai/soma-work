@@ -75,6 +75,17 @@ describe('skill-permission-request-store', () => {
     expect(b.requestId).toBe(a.requestId);
   });
 
+  it('one meant for another task of the thread is another request', () => {
+    const a = store.createPermissionRequest({ ...base, meantFor: { task: 'task_a' } });
+    const b = store.createPermissionRequest({ ...base, meantFor: { task: 'task_b' } });
+    expect(b.requestId).not.toBe(a.requestId);
+    expect(b.meantFor).toEqual({ task: 'task_b' });
+    const step = store.createPermissionRequest({ ...base, meantFor: { task: 'task_b', after: 'turn-1' } });
+    const next = store.createPermissionRequest({ ...base, meantFor: { task: 'task_b', after: 'turn-2' } });
+    expect(new Set([b, step, next].map(({ requestId }) => requestId)).size).toBe(3);
+    expect(store.createPermissionRequest({ ...base, meantFor: { task: 'task_b' } }).requestId).toBe(b.requestId);
+  });
+
   it('does NOT dedupe across different operations', () => {
     const inv = store.createPermissionRequest(base);
     const view = store.createPermissionRequest({ ...base, operation: 'view' });

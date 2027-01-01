@@ -161,7 +161,9 @@ export interface MessageEvent {
   /**
    * The cron job behind a scheduled fire (SSOT 2026-10-23 T1). Read only
    * together with `skipDispatch` (see `cron-origin.ts`): a session the fire
-   * creates is named after the job and stamped with it.
+   * creates is named after the job and stamped with it. #1584 — with
+   * `routeContext.cronFire` its turn may post in the job's output channels, so
+   * it is dropped from Slack events (`HOST_ONLY_EVENT_FIELDS`).
    */
   cron?: { jobId: string; jobName: string };
   /**
@@ -201,6 +203,13 @@ export interface MessageEvent {
    * Slack events (`HOST_ONLY_EVENT_FIELDS`).
    */
   sourceThreadLink?: { channel: string; threadTs: string };
+  /**
+   * #1584 — whose own words these are, as far as the host knows: the person Slack names for a message or a click, the
+   * signed-in sender of a dashboard message or answer. Absent on what the host wrote and on a send nobody signed (a
+   * viewer token), though both run as `user`. Set where a message comes in, never taken from the event itself
+   * (`HOST_ONLY_EVENT_FIELDS`).
+   */
+  saidBy?: string;
   /** Host-only: the project the dashboard started this new task in. */
   projectId?: string;
   /** Host-only: the new session's title, given by the project's chat that started it. */
@@ -288,6 +297,19 @@ export interface MessageEvent {
      * counts it as the owner's turn (`ownerOriginated`), not as one nobody known said.
      */
     cronFire?: boolean;
+    /**
+     * #1584 — the cron job whose work this turn does (`src/session/cron-output.ts` `cronJobOfTurn`), set as the turn
+     * starts and carried by its replay after a compaction: the replay is an event of its own. Host-only
+     * (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    cronJobId?: string;
+    /**
+     * #1584 — with `hostTurn`: the host's own word that the card goes on, with nobody else's words in it (a mail or a
+     * pr-watch message is a host turn without it). `work`: what the card waited for is here (its turn in a lane, the end
+     * of its hand-off). `turn`: the turn that was cut goes on (to compact, to let another task go first). Host-only
+     * (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    cardWake?: 'work' | 'turn';
     /**
      * #1665 — with `cronFire`: the job opted into the node (`runOn: 'node'`), so a new card this fire opens follows the
      * owner's default run location. Without it the ingress plan keeps a cron fire's new card on the main host (a node

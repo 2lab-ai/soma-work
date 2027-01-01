@@ -23,16 +23,18 @@ export class NewHandler implements CommandHandler {
     // Check if there's an active request in progress (P1 race condition fix)
     const sessionKey = this.deps.claudeHandler.getSessionKey(channel, threadTs);
     if (this.deps.requestCoordinator.isRequestActive(sessionKey)) {
-      await this.deps.slackApi.postSystemMessage(
-        channel,
-        '⚠️ Cannot reset session while a request is in progress. Please wait for the current response to complete or cancel it first.',
-        { threadTs },
-      );
-      return { handled: true };
+      return this.busy(channel, threadTs);
     }
 
     // Cleanup emojis before resetting session (prevents duplicate emojis)
+    const session = this.deps.claudeHandler.getSession(channel, threadTs);
+    const turn = this.deps.getFollowupView?.(sessionKey)?.turnEpoch;
     await this.cleanupEmojisBeforeReset(sessionKey);
+    // While Slack took its time the task may have closed and another one started here: that one keeps its context.
+    if (this.deps.claudeHandler.getSession(channel, threadTs) !== session) return this.tooLate(channel, threadTs);
+    // A turn that has the thread is not a request yet while it gets ready.
+    const began = this.deps.getFollowupView?.(sessionKey)?.turnEpoch !== turn;
+    if (began || this.deps.requestCoordinator.isRequestActive(sessionKey)) return this.busy(channel, threadTs);
 
     // Reset session context
     const wasReset = this.deps.claudeHandler.resetSessionContext(channel, threadTs);
@@ -62,6 +64,8 @@ export class NewHandler implements CommandHandler {
         // only non-command remainders are dispatched to the model.
         resetDetails.push('', `_Continuing with: "${prompt.substring(0, 50)}${prompt.length > 50 ? '...' : ''}"_`);
         await this.deps.slackApi.postSystemMessage(channel, resetDetails.join('\n'), { threadTs });
+        // … nor does the rest of the message go to it.
+        if (this.deps.claudeHandler.getSession(channel, threadTs) !== session) return this.tooLate(channel, threadTs);
         return { handled: true, continueWithPrompt: prompt };
       } else {
         // No follow-up prompt - just detailed confirmation
@@ -74,6 +78,7 @@ export class NewHandler implements CommandHandler {
       if (prompt) {
         // No session to reset, but has prompt - just process it as new conversation
         await this.deps.slackApi.postSystemMessage(channel, '💡 Starting new conversation...', { threadTs });
+        if (this.deps.claudeHandler.getSession(channel, threadTs) !== session) return this.tooLate(channel, threadTs);
         return { handled: true, continueWithPrompt: prompt };
       } else {
         // No session and no prompt
@@ -85,6 +90,25 @@ export class NewHandler implements CommandHandler {
         return { handled: true };
       }
     }
+  }
+
+  private async busy(channel: string, threadTs: string): Promise<CommandResult> {
+    await this.deps.slackApi.postSystemMessage(
+      channel,
+      '⚠️ Cannot reset session while a request is in progress. Please wait for the current response to complete or cancel it first.',
+      { threadTs },
+    );
+    return { handled: true };
+  }
+
+  private async tooLate(channel: string, threadTs: string): Promise<CommandResult> {
+    await this.deps.slackApi.postSystemMessage(
+      channel,
+      '_그사이 이 스레드에서 다른 작업이 시작되어 전달하지 않았습니다_',
+      { threadTs },
+    );
+    // Not done: whoever sent it from a page gets the words back.
+    return { handled: true, error: 'another task has the thread' };
   }
 
   /**

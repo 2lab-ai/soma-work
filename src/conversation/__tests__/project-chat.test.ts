@@ -51,7 +51,7 @@ describe('a project’s chat', () => {
   let think: Host['think'];
   let leave: ReturnType<Host['leaveFor']>;
   let started: import('../../projects/chat/store').ChatOrder[];
-  let waits: Map<string, NonNullable<ReturnType<Host['waitsFor']>>>;
+  let waits: Map<string, ReturnType<Host['waitsOf']>>;
   let id = 0;
   const env = { ...process.env };
 
@@ -82,7 +82,8 @@ describe('a project’s chat', () => {
     const host: Host = {
       board: (at) => boardsOnce()(at),
       goesOn: () => false,
-      waitsFor: (taskId) => waits.get(taskId),
+      waitsFor: (taskId) => waits.get(taskId)?.[0],
+      waitsOf: (taskId) => waits.get(taskId) ?? [],
       permitsOf: async () => [],
       permit: async () => undefined,
       lastAnswer: async () => undefined,
@@ -93,6 +94,8 @@ describe('a project’s chat', () => {
         return { state: 'sent', threadKey: 'C0WORK-1' };
       },
       sendToTask: async () => ({ state: 'sent' }),
+      recall: () => false,
+      pullState: () => undefined,
       findOrder: async () => undefined,
       reopen: async () => ({ ok: false, message: 'no' }),
       leaveFor: () => leave,
@@ -101,6 +104,8 @@ describe('a project’s chat', () => {
       account: async () => ({ env: {}, model: 'm' }),
       think: (input) => think(input),
       ask: async () => ({ end: 'failed', text: '' }),
+      remind: async () => {},
+      reads: () => true,
       changed: (projectId) => active.projectChatChanged(projectId, false),
       growing: (projectId) => active.projectChatChanged(projectId, true),
     };
@@ -293,8 +298,11 @@ describe('a project’s chat', () => {
       };
       const said = { userId: OWNER, rootPostId: 'u-1', words: '' };
       // One of the two was answered since, and the other task has gone on.
-      waits.set('open1', { kind: 'permission', id: 'p2', text: 'Bash' });
-      waits.set('secret1', { kind: 'permission', id: 'p0', text: 'Bash', more: [{ id: 'p1', text: 'Bash' }] });
+      waits.set('open1', [{ kind: 'permission', id: 'p2', text: 'Bash' }]);
+      waits.set(
+        'secret1',
+        ['p0', 'p1'].map((id) => ({ kind: 'permission', id, text: 'Bash' })),
+      );
       post('open news', ['open1', 'secret1']);
       post('secret news', ['secret1'], ['secret1']);
       expect((await seen(OWNER)).map(({ text, tasks }) => [text, tasks.length])).toEqual([
@@ -310,6 +318,21 @@ describe('a project’s chat', () => {
         { taskId: 'open1', text: 'Bash open1', at: 2 },
         { taskId: 'secret1', text: 'Bash secret1', at: 1 },
       ]);
+      // One of them is answered: the board is as it was, and an open page hears of it all the same.
+      const { broadcastSessionUpdate } = await import('../dashboard');
+      const got: any[] = [];
+      const socket = await web.injectWebServerWS(
+        `/ws/projects?id=${project.id}`,
+        { headers: { host: HOST, origin: `https://${HOST}`, ...(await signIn(OWNER)) } },
+        (ws) => ws.on('message', (data) => got.push(JSON.parse(String(data)))),
+      );
+      const waiting = () => got.filter(({ type }) => type === 'chat').slice(-1)[0]?.chat.posts[0].waits?.length;
+      broadcastSessionUpdate();
+      await vi.waitFor(() => expect(waiting()).toBe(2), 5_000);
+      waits.set('secret1', [{ kind: 'permission', id: 'p0', text: 'Bash' }]);
+      broadcastSessionUpdate();
+      await vi.waitFor(() => expect(waiting()).toBe(1), 5_000);
+      socket.terminate();
       expect((await seen(OWNER))[0].suggestions).toHaveLength(1);
       expect(JSON.stringify(theirs.body)).not.toContain('secret');
       expect(await seen(ADMIN)).toHaveLength(2);

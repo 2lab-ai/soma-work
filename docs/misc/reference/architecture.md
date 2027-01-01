@@ -199,6 +199,28 @@ A file or a link is still the server's own Slack call, but it stands in the same
 call that shows it (`files.completeUploadExternal`, `chat.postMessage` — not the upload of the bytes before it) and
 hears at once that it landed.
 
+A cron job's report in another channel is not part of a thread's conversation, so it does not go this way (#1584):
+`cronJobOfTurn` (`src/session/cron-output.ts`) says, as a turn is dispatched, which job's work it does — the job's own
+fire; the signed-in owner's own words in the card (`MessageEvent.saidBy`, set at the doors); what goes on from these (a
+turn of the card's goal, when the owner's words made it: `SessionGoal.signedBy`; a `cardWake` of the host, when the
+job's own turn left the card waiting; a cut turn, when it did that work itself) — and nothing else: not a mail, a pr-watch message, a viewer token's send or another
+person. The id rides `routeContext.cronJobId` (a compaction's replay keeps it) → `SlackContext.cronJobId` →
+`SlackMcpHost.jobOutput`, a function: slack-mcp offers `get_channel_messages` · `post_channel_message` ·
+`update_channel_message` and the upload target, and asks it at **every call**. The host reads the jobs file then
+(`jobOutputOf`: that job, that owner, their own words, not stopped by its project), so `cron output <name> none` ends it for a running
+turn too. The card keeps the job in `session.cronWork`, with whether the last turn did its work; another's turn does not
+end it. Words are steered into a running turn only when both may do the job's work or neither may; the rest wait for
+their own turn, in the order they came.
+
+`helpers/output-channel.ts` checks each call: a declared channel; one the owner can open now (a private channel, or any
+channel for a guest of the workspace: only as a member — asked again right before a file appears); replies and files
+only under the bot's own message, a change only to one this job posted (its posts carry `cron_job` in their metadata); blocks that only show something (a button
+under the bot's name would be handled as the bot's own). It posts and shares once and never retries by itself: an answer
+that did not come, or Slack's own failure, is reported as *may have been posted*; a rate limit is a plain no. Names and
+permalinks are waited for 3 s at most. A file sent there is no artifact of the card (`elsewhere` in the reply): the
+card's readers need not be in that channel; for the same reason the work log keeps no answer of `get_channel_messages`. What a project's owner lets in (`project-crons.ts` `revOf`) holds the
+channels, and the project's page names them.
+
 A message, a file or a link the model put in the thread while its turn runs makes that turn's open stream *overtaken*
 (`TurnSurface.noteInterleaved`): later words and the completion card go below it as posts, and a stream message that
 never showed anything is deleted when it closes.
@@ -322,7 +344,7 @@ what the conversation keeps.
 - **차례** `service.ts` `ProjectChats`: 프로젝트마다 한 번에 한 턴. 사람의 말이 먼저, 그다음 작업의 소식(조용한 8초, 최대 30초). 봇이 죽으면 다음 프로세스의 `boot()`가 끝을 모르는 지시를 `OrderDesk.finish`로 찾아 끝낸 **뒤에** 하던 턴을 다시 돌린다. 그전에는 그 채팅에서 아무 턴도 제안도 시작하지 않는다(`Live.settled`). Slack 세션이 아니므로 작업 큐 · 수면 · 보관 규칙과 만나지 않는다.
 - **모델 턴** `src/agent-runtime/host-tool-turn.ts` `runHostToolTurn`: 내장 도구 없이 호스트의 `project` 서버(`tools.ts`)만 쥔 Agent SDK `query()`. 호출마다 `evaluateToolPolicy`를 지난다. 말한 사람의 llmux 키로 돌고, 소식의 턴은 소유자의 키다. 프롬프트는 `words.ts` `CHAT_PROMPT` + `<project-context>`.
 - **지시** `orders.ts` `OrderDesk`: 모델 · 누른 제안 · 닫은 작업 대신 만드는 새 작업 · 부팅이 모두 여기로 온다. 누가 읽는지(`readersSee`)와 작업이 무엇을 기다리는지(`fitsWait`)를 묻고, `begun`을 적고 → 보내고 → `sent`. 닿지 않으면 채팅에 그렇게 적는다(`ChatStore.loseOrder`). 지시 번호가 `dashboardClientRef`로 작업까지 가서 줄 · 작업 기록(`took`) · 대화 기록에서 찾을 수 있다(`host.ts` `findOrder`). 새 작업은 `launchNewTask`, 이어서는 `injectDashboardMessage`, 닫은 작업은 먼저 `reopenProjectTask`. 받음 확인 · 묶음의 끝 · 마지막 답 읽기는 에픽과 같이 쓰는 `src/task-turn/thread-handover.ts`다. 같은 작업 검사는 지나간다(`order-route.ts`의 `userTaskSameWorkOk`) — 어느 작업이 맡을지는 채팅이 골랐다.
-- **승인** `tools.ts` `pass_approval` → `approvals.ts`(누구의 어느 말인가 · 어느 PR인가) → `reader.ts` ← `ChatHost.ask`(그 말이 이것을 시켰나: 도구 없는 모델 턴 하나, 작업의 글은 받지 않음, 실패하면 승인 없음) → `orders.ts` `give` · `release` · `permitMerges`: 확인된 것만 호스트가 작업에 적는다(`words.ts` `approvalText`). 권한 확인 · 계획 · 목표는 `host.ts` `permit` → `wire.ts` `press` → `dashboard.ts` `cardAnswers`로, 카드의 단추와 같은 함수가 같은 것을 묻는다. 다른 작업의 PR 다음이라고 한 승인은 `held` 지시로 저장되어 그 PR이 병합되면 나간다. 승인한 PR의 병합뿐인 명령이 나중에 권한을 물으면 호스트가 답한다. 둘은 보드가 바뀔 때와 30초마다 본다(`ProjectChats.honour`).
+- **승인** `tools.ts` `pass_approval` → `approvals.ts`(누구의 어느 말인가 · 어느 PR인가) → `reader.ts` ← `ChatHost.ask`(그 말이 이것을 시켰나: 도구 없는 모델 턴 하나, 작업의 글은 받지 않음, 실패하면 승인 없음) → `orders.ts` `give` · `release` · `permitMerges`: 확인된 것만 호스트가 작업에 적는다(`words.ts` `approvalText`). 권한 확인 · 계획 · 목표는 `host.ts` `permit` → `wire.ts` `press` → `dashboard.ts` `cardAnswers`로, 카드의 단추와 같은 함수가 같은 것을 묻는다. 다른 작업의 PR 다음이라고 한 승인은 `held` 지시로 저장되어 그 PR이 병합되면 나간다. 승인을 거두거나 다시 말하면 `ChatStore.retract` · `beginOrder`가 앞의 승인을 빼는 것과 그 작업에 알릴 `held` 지시(`takenBack`)를 한 번에 적고, 작업이 아직 읽지 않은 것은 그다음에 `ChatHost.recall` → `SlackHandler.recallSend`(대기열) · `UserTaskQueue.cancel`(사람의 줄)로 꺼낸다. 승인한 PR의 병합뿐인 명령이 나중에 권한을 물으면, 작업이 승인을 받은 것이 확인된 뒤에 호스트가 답한다. 둘은 보드가 바뀔 때와 30초마다 본다(`ProjectChats.honour`).
 - **소식** `wire.ts` `tellProjectChat` ← `setChainSettledListener`(`src/index.ts`): 사건의 번호는 `작업:그 턴의 시작 시각`이다. 턴이 닫힐 때 작업 기록에 `unheard`를 남기고 채팅이 들으면 지우므로, 그 사이에 죽어도 다음 `boot()`가 찾아 같은 번호로 한 번 적는다. 끊긴 턴(`cut`)도 같은 번호다. 질문과 권한 승인은 카드에서 읽고(`noteWaits` ← `onBoardChange`) 번호는 물어본 턴이다(`actionPanel.questionTurnId`). 작업이 정말 쉴 때만 알린다(`dashboard.ts` `cardGoesOn`).
 - **보이는 범위** `access.ts`: 글마다 `about`(읽은 비공개 작업)을 적고, 그 작업을 모두 볼 수 있는 사람에게만 내려보낸다(`seesPost`). 비공개 작업을 읽은 턴은 같은 Slack 대화나 그 작업을 볼 수 있는 사람의 DM에만 지시한다(`readersSee`). 아직 번호가 없는 작업은 스레드로 이름 붙인다(`byNumber`).
 - **다른 사람의 말**: `held`로 적고 `leaveFor`가 `InstructionApprovals`에 묻는다. 그 말에서 나온 새 작업은 host-only `projectLetInBy`로 들어간다.
@@ -402,7 +424,9 @@ what the conversation keeps.
   권한 프롬프트 응답(2026-11-02)은 `answerPermissionPrompt`가 저장한 뒤 `permission` 항목(결정·도구·호출·AI 권고·응답자)으로 같은 provider에 넣는다 — 슬랙 프롬프트는 대화 단위, 태스크 프롬프트는 물어본 턴의 `turnId`로.
 - 권한 프롬프트의 AI 권고(2026-11-02): 정책 훅이 `classify → ask`로 사람에게 넘길 때 가디언 판정의 권고(`recommendation`·`summary`·`risk`)를
   `permissionAdviceBoard`(`src/agent-runtime/policy/permission-advice.ts`)에 세션 키·도구·입력으로 남기고, 권한 프롬프트 도구가
-  `McpConfigBuilder.setPermissionAdvisor`(ClaudeHandler가 연결)로 가져간다. 남은 게 없으면(legacy 모드) 가디언에게 직접 묻는다(최대 30초).
+  `McpConfigBuilder.setPermissionSettler`(ClaudeHandler가 `settlePermissionPrompt`를 연결)로 가져간다. 남은 게 없으면 가디언에게 직접 묻는다(최대 30초).
+  같은 길이 사람에게 물을지도 정한다(2026-12-31): 훅은 통과시킨 Bash 호출을 `tool_use_id`와 입력 다이제스트로 기록하고, CLI가 그 호출에 스스로 프롬프트를 띄우면
+  (`rm -f *` 같은 삭제 검사는 `bypassPermissions`에서도 멈춘다) `bypass`는 바로, `auto`는 가디언이 승인하면 바로 허용한다 — 카드도 기록 파일도 만들지 않는다.
   권고는 `PendingApproval.advice`로 저장돼 슬랙 카드(초록/빨강 막대)와 대시보드 카드가 같은 권고를 보이고, `deny` 권고면
   `answerPermissionPrompt`가 첫 승인을 `confirm_required`로 돌려보내 `approve_confirmed`(2차 확인)만 실행한다.
 - 에이전트 귀속 (spec 12, `.prd/12-dashboard-agent-tree-spec.md`): SDK 프레임의 `parent_tool_use_id`를 매퍼가 중립 이벤트의

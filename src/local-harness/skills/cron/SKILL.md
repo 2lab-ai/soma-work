@@ -71,6 +71,17 @@ description: "Use when the user wants to see or change scheduled jobs, including
 
 적용 후 `cron_list`를 다시 호출해 변경된 상태를 보여주고 종료한다. 스케줄러는 매 tick마다 디스크에서 다시 읽으므로 재시작 없이 다음 분부터 반영된다.
 
+## 다른 채널에 게시하는 잡 (output channels)
+
+- 잡은 자기 스레드에 답한다. 다른 채널을 읽거나 리포트를 올려야 하면 잡의 오너가 Slack에서 `cron output <name> <#채널> [<#채널> …]`를 직접 친다(비우기: `none`). `cron_create`/`cron_update`로는 설정하지 못한다 — 유저에게 칠 명령을 그대로 알려 준다. `cron_list`는 `posts-to:…`로 보여준다.
+- 그 잡의 일을 하는 턴에는 slack-mcp 도구가 더 있다 — 잡의 발동, 그것을 잇는 턴(goal · 재시작 뒤 재개 · 대기하던 레인의 차례), 그 카드에서 로그인한 오너가 직접 한 말. 메일 · PR 알림 · 다른 사람의 말로 시작한 턴에는 없다. 그때는 게시할 내용을 작업 스레드에 적고 턴을 끝낸다. 오너가 답하거나 잡이 이어지면 다시 생긴다.
+  - `get_channel_messages {channel, oldest?, thread_ts?, include_metadata?}` — 채널(또는 그 안의 스레드) 읽기. 사람 이름이 함께 온다. 한 쪽은 오래된 것부터이고, 채널의 `next_cursor`는 그보다 더 오래된 쪽이다 — 앞에 붙인다.
+  - `post_channel_message {channel, text, blocks?, metadata?, thread_ts?}` — 봇으로 게시. `text`는 Slack mrkdwn 그대로. `blocks`는 보여주기만 하는 것(section · header · divider · context · image · rich_text · markdown · table) — 버튼과 입력은 거절된다. `ts`와 `permalink`를 돌려준다. `may have been posted`라고 답하면 다시 보내기 전에 채널을 읽는다.
+  - `update_channel_message {channel, ts, text, blocks?}` — 이 잡이 올린 글을 준 내용으로 바꾸기(진행 상황). `blocks`를 빼면 글만 남는다. 다른 잡이나 호스트가 올린 글은 거절된다.
+  - `send_file` · `send_media`에 `channel` + `thread_ts` — 방금 올린 글의 스레드에 파일.
+- 하루 한 번만 올리는 잡의 순서: `get_channel_messages`(`include_metadata`)로 오늘 표식이 있는지 확인 → 없으면 `post_channel_message`에 `metadata: {event_type, event_payload: {date}}` → 파일 → 다시 읽어 확인.
+- 프롬프트와 스크립트에 `SLACK_BOT_TOKEN` · `chat.postMessage` · `.env`를 쓰지 않는다. 토큰은 에이전트에 없고(#1517), 호스트 파일에서 꺼내는 것은 우회다. 스크립트는 본문(text · blocks · metadata)만 만들고 게시는 도구로 한다.
+
 ## 실행 조건 (condition) · 프롬프트 값
 
 - `condition`은 예약 실행마다 세션을 열기 전에 확인하는 필터다. 참이면 실행, 거짓이면 실행하지 않고 히스토리에 `skipped · condition` + 읽은 값(`조건 미충족: claude.subscriptions > 5.0 (claude.subscriptions = 3.42)`)을 남긴다(연속분은 한 줄 `×N`). 값을 못 읽으면(llmux 꺼짐·응답 없음) 실행하지 않고 `failed · condition`. 수동 실행(▶ / `cron run`)은 확인하지 않는다.

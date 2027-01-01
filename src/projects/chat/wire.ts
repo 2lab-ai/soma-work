@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseDisplayLang } from '@soma/common/i18n';
 import { clampEffortToSupported, EFFORT_LEVELS } from 'soma-lib';
+import { isAdminUser } from '../../admin-utils';
 import { runHostToolTurn } from '../../agent-runtime/host-tool-turn';
 import { assertLlmuxAnswers } from '../../auth/llmux-reachable';
 import { buildQueryEnv } from '../../auth/query-env-builder';
@@ -17,10 +18,13 @@ import {
   rememberDashboardLaunch,
 } from '../../conversation/dashboard';
 import { offeredNewTaskModels } from '../../conversation/new-task-provider';
+import { readableTask } from '../../conversation/project-task';
 import { boardsOnce } from '../../conversation/project-views';
 import { getConversation } from '../../conversation/recorder';
+import { getProjectUrl } from '../../conversation/web-server';
 import { readWorkLog } from '../../conversation/work-log';
 import { DATA_DIR } from '../../env-paths';
+import { isEnvironmentUser } from '../../env-users';
 import { getInstructionApprovals } from '../../instruction-approval';
 import { Logger } from '../../logger';
 import { hostPricing } from '../../metrics/host-pricing-catalog';
@@ -30,6 +34,9 @@ import { recordSessionNotice } from '../../slack/session-notice';
 import type { chainEndOf } from '../../task-turn/thread-handover';
 import type { ConversationSession } from '../../types';
 import { userSettingsStore } from '../../user-settings-store';
+import { getActiveUserTaskQueue } from '../../user-task-queue/active';
+import { seenProject } from '../access';
+import { pullStateOf } from '../board';
 import { sessionKeyOfTask } from '../lifecycle';
 import { reopenProjectTask } from '../reopen';
 import { projectMembershipOf } from '../turn';
@@ -81,6 +88,15 @@ export function modelOf(
   return { model, effort: levels.some((level) => level === wanted) ? wanted : clampEffortToSupported(levels, wanted) };
 }
 
+/**
+ * Who gets a DM for what waits (`ChatHostDeps.hears`): everyone but who switched DMs off (`notify off`), and an
+ * environment, which is nobody. As with an instruction that waits for approval, work stands still until they answer, so
+ * it does not take a `notify on`. That one's DM at the end of a turn is no reason to leave this out: a question the bot
+ * itself asks has none, and one that failed is not known of.
+ */
+export const hears = (userId: string): boolean =>
+  !isEnvironmentUser(userId) && userSettingsStore.getUserSettings(userId)?.notification?.slackDm !== false;
+
 const NOT_READY = 'this cannot be answered from here now';
 const REFUSED: Record<Extract<PermissionPromptAnswer, { ok: false }>['reason'], string> = {
   not_found: 'it does not wait for this any more',
@@ -114,17 +130,31 @@ export const press: ChatHostDeps['press'] = {
 
 /** The task's work log keeps in whose words the yes was given; for a call `answerPermissionPrompt` does. */
 function note(sessionKey: string, what: string, { userId, quote }: SpokenYes): void {
-  const text = `${what} · ${ownerNameOf(userId)} · 프로젝트 채팅에서 “${quote}”`;
-  recordSessionNotice(liveCardOf(sessionKey)?.session, text, { sessionKey });
+  const text = `${what} · ${ownerNameOf(userId)}`;
+  recordSessionNotice(liveCardOf(sessionKey)?.session, text, { sessionKey, chatQuote: quote });
 }
 
 /** What only the bot's entry has. */
-export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend'>;
+export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend' | 'recallSend' | 'tell'>;
+
+/** Out of its person's line, where one waits that has no thread's queue yet. */
+export function outOfLine(sessionKey: string, clientRef: string): boolean {
+  const line = getActiveUserTaskQueue()?.queue;
+  const entry = line
+    ?.snapshot()
+    .entries.find(
+      ({ state, sessionKey: key, message }) =>
+        state === 'waiting' && key === sessionKey && message?.dashboardClientRef === clientRef,
+    );
+  return !!line && !!entry && line.cancel(entry.id, entry.userId).ok;
+}
 
 export function startProjectChats(wiring: ChatWiring): ProjectChats {
   const cwd = path.join(DATA_DIR, 'project-chat-cwd');
   const host = createChatHost({
     ...wiring,
+    recallSend: (sessionKey, clientRef) => outOfLine(sessionKey, clientRef) || wiring.recallSend(sessionKey, clientRef),
+    pullState: pullStateOf,
     board: (project) => boardsOnce()(project),
     live: (taskId) => {
       const key = sessionKeyOfTask(taskId);
@@ -152,6 +182,13 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
       return runHostToolTurn({ ...input, cwd, prices: hostPricing });
     },
     heard: projectChatChanged,
+    reads: (project, userId, task) => {
+      const viewer = { userId, isAdmin: isAdminUser(userId) };
+      // As the page the DM leads to asks it (`readableTask`).
+      return !!seenProject(viewer, project.id) && !!readableTask(viewer, project, task.taskId);
+    },
+    hears,
+    pageOf: getProjectUrl,
   });
   const chats = new ProjectChats(host);
   setProjectChats(chats);

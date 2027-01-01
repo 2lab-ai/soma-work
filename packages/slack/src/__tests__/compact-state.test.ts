@@ -8,6 +8,7 @@ import {
   isCompactionInProgress,
   pauseAutoCompactAfterFailure,
   promotePendingToDispatchQueue,
+  replayedOrigin,
   stashUserMessageDuringCompaction,
 } from '../compact-state';
 
@@ -239,6 +240,44 @@ describe('host turns stay host turns through the replay queue', () => {
     const s: CompactStateSession = { pendingUserText: '[goal-continuation] Continue', pendingEventContext: host };
     promotePendingToDispatchQueue(s);
     expect(s.compactPendingDispatches).toEqual([{ ctx: host, text: '[goal-continuation] Continue' }]);
+  });
+});
+
+// #1584: only a turn that does a cron job's work posts in the job's channels. The owner's own words and a send nobody
+// signed both run as the owner; merged, the second would do what the first may.
+describe('what does a cron job’s work stays apart from what does none', () => {
+  const own = { channel: 'C1', threadTs: 'T1', user: 'U1', ts: '1.0', cronJobId: 'j1' };
+  const nobodys = { channel: 'C1', threadTs: 'T1', user: 'U1', ts: '2.0' };
+
+  it('is what a parked turn keeps, with whose own words it has', () => {
+    const own = { cronJobId: 'j1', saidBy: 'U1' };
+    expect(replayedOrigin({ saidBy: 'U1', routeContext: { cronJobId: 'j1' } })).toEqual(own);
+    expect(replayedOrigin({ saidBy: 'U1' })).toEqual({ saidBy: 'U1' });
+    expect(replayedOrigin({})).toEqual({});
+  });
+
+  it('words somebody signed are not merged with what nobody did, on any card', () => {
+    const signed = { channel: 'C1', threadTs: 'T1', user: 'U1', ts: '1.0', saidBy: 'U1' };
+    const s: CompactStateSession = {};
+    stashUserMessageDuringCompaction(s, signed, '하나');
+    stashUserMessageDuringCompaction(s, { ...signed, ts: '1.5' }, '둘');
+    stashUserMessageDuringCompaction(s, nobodys, '셋');
+    expect(s.compactPendingDispatches?.map(({ text }) => text)).toEqual(['하나\n둘', '셋']);
+  });
+
+  it('in the queue, and against the intercepted message', () => {
+    const s: CompactStateSession = {};
+    stashUserMessageDuringCompaction(s, own, '올려줘');
+    stashUserMessageDuringCompaction(s, { ...own, ts: '1.5' }, '지금');
+    stashUserMessageDuringCompaction(s, nobodys, '저기에도');
+    expect(s.compactPendingDispatches).toEqual([
+      { ctx: own, text: '올려줘\n지금' },
+      { ctx: nobodys, text: '저기에도' },
+    ]);
+    const t: CompactStateSession = { pendingUserText: '올려줘', pendingEventContext: own };
+    stashUserMessageDuringCompaction(t, nobodys, '저기에도');
+    expect(t.pendingUserText).toBe('올려줘');
+    expect(t.compactPendingDispatches).toEqual([{ ctx: nobodys, text: '저기에도' }]);
   });
 });
 

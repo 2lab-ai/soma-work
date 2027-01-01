@@ -5,15 +5,16 @@
 
 import type { DisplayLang } from '@soma/common/i18n';
 import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
-import type { ProjectBoard } from '../board';
+import type { ProjectBoard, ProjectTaskView } from '../board';
 import type { Project } from '../vault';
 import type { ChatFile, ChatOrder, ChatPost } from './store';
 
-/** What became of an order. `unknown`: no answer in time; it may still arrive, so it is not given again. */
-export type OrderSent =
-  | { state: 'sent'; taskId?: string; threadKey?: string }
-  | { state: 'refused'; message: string }
-  | { state: 'unknown'; threadKey?: string };
+type OrderEnd = { state: 'sent'; taskId?: string; threadKey?: string } | { state: 'refused'; message: string };
+/**
+ * What became of an order. `unknown`: no answer in time; it may still arrive, so it is not given again. `later`: the
+ * answer, once there is one.
+ */
+export type OrderSent = OrderEnd | { state: 'unknown'; threadKey?: string; later?: Promise<OrderEnd> };
 
 /** What a task waits for a person with. */
 export interface TaskWait {
@@ -21,14 +22,30 @@ export interface TaskWait {
   /** The one that is open now: another one has another id. */
   id: string;
   text: string;
+  /** Of a form that is answered in part, also what is over: what it asked about is asked of all of it. */
+  all?: string;
   /** When it was asked, where that is known. */
   at?: number;
   /** The answers a question offers. */
   choices?: string[];
+  /** Of a form that is answered in parts: the number of the whole of it, which stays as they are answered. */
+  form?: string;
   /** A permission for no call of its: that its goal goes on, or that its plan starts. */
   card?: 'goal' | 'plan';
-  /** Other permissions it waits for as well. */
-  more?: { id: string; text: string }[];
+  /** Who is asked: whose words the turn works on, where that is known. */
+  by?: string;
+  /** Its person has a Slack DM of it already, from whoever asked. */
+  told?: true;
+}
+
+/** A task that waits for a person, as they are told of it. A permission's own words are read where it is given. */
+export interface Reminder {
+  taskId: string;
+  /** The number of what it waits with; of a form, that of the whole. */
+  wait: string;
+  title: string;
+  kind: TaskWait['kind'];
+  text?: string;
 }
 
 /** One thing a task waits to be permitted, as far as the host has to know it to hold a person's words against it. */
@@ -70,6 +87,8 @@ export interface ChatHost {
   /** It runs, waits in a line, or goes on by itself: its goal's next step, a retry, a restart. */
   goesOn(taskId: string): boolean;
   waitsFor(taskId: string): TaskWait | undefined;
+  /** All it waits with; the first is the one that is answered first. */
+  waitsOf(taskId: string): TaskWait[];
   /** All it waits to be permitted now, the oldest first. */
   permitsOf(taskId: string): Promise<TaskPermit[]>;
   /**
@@ -97,7 +116,14 @@ export interface ChatHost {
     files: readonly ChatFileData[],
     stands: () => boolean,
   ): Promise<OrderSent>;
-  /** Whether an order the bot died over arrived. */
+  /**
+   * Take an order back that nobody has read in its task yet. False: it is not waiting there, or not any more. Throws when
+   * it still is.
+   */
+  recall(order: ChatOrder): boolean;
+  /** How a pull request stands, as far as the bot has seen: also of one that no card shows any more. */
+  pullState(url: string): string | undefined;
+  /** Whether an order arrived: it waits in a line, or a turn took it. */
   findOrder(project: Project, order: ChatOrder): Promise<{ taskId?: string; threadKey?: string } | undefined>;
   /** Bring a closed task back, with its conversation. */
   reopen(
@@ -122,6 +148,10 @@ export interface ChatHost {
     userId: string,
     question: Pick<HostToolTurnInput, 'systemPrompt' | 'signal'> & { text: string },
   ): Promise<HostToolTurnResult>;
+  /** Whether this person sees the project and the task now. */
+  reads(project: Project, userId: string, task: ProjectTaskView): boolean;
+  /** Tell a person in Slack, in one message, what waits for them. Asked once for each wait, whatever comes of it. */
+  remind(project: Project, userId: string, waits: readonly Reminder[]): Promise<void>;
   /** Something a page shows of the chat changed. */
   changed(projectId: string): void;
   /** The reply that is being written grew. */

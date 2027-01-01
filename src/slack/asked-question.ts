@@ -11,7 +11,8 @@ export function askedQuestionOf(session: ConversationSession | undefined): strin
   return turnId ? `${turnId}:${pendingChoice?.createdAt ?? ''}` : undefined;
 }
 
-type OpenQuestions = <Q extends { id: string }>(session: ConversationSession, questions: Q[]) => Q[];
+type WithPanel = Pick<ConversationSession, 'actionPanel'>;
+type OpenQuestions = <Q extends { id: string }>(session: WithPanel, questions: Q[]) => Q[];
 let openQuestions: OpenQuestions | undefined;
 
 /** The choice handler knows which parts of a form that Slack shows in parts are answered. */
@@ -20,6 +21,6 @@ export function setOpenQuestions(fn: OpenQuestions | undefined): void {
 }
 
 /** The questions of a form that nobody has answered yet; all of them while nobody can tell. */
-export function openQuestionsOf<Q extends { id: string }>(session: ConversationSession, questions: Q[]): Q[] {
+export function openQuestionsOf<Q extends { id: string }>(session: WithPanel, questions: Q[]): Q[] {
   return openQuestions?.(session, questions) ?? questions;
 }

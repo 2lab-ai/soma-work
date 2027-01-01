@@ -557,6 +557,11 @@ describe('the project’s chat', () => {
     ]);
     $('#ch-posts .ch-line button').click();
     expect($('#ts-name').textContent).toBe('Task 1');
+    // Only of what the page was told now: whether an older post still asks nobody says any more.
+    await chat([post('a1', { waits: [waits[0]] }), post('a2')]);
+    expect(texts('#ch-posts .ch-line')).toHaveLength(1);
+    await chat([post('a2'), post('a3')]);
+    expect(texts('#ch-posts .ch-line')).toEqual([]);
   });
 
   it('a task it gave work to shows under the post, as the board has it now, and opens beside the chat', async () => {
@@ -570,6 +575,7 @@ describe('the project’s chat', () => {
           { taskId: 'gone', how: 'report' },
           { taskId: '1', how: 'approved' },
           { taskId: '2', how: 'held' },
+          { taskId: '2', how: 'waiting' },
         ],
       }),
     ]);
@@ -579,6 +585,7 @@ describe('the project’s chat', () => {
       '새 작업시작하는 중',
       '승인 전달Task 1진행 중',
       '앞 병합 뒤 전달Task 2쉬는 중',
+      '새 말에 답한 뒤 전달Task 2쉬는 중',
     ]);
     await newView(viewOf([task('1', 'answer', { note: 'question' }), task('2', 'resting')]));
     expect(texts('#ch-posts .ch-chip')[0]).toBe('새 작업Task 1질문');
@@ -615,6 +622,11 @@ describe('the project’s chat', () => {
     expect(lines()[0]).toBe('앞의 말에 답한 뒤 이어서 답합니다');
     await chat([mine('u1', { state: 'failed', error: 'llmux가 답하지 않습니다' })]);
     expect(lines()).toEqual(['llmux가 답하지 않습니다 다시 묻기']);
+    await chat([mine('u1', { state: 'failed', holdsUp: true })]);
+    expect(lines()[1]).toContain('다시 승인할 때까지');
+    // Cut short it was answered, and can be asked again all the same.
+    await chat([mine('u1', { state: 'answered', holdsUp: true })]);
+    expect(lines()).toEqual([expect.stringMatching(/다시 승인할 때까지.*다시 묻기$/)]);
     // Someone else's is theirs to ask again: it is answered on their account.
     await chat([mine('u1', { state: 'failed', mine: undefined })]);
     expect(all('[data-act="chAgain"]')).toEqual([]);
@@ -1846,6 +1858,100 @@ describe('a task beside the chat', () => {
     expect(all('[data-act="tsNext"]')).toHaveLength(1);
   });
 
+  it('a next step that was refused is not put into what is being written', async () => {
+    await openOne({ posts: [said('b', { next: [{ label: 'Merge it', command: 'Merge the pull request' }] })] });
+    $('[data-act="tsNext"]').click();
+    await flush();
+    type('#ts-composer', 'And the title');
+    await last().answer(409, { error: 'something newer' });
+    expect($('#ts-composer').value).toBe('And the title');
+    expect($('#ts-note').textContent).toContain('something newer');
+    expect(posts().join()).not.toContain('Merge the pull request');
+  });
+
+  it('one that was refused by a person can be written again', async () => {
+    await openOne({ posts: [said('b', { next: [{ label: 'Merge it', command: 'Merge the pull request' }] })] });
+    $('[data-act="tsNext"]').click();
+    await flush();
+    const ref = last().body.requestId;
+    await last().answer(200, { ok: true, pendingApproval: true });
+    server.talks = { t1: { posts: [said('b'), said('c')], held: [{ ref, state: 'refused' }] } };
+    await push({ type: 'task', task: 't1' });
+    $('[data-act="tsRewrite"]').click();
+    expect($('#ts-composer').value).toBe('Merge the pull request');
+  });
+
+  it('a token that is refused twice leaves the send as it was, to go again under its number', async () => {
+    await openOne({ posts: [] });
+    await write('Go on');
+    await last().lose();
+    $('[data-act="tsResend"]').click();
+    await flush();
+    await last().answer(403, { error: 'Invalid CSRF token' });
+    // It tries once more by itself, with a new token.
+    expect(writes).toHaveLength(3);
+    await last().answer(403, { error: 'Invalid CSRF token' });
+    expect($('#ts-composer').value).toBe('');
+    const before = writes.length;
+    $('[data-act="tsResend"]').click();
+    await flush();
+    expect(writes).toHaveLength(before + 1);
+    const { requestId, clientRef, message } = writes[0].body;
+    expect(last().body).toMatchObject({ requestId, clientRef, message });
+  });
+
+  it('what the browser has no room for stays in this window, however often the task is left', async () => {
+    await open(viewOf([task('t1', 'running'), task('t2', 'running')]), memoryOf(), {
+      talks: { t1: { posts: [] }, t2: { posts: [] } },
+    });
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    const composer = $('#ts-composer');
+    composer.value = 'short';
+    composer.dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: 'short' } }));
+    const roomAgain = fullStorage();
+    composer.value = 'short and more';
+    composer.dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: 'short and more' } }));
+    for (const id of ['t2', 't1', 't2', 't1']) {
+      click(`.pt-title[data-task="${id}"]`);
+      await flush();
+    }
+    roomAgain();
+    expect($('#ts-composer').value).toBe('short and more');
+  });
+
+  it('a field that was left open does not win over what another window has added since', async () => {
+    await open(viewOf([task('t1', 'running'), task('t2', 'running')]), memoryOf(), {
+      talks: { t1: { posts: [] }, t2: { posts: [] } },
+    });
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    $('#ts-composer').value = 'first';
+    $('#ts-composer').dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: 'first' } }));
+    const key = `soma-project-task:U0OWNER:${ID}:t1`;
+    localStorage.setItem(key, JSON.stringify({ text: 'first and second', sending: [], again: null }));
+    for (const id of ['t2', 't1']) {
+      click(`.pt-title[data-task="${id}"]`);
+      await flush();
+    }
+    expect($('#ts-composer').value).toBe('first and second');
+  });
+
+  it('a task that is opened again shows what another window has written there since', async () => {
+    await open(viewOf([task('t1', 'running'), task('t2', 'running')]), memoryOf(), {
+      talks: { t1: { posts: [] }, t2: { posts: [] } },
+    });
+    for (const id of ['t1', 't2']) {
+      click(`.pt-title[data-task="${id}"]`);
+      await flush();
+    }
+    const key = `soma-project-task:U0OWNER:${ID}:t1`;
+    localStorage.setItem(key, JSON.stringify({ text: 'from there', sending: [], again: null }));
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    expect($('#ts-composer').value).toBe('from there');
+  });
+
   it('a next step that goes again after a reload is still of the answer it was offered by', async () => {
     await openOne({ posts: [said('b', { next: [{ label: 'Merge it', command: 'Merge' }] })] });
     $('[data-act="tsNext"]').click();
@@ -1937,6 +2043,28 @@ describe('a task beside the chat', () => {
     );
     await refused.answer(409, { error: 'full' });
     expect(JSON.parse(localStorage.getItem(key) as string)).toMatchObject({ text: 'Go on\n\nfrom there', sending: [] });
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    expect($('#ts-composer').value).toBe('Go on\n\nfrom there');
+  });
+
+  it('what another window makes of the words a refusal gave back is what the task shows', async () => {
+    await open(viewOf([task('t1', 'running'), task('t2', 'running')]), memoryOf(), {
+      talks: { t1: { posts: [] }, t2: { posts: [] } },
+    });
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    await write('Go on');
+    const refused = last();
+    click('.pt-title[data-task="t2"]');
+    await flush();
+    await refused.answer(409, { error: 'full' });
+    const key = Object.keys(localStorage).find((each) => /^soma-project-task:.*:t1$/.test(each)) as string;
+    const kept = JSON.parse(localStorage.getItem(key) as string);
+    localStorage.setItem(key, JSON.stringify({ ...kept, text: 'Go on, but slowly' }));
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    expect($('#ts-composer').value).toBe('Go on, but slowly');
   });
 
   it('one that had arrived further back than what is shown here is over', async () => {

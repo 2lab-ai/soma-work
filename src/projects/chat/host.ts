@@ -14,9 +14,10 @@ import { isPrivateTask } from '../../conversation/task-visibility';
 import type { ConversationTurn } from '../../conversation/types';
 import { Logger } from '../../logger';
 import type { PermissionPromptTarget } from '../../permission-prompt-response';
+import { openQuestionsOf } from '../../slack/asked-question';
 import { handOver, type ReadWorkLog, readLatestFinal } from '../../task-turn/thread-handover';
-import type { ConversationSession } from '../../types';
-import { type ProjectBoard, waitingInLine } from '../board';
+import type { ConversationSession, UserChoiceQuestion } from '../../types';
+import { byNumber, type ProjectBoard, waitingInLine } from '../board';
 import { type Project, type ProjectTask, projectVault } from '../vault';
 import type { ProjectOrderSend } from './order-route';
 import {
@@ -25,10 +26,12 @@ import {
   type ChatHost,
   fitsWait,
   type OrderSent,
+  type Reminder,
   type SpokenYes,
   type TaskPermit,
   type TaskWait,
 } from './port';
+import { reminderMessage } from './reminder';
 import type { ChatOrder } from './store';
 import { saidIn } from './words';
 
@@ -40,11 +43,19 @@ const SAID_SHOWN = 6;
 const SAID_MAX = 2_000;
 const GONE = 'it does not wait for this any more';
 const NO_MORE = 'the yes was taken back';
+const NOT_TAKEN = '그 작업이 지시를 받지 않았습니다. 이유는 작업의 스레드에 있습니다';
 
 type Card = Pick<KanbanSession, 'pendingPermissions' | 'pendingGoalDecision'>;
 type LiveSession = Pick<
   ConversationSession,
-  'conversationId' | 'taskId' | 'activityState' | 'actionPanel' | 'taskPlan' | 'threadTs' | 'channelId'
+  | 'conversationId'
+  | 'taskId'
+  | 'activityState'
+  | 'actionPanel'
+  | 'taskPlan'
+  | 'threadTs'
+  | 'channelId'
+  | 'currentInitiatorId'
 >;
 
 export interface ChatHostDeps {
@@ -73,6 +84,10 @@ export interface ChatHostDeps {
   }): Promise<unknown>;
   /** The thread's queue has the message with this number. */
   queuedSend(sessionKey: string, clientRef: string): boolean;
+  /** Take the message with this number out of the thread's queue, or its person's line, when no turn has it yet. */
+  recallSend(sessionKey: string, clientRef: string): boolean;
+  /** `ChatHost.pullState`. */
+  pullState(url: string): string | undefined;
   /** A permission prompt that is still open, whole. */
   prompt(approvalId: string): Promise<PendingApproval | null>;
   /** The buttons of a task's card, and all that is asked at a press. The answer is why not. */
@@ -95,6 +110,13 @@ export interface ChatHostDeps {
   modelOf(project: Project, userId: string, effort?: string): Pick<HostToolTurnInput, 'model' | 'effort'>;
   think(input: Parameters<ChatHost['think']>[0]): Promise<HostToolTurnResult>;
   heard(projectId: string, growing: boolean): void;
+  reads: ChatHost['reads'];
+  /** Whether a person is told in Slack of what waits for them. */
+  hears(userId: string): boolean;
+  /** A Slack DM. `message` is asked for once there is a place for it: none, and nothing is sent. */
+  tell(userId: string, message: () => { text: string; blocks: object[] } | undefined): Promise<unknown>;
+  /** The project's page, with its host; none while no page is up. */
+  pageOf(projectId: string): string | undefined;
 }
 
 const recordOf = (project: Project, taskId: string): ProjectTask | undefined =>
@@ -103,9 +125,8 @@ const recordOf = (project: Project, taskId: string): ProjectTask | undefined =>
     .find((record) => record.taskId === taskId);
 
 /** A question as the chat's model reads it, with the answers it offers. */
-function questionText(question: NonNullable<NonNullable<LiveSession['actionPanel']>['pendingQuestion']>): string {
-  const all = question.type === 'user_choices' ? question.questions : [question];
-  return all
+const questionText = (asked: readonly Pick<UserChoiceQuestion, 'question' | 'context' | 'choices'>[]): string =>
+  asked
     .map(({ question: asked, context, choices }) =>
       [
         asked,
@@ -116,44 +137,67 @@ function questionText(question: NonNullable<NonNullable<LiveSession['actionPanel
         .join('\n'),
     )
     .join('\n\n');
-}
 
 /** What everyone may know of a call: its tool, and what of it cannot be undone. The call itself may hold a secret. */
 const permitText = ({ toolName, irreversible }: DashboardPermissionRequest): string =>
   [toolName, irreversible].filter(Boolean).join(' · ');
 
-export function waitOf({ session, card }: { session: LiveSession; card: Card }): TaskWait | undefined {
-  const [permission, ...more]: DashboardPermissionRequest[] = card.pendingPermissions ?? [];
-  if (permission) {
-    return {
-      kind: 'permission',
-      id: permission.approvalId,
-      text: permitText(permission),
-      ...(permission.createdAt ? { at: permission.createdAt } : {}),
-      ...(more.length ? { more: more.map((each) => ({ id: each.approvalId, text: permitText(each) })) } : {}),
-    };
-  }
-  // Neither is a question in words.
-  const goal = card.pendingGoalDecision;
-  if (goal) {
-    const text = 'whether its goal goes on after so many turns';
-    return { kind: 'permission', id: goal.decisionId, text, card: 'goal', at: goal.askedAt };
-  }
-  if (session.taskPlan?.state === 'awaiting' && session.activityState !== 'working') {
-    const id = `plan:${session.taskPlan.revision}`;
-    const at = session.taskPlan.plan?.submittedAt;
-    return { kind: 'permission', id, text: 'whether its plan may start', card: 'plan', ...(at ? { at } : {}) };
-  }
-  const { pendingChoice, pendingQuestion, questionTurnId } = session.actionPanel ?? {};
+/** The question a session is stopped at; of a form that is answered in parts, what is left of it. */
+function questionOf(session: LiveSession): TaskWait | undefined {
+  const { pendingChoice, pendingQuestion, questionTurnId, questionAskedAt } = session.actionPanel ?? {};
   const question = pendingQuestion ?? pendingChoice?.question;
   if (session.activityState !== 'waiting' || !question) return undefined;
-  const text = questionText(question);
-  // By the turn that asked: the same words asked again are another question.
-  const id = pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(text).digest('hex');
-  const asked = question.type === 'user_choices' ? question.questions : [question];
+  const asked = question.type === 'user_choices' ? openQuestionsOf(session, question.questions) : [question];
+  const text = questionText(asked);
+  // By the turn that asked, and what is still open of it: the same words asked again are another question.
+  const turn = pendingChoice?.turnId ?? questionTurnId;
+  const parts = pendingChoice?.formIds?.length ? pendingChoice.formIds : undefined;
+  const id =
+    turn && !parts
+      ? turn
+      : createHash('sha256')
+          .update(JSON.stringify([turn, parts, text]))
+          .digest('hex');
+  const at = pendingChoice?.createdAt ?? questionAskedAt;
   const choices = asked.flatMap((each) => each.choices.map(({ label }) => label));
-  return { kind: 'question', id, text, choices, ...(pendingChoice ? { at: pendingChoice.createdAt } : {}) };
+  const all = question.type === 'user_choices' ? questionText(question.questions) : text;
+  const form = parts ? (turn ?? createHash('sha256').update(all).digest('hex')) : undefined;
+  return {
+    ...{ kind: 'question', id, text, choices },
+    ...(all === text ? {} : { all }),
+    ...(form ? { form } : {}),
+    ...(at ? { at } : {}),
+    ...(session.currentInitiatorId ? { by: session.currentInitiatorId } : {}),
+  };
 }
+
+/** What a task waits for a person with, the one that is answered first at the front. */
+export function waitsOf({ session, card }: { session: LiveSession; card: Card }): TaskWait[] {
+  // Its turn is over then: a permission that is still on the card was answered a moment ago.
+  const question = questionOf(session);
+  if (question) return [question];
+  const waits = (card.pendingPermissions ?? []).map((permission): TaskWait => {
+    // Only the one it was raised for may answer it.
+    const by = permission.requesterId ?? session.currentInitiatorId;
+    const { approvalId: id, createdAt: at } = permission;
+    return { kind: 'permission', id, text: permitText(permission), ...(at ? { at } : {}), ...(by ? { by } : {}) };
+  });
+  // Neither is a question in words.
+  const { pendingGoalDecision: goal } = card;
+  if (goal) {
+    const text = 'whether its goal goes on after so many turns';
+    waits.push({ kind: 'permission', id: goal.decisionId, text, card: 'goal', at: goal.askedAt, told: true });
+  }
+  const { taskPlan: plan } = session;
+  if (plan?.state === 'awaiting' && session.activityState !== 'working') {
+    const at = plan.plan?.submittedAt ?? plan.updatedAt;
+    const text = 'whether its plan may start';
+    waits.push({ kind: 'permission', id: `plan:${plan.revision}`, text, card: 'plan', ...(at ? { at } : {}) });
+  }
+  return waits;
+}
+
+export const waitOf = (live: Parameters<typeof waitsOf>[0]): TaskWait | undefined => waitsOf(live)[0];
 
 /** The channel, model and effort of a new task: the project's own where the person can use them, else their own. */
 function placeOf(project: Project, context: NewTaskContext) {
@@ -199,28 +243,26 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       const live = deps.live(taskId);
       return live && waitOf(live);
     },
+    waitsOf: (taskId) => {
+      const live = deps.live(taskId);
+      return live ? waitsOf(live) : [];
+    },
     permitsOf: async (taskId) => {
       const live = deps.live(taskId);
       if (!live) return [];
-      const { pendingPermissions = [], pendingGoalDecision } = live.card;
-      if (!pendingPermissions.length) {
-        const wait = waitOf(live);
-        if (wait?.kind !== 'permission') return [];
-        return [
-          { ...wait, ...(wait.card === 'goal' && pendingGoalDecision ? { by: pendingGoalDecision.ownerId } : {}) },
-        ];
-      }
-      const read = pendingPermissions.map(async (asked): Promise<TaskPermit[]> => {
-        const { approvalId: id, requesterId: by, createdAt: at, irreversible } = asked;
-        const pending = await deps.prompt(id);
+      const { pendingPermissions = [], pendingGoalDecision: goal } = live.card;
+      const read = waitsOf(live).map(async ({ kind, id, text, at, card }): Promise<TaskPermit[]> => {
+        if (kind !== 'permission') return [];
+        const permit = { id, text, ...(at ? { at } : {}) };
+        if (card) return [{ ...permit, card, ...(card === 'goal' && goal?.ownerId ? { by: goal.ownerId } : {}) }];
+        const asked = pendingPermissions.find((each) => each.approvalId === id);
+        const pending = asked && (await deps.prompt(id));
         if (!pending) return [];
         return [
           {
-            id,
-            at,
-            text: permitText(asked),
-            ...(by ? { by } : {}),
-            ...(irreversible ? { irreversible: true } : {}),
+            ...permit,
+            ...(asked.requesterId ? { by: asked.requesterId } : {}),
+            ...(asked.irreversible ? { irreversible: true } : {}),
             ...(pending.advice?.recommendation === 'deny' ? { advisedAgainst: true } : {}),
             call: { tool: pending.tool_name, input: pending.input },
           },
@@ -294,6 +336,10 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
         const now = deps.live(taskId);
         return stands() && !!now && fitsWait(order, waitOf(now));
       };
+      const took = { state: 'sent' as const, taskId, threadKey: live.key };
+      const not = { state: 'refused' as const, message: NOT_TAKEN };
+      let late: (end: typeof took | typeof not) => void = () => {};
+      const later = new Promise<typeof took | typeof not>((resolve) => (late = resolve));
       const handed = await handOver(
         (onAccepted) =>
           deps.send({
@@ -307,12 +353,13 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
           }),
         TAKE_MS,
         logger,
+        (end) => late(end === 'taken' ? took : not),
       );
-      if (handed === 'timeout') return { state: 'unknown' };
-      return handed === 'taken'
-        ? { state: 'sent', taskId, threadKey: live.key }
-        : { state: 'refused', message: '그 작업이 지시를 받지 않았습니다. 이유는 작업의 스레드에 있습니다' };
+      return handed === 'timeout' ? { state: 'unknown', later } : handed === 'taken' ? took : not;
     },
+
+    recall: ({ id, taskId = '', threadKey = deps.live(taskId)?.key }) => !!threadKey && deps.recallSend(threadKey, id),
+    pullState: deps.pullState,
 
     findOrder: async (project, order) => {
       const waits = waitingInLine(project).find(({ message }) => message?.dashboardClientRef === order.id);
@@ -347,6 +394,25 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
         content: [{ type: 'text', text }],
         maxSteps: 1,
       }),
+    reads: deps.reads,
+    remind: async (project, userId, waits) => {
+      if (!deps.hears(userId)) return;
+      const page = deps.pageOf(project.id);
+      const linkOf = (taskId: string) => page && `${page}#task=${encodeURIComponent(taskId)}`;
+      await deps.tell(userId, () => {
+        // Slack takes its time: they may have answered, or may not see it any more.
+        const tasks = byNumber(deps.board(project));
+        const open = waits.flatMap((each): Reminder[] => {
+          const task = tasks.get(each.taskId);
+          const live = deps.live(each.taskId);
+          const wait = live && waitsOf(live).find(({ id, form = id }) => form === each.wait);
+          if (!task || !wait || !deps.reads(project, userId, task)) return [];
+          // Of a form that is answered in part only what is still open.
+          return [each.kind === 'question' ? { ...each, text: wait.text } : each];
+        });
+        return open.length && deps.hears(userId) ? reminderMessage(project.name, open, linkOf, page) : undefined;
+      });
+    },
     changed: (projectId) => deps.heard(projectId, false),
     growing: (projectId) => deps.heard(projectId, true),
   };

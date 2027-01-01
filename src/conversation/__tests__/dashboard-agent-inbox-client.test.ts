@@ -638,7 +638,7 @@ describe('work-log entries are <ui-work-log> data (the element escapes them); th
   type Entry = Record<string, unknown> & { id: string; kind: string };
   const { wlEntryOf } = load<{ wlEntryOf(st: unknown, e: unknown): Entry }>(
     ['decodeSlackEntities', 'esc', 'escAttr', ...WL_INSTRUCTION_FNS, 'wlToolSummary', 'wlEntryOf'],
-    ['WL_LABELS', ...WL_INSTRUCTION_VARS],
+    ['WL_LABELS', 'WL_PERMISSION_LABELS', ...WL_INSTRUCTION_VARS],
     {
       wlCardData: (_st: unknown, key: number) => ({ status: key === 9 ? 'error' : 'success' }),
       wlAgentOf: (id: string) => ({ id, name: 'A2 librarian', status: 'done' }),
@@ -669,6 +669,21 @@ describe('work-log entries are <ui-work-log> data (the element escapes them); th
     expect(wlEntryOf(ST, { seq: 4, kind: '"><svg onload=alert(1)>', text: 'x' }).kind).toBe('narration');
     expect(wlEntryOf(ST, { seq: 6, kind: '__proto__', text: '"' }).kind).toBe('narration');
     expect(wlEntryOf(ST, { seq: '5" onmouseover="x', kind: 'final', text: 'x' }).id).toBe('0');
+  });
+
+  it('a yes that was said in the project’s chat stands with its words, which nobody translates', () => {
+    const permission = { decision: 'approve' };
+    const said = wlEntryOf(ST, {
+      seq: 1,
+      kind: 'permission',
+      text: '✅ 권한 승인 · Bash',
+      permission,
+      chatQuote: '승인',
+    });
+    expect(said.text).toBe('✅ 권한 승인 · Bash · 프로젝트 채팅에서 “승인”');
+    expect(wlEntryOf(ST, { seq: 2, kind: 'notice', text: '✅ 목표 계속 · Z', chatQuote: 'go on' }).text).toBe(
+      '✅ 목표 계속 · Z · 프로젝트 채팅에서 “go on”',
+    );
   });
 
   it('a tool call is the entry the page’s card fills (status from the card); a result alone is its own card; a spawn carries its child', () => {

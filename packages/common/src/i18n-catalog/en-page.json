@@ -1,4 +1,5 @@
 {
+  "로그인을 확인하지 못했습니다. 잠시 뒤 다시 보내 주세요": "Couldn't check your sign-in. Please send it again in a moment",
   " (+서브 ": " (+sub ",
   " (그 전 지출 미포함)": " (spend before that not included)",
   " (기본값)": " (default)",
@@ -2816,6 +2817,7 @@
   "</p><p class=\"ask-why\">허락하면 ": "</p><p class=\"ask-why\">If you allow it, it runs with ",
   "님의 계정과 비용으로 실행합니다. 내용이 바뀌면 다시 묻습니다.</p>": "'s account and cost. You are asked again when it changes.</p>",
   "<span>다음 실행 ": "<span>Next run ",
+  "<span>게시 채널: ": "<span>Posts to: ",
   "매번 새 작업": "New task each time",
   "<ul class=\"cr-runs\" aria-label=\"지난 실행\">": "<ul class=\"cr-runs\" aria-label=\"Past runs\">",
   "크론잡을 지금 실행합니다": "The cron job is running now",
@@ -2881,6 +2883,9 @@
   "이어서": "Continued",
   "승인 전달": "Approval passed on",
   "앞 병합 뒤 전달": "After the merge before it",
+  " · 프로젝트 채팅에서 “": " · in the project chat: “",
+  "새 말에 답한 뒤 전달": "After your newer message",
+  "이 말이 앞의 승인을 바꿀 수 있습니다. 다시 묻거나 다시 승인할 때까지 그 승인으로는 아무것도 하지 않습니다": "This may change what you approved before. Nothing goes on by that approval until you send this again or approve anew",
   "허락을 기다립니다: ": "Waits for permission: ",
   "목표 계속": "going on with its goal",
   "<span class=\"ch-name\">시작하는 중</span></span></li>": "<span class=\"ch-name\">Starting</span></span></li>",

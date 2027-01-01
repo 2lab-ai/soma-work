@@ -37,6 +37,9 @@ export interface CompactDispatchPayload {
     dashboardClientRef?: string;
     /** #1533: nobody known said it (`routeContext.actorUnknown`) — the replay says so too. */
     actorUnknown?: boolean;
+    /** #1584: the cron job whose work it does, and whose own words it has — so does, and has, its replay. */
+    cronJobId?: string;
+    saidBy?: string;
   };
   text: string;
 }
@@ -73,6 +76,9 @@ export interface CompactStateSession {
     dashboardClientRef?: string;
     /** #1533: nobody known said it — the replay says so too. */
     actorUnknown?: boolean;
+    /** #1584: the cron job whose work it does, and whose own words it has — so does, and has, its replay. */
+    cronJobId?: string;
+    saidBy?: string;
   } | null;
   /**
    * Deferred post-compact re-dispatch queue, in arrival order. Multiple
@@ -119,6 +125,21 @@ export function isCompactionInProgress(session: CompactStateSession, nowMs: numb
   return nowMs - startedAt <= COMPACTION_IN_PROGRESS_MAX_MS;
 }
 
+const sameOrigin = (a: { cronJobId?: string; saidBy?: string }, b: { cronJobId?: string; saidBy?: string }): boolean =>
+  a.cronJobId === b.cronJobId && a.saidBy === b.saidBy;
+
+/**
+ * #1584 — what a parked turn keeps of who started it: whose own words it has (a command that asks for a signed-in person,
+ * a goal set from them) and which cron job's work it does.
+ */
+export function replayedOrigin(event: { saidBy?: string; routeContext?: { cronJobId?: string } }): {
+  cronJobId?: string;
+  saidBy?: string;
+} {
+  const cronJobId = event.routeContext?.cronJobId;
+  return { ...(cronJobId ? { cronJobId } : {}), ...(event.saidBy ? { saidBy: event.saidBy } : {}) };
+}
+
 /**
  * Stash a user message that arrived while compaction is running so it can be
  * replayed after the /compact turn ends. Ordered, author-preserving merge:
@@ -145,6 +166,8 @@ export function stashUserMessageDuringCompaction(
   // replaces its pending copy by — merged, that turn would hold other words, or the ref be lost.
   // So does a turn nobody known said (#1533, `actorUnknown`): merged with the owner's own words, one of the two would
   // run as the other (a node card's sandbox goes by who spoke).
+  // And words somebody signed are not merged with what nobody did, nor a cron job's work with what is none (#1584,
+  // `sameOrigin`): the owner's own words and a viewer token's send both run as the owner.
   if (ctx.verbatimPrompt || ctx.hostTurn || ctx.dashboardClientRef || ctx.actorUnknown) {
     queue.push({ ctx, text });
     return;
@@ -156,7 +179,8 @@ export function stashUserMessageDuringCompaction(
     !last.ctx.verbatimPrompt &&
     !last.ctx.hostTurn &&
     !last.ctx.dashboardClientRef &&
-    !last.ctx.actorUnknown
+    !last.ctx.actorUnknown &&
+    sameOrigin(last.ctx, ctx)
   ) {
     last.text += `\n${text}`;
     return;
@@ -167,7 +191,8 @@ export function stashUserMessageDuringCompaction(
     session.pendingEventContext?.user === ctx.user &&
     !session.pendingEventContext.hostTurn &&
     !session.pendingEventContext.dashboardClientRef &&
-    !session.pendingEventContext.actorUnknown
+    !session.pendingEventContext.actorUnknown &&
+    sameOrigin(session.pendingEventContext, ctx)
   ) {
     session.pendingUserText += `\n${text}`;
     return;

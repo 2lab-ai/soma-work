@@ -82,7 +82,13 @@ export function resumeEvent(entry: UserTaskEntry): Record<string, unknown> {
     text: RESUME_PROMPT,
     synthetic: true,
     skipDispatch: true,
-    routeContext: { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true, userTaskEntryId: entry.id },
+    routeContext: {
+      skipAutoBotThread: true,
+      verbatimPrompt: true,
+      hostTurn: true,
+      cardWake: 'turn',
+      userTaskEntryId: entry.id,
+    },
   };
 }
 

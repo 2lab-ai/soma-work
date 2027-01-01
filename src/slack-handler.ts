@@ -78,6 +78,7 @@ import { SlackDmChannel } from './notification-channels/slack-dm-channel';
 import { TelegramChannel } from './notification-channels/telegram-channel';
 import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
+import { isOrderRef } from './projects/chat/order-route';
 import { closeRecordedTurn, forgetCut, openRecordedTurn, startedTurn } from './projects/cut-turns';
 import { carryProjectTask, joinNewCard, projectTurnRefusalOf } from './projects/task';
 import { projectMembershipOf, projectRefusal } from './projects/turn';
@@ -119,6 +120,7 @@ import {
   rollbackWorkLogInstructionPoints,
   rollbackWorkLogPoints,
 } from './session/context-rollback';
+import { cronJobOfTurn, noteCronWork } from './session/cron-output';
 import {
   type ActionHandlerContext,
   ActionHandlers,
@@ -137,11 +139,11 @@ import {
   SessionUiManager,
   type SlackApiHelper,
   StatusReporter,
+  saidInSlack,
   ThreadPanel,
   TodoDisplayManager,
   ToolEventProcessor,
   ToolTracker,
-  withoutHostOnlyFields,
 } from './slack';
 import { AnswerNotKeptError } from './slack/actions/answer-not-kept';
 import {
@@ -216,6 +218,7 @@ import {
   formatGoalObjectiveForSlack,
   formatResumedGoalLine,
   moveQueuedGoal,
+  noteGoalSigner,
   pauseCurrentGoal,
   pauseCurrentGoalHoldingQueue,
   restoreGoalState,
@@ -493,9 +496,16 @@ interface NodeRequestHold {
   id?: string;
 }
 
-/** The question a held answer closed as it went in, and how it is asked again when nothing kept the answer. */
+/**
+ * The question a held answer closed as it went in, and how it is asked again when nothing kept the answer: neither a
+ * line nor a turn (`noteTurnAccepted`).
+ */
 interface TakenQuestion {
   giveBack?: () => void;
+  /** A turn began with the answer … */
+  started?: true;
+  /** … and broke before the model had it. */
+  unread?: boolean;
 }
 
 export class SlackHandler {
@@ -1303,6 +1313,8 @@ export class SlackHandler {
         hostTurn?: boolean;
         actorUnknown?: boolean;
         admittedReplay?: string;
+        cronJobId?: string;
+        saidBy?: string;
       },
       text: string,
       opts?: { compactRedispatch?: boolean },
@@ -1376,7 +1388,7 @@ export class SlackHandler {
       createAssistantContainer({
         logger: this.logger,
         // #854 — a door Slack events come in by besides EventRouter: the host-only fields are dropped here too.
-        handleMessage: (event, say) => this.handleMessage(withoutHostOnlyFields(event), say),
+        handleMessage: (event, say) => this.handleMessage(saidInSlack(event), say),
       }),
     );
 
@@ -2341,11 +2353,11 @@ export class SlackHandler {
     const taken: TakenQuestion = {};
     try {
       await this.admitMessage(event, say, hasSlackMessage, userTaskAdmitted, nodeHold, taken);
-    } catch (error) {
-      // Nothing kept the answer: its question is asked again.
-      if (error instanceof AnswerNotKeptError) taken.giveBack?.();
-      throw error;
     } finally {
+      // Nothing kept the answer (a halted thread, a directory that is gone, a stop before its turn): it is asked again.
+      if (!taken.started || taken.unread) taken.giveBack?.();
+      this.takenQuestions.delete(`${event.channel}:${event.ts}`);
+      if (!this.takenQuestions.size) this.readRuns.clear();
       this.letGoNodeRequest(nodeHold);
     }
   }
@@ -2434,7 +2446,14 @@ export class SlackHandler {
       // the answer, whatever it says: "help" is no command there.
       if (!userTaskAdmitted && event.meantFor.question !== undefined && event.questionAnswer !== true) {
         taken.giveBack = this.takeHeldQuestion(event);
+        this.takenQuestions.set(`${event.channel}:${event.ts}`, taken);
         event = { ...event, questionAnswer: true };
+      }
+      if (userTaskAdmitted) {
+        const key = `${event.channel}:${event.ts}`;
+        taken.giveBack = this.questionsInLine.get(key);
+        this.questionsInLine.delete(key);
+        if (taken.giveBack) this.takenQuestions.set(key, taken);
       }
       if (after !== undefined) event = { ...event, meantFor: { ...event.meantFor, turn: this.standsAt(event) } };
     }
@@ -2639,6 +2658,7 @@ export class SlackHandler {
       // Durably stored, like a follow-up behind a busy slot: a host waiting for the receipt hears it now.
       // #1466 — a dashboard send's chat says it waits in the person's task queue.
       noteInstructionStage(sessionKey, event.dashboardClientRef, 'queued');
+      if (taken.giveBack) this.questionsInLine.set(`${event.channel}:${event.ts}`, taken.giveBack);
       this.noteTurnAccepted(event.channel, event.ts);
       return;
     }
@@ -2716,6 +2736,14 @@ export class SlackHandler {
     }
 
     const report = await started.run.settled;
+    if (taken.giveBack) {
+      const run = report?.outcome as { result?: string; reason?: string } | undefined;
+      const read = this.readRuns.delete(`${sessionKey}:${started.run.turnEpoch}`);
+      // Broken off or stopped before the model had the answer: nobody has it. A retry goes on with the task, not with
+      // these words; only a compaction brings them back.
+      const broke = run?.result === 'error' || run?.result === 'interrupted';
+      taken.unread = !read && broke && !isAutoCompactStop(report?.outcome);
+    }
     // #1466 — the run ended: a dashboard send still starting never reached the model (an error, a stop).
     noteInstructionRunEnded(sessionKey, event.dashboardClientRef, started.run.turnEpoch);
     // Review round 3 of #1571 — the request's own run is over: a hold still on it ends (`started` — it ran; `taken` — it
@@ -3046,6 +3074,7 @@ export class SlackHandler {
             { threadTs: originalThreadTs },
           ),
         );
+        noteInstructionStage(this.resolveFollowupSessionKey(event), event.dashboardClientRef, 'not-delivered');
         return { result: 'blocked', reason: `stop refused: ${detail}` };
       }
       const followUpPrompt = trimmedText.slice(1).trim();
@@ -3073,6 +3102,8 @@ export class SlackHandler {
         // The freeze already happened inside `abortSession`, BEFORE the abort
         // (`beforeAbort`) — there is deliberately no second freeze here: two
         // owners of the same transition is how the two drift apart.
+        // It is done, whatever ran: sent again after a lost answer, it would stop a turn that has started since.
+        this.noteAnswered(event);
         return { result: 'blocked', reason: 'explicit user abort' };
       }
     }
@@ -3181,6 +3212,9 @@ export class SlackHandler {
     // (existing session WITH sessionId, reset mid-routing) is forced to defer
     // inside CommandRouter's new-remainder re-route. Synthetic turns never defer.
     const preRouteSession = this.claudeHandler.getSession?.(channel, originalThreadTs);
+    // #1584 — whose work the turn does, settled before anything can park it for a compaction: its replay carries it.
+    const cronJobId = cronJobOfTurn(event, preRouteSession);
+    if (cronJobId) event.routeContext = { ...event.routeContext, cronJobId };
     const deferSkillFire = !event.synthetic && (!preRouteSession || preRouteSession.sessionId === undefined);
 
     // Step 2: Route commands
@@ -3559,6 +3593,7 @@ export class SlackHandler {
             event.user,
             userSettingsStore.getUserGoalMaxContinuations(event.user),
           );
+          noteGoalSigner(applied.goal, event.saidBy);
           this.claudeHandler.saveSessions();
           if (applied.activated) {
             this.show('notice', () =>
@@ -3658,6 +3693,7 @@ export class SlackHandler {
             event.user,
             userSettingsStore.getUserGoalMaxContinuations(event.user),
           );
+          noteGoalSigner(applied.goal, event.saidBy);
           this.claudeHandler.saveSessions();
           if (applied.activated) {
             // A status notice (spec 10 §3.2-5): posted at compact and above,
@@ -3840,8 +3876,10 @@ export class SlackHandler {
       // The opening reaches the model now: the goal has had its first turn.
       this.markGoalOpeningStarted(event, channel, originalThreadTs);
       // The message is taken: its turn runs now (a host waiting on it — `onTurnAccepted` — hears so).
-      this.noteTurnAccepted(event.channel, event.ts);
+      this.noteTurnAccepted(event.channel, event.ts, 'turn');
 
+      const waiting = hostWaitFor(activeChannel, activeThreadTs) !== undefined;
+      noteCronWork(event, sessionResult.session as ConversationSession, waiting);
       agentSession = this.createAgentSession(sessionResult, wrappedSay, {
         channel: activeChannel,
         threadTs: activeThreadTs,
@@ -3865,6 +3903,8 @@ export class SlackHandler {
         // Main parity — a synthetic turn that carries its user's own authority: their cron fire, their goal's
         // continuation, the resume of their turn a restart cut. A node card counts it as that user's turn.
         ownerOriginated: ownerOriginatedTurn(event),
+        cronJobId: event.routeContext?.cronJobId,
+        saidBy: event.saidBy,
         literalPrompt,
         // #785: a dashboard send's ref — survives the text rewrites above (routed continuation,
         // follow-up prompt, directive remainder), so the panel still finds its own instruction.
@@ -4151,6 +4191,10 @@ export class SlackHandler {
       actorUnknown?: boolean;
       /** Main parity — a synthetic turn with its user's own authority (cron fire, goal continuation, resume). */
       ownerOriginated?: boolean;
+      /** #1584 — the cron job whose work the turn does. */
+      cronJobId?: string;
+      /** #1584 — whose own words the turn has (`MessageEvent.saidBy`). */
+      saidBy?: string;
       /** The first turn's text is a goal objective — never an SDK slash command. */
       literalPrompt?: boolean;
       /** #785 — the dashboard send's ref (`event.dashboardClientRef`), recorded on its user turn. */
@@ -4239,6 +4283,8 @@ export class SlackHandler {
       hostTurn: context.hostTurn === true,
       actorUnknown: context.actorUnknown === true,
       ownerOriginated: context.ownerOriginated === true,
+      cronJobId: context.cronJobId,
+      saidBy: context.saidBy,
       literalPrompt: context.literalPrompt === true,
       clientRef: context.clientRef,
       ...(context.promptNotice ? { promptNotice: context.promptNotice } : {}),
@@ -4409,9 +4455,19 @@ export class SlackHandler {
 
   private turnAcceptanceWaiters?: Map<string, () => void>;
 
+  /** The questions held answers have closed on their way in, by the answer's message. */
+  private readonly takenQuestions = new Map<string, TakenQuestion>();
+  /** … and those whose answer waits in its writer's own line: refused when it comes back from there, it is asked again. */
+  private readonly questionsInLine = new Map<string, () => void>();
+  /** The runs whose words the model has had, by slot and turn, while somebody has to know. */
+  private readonly readRuns = new Set<string>();
+
   /** The message `channel:ts` was taken (see {@link onTurnAccepted}): its waiter, once. Never throws. */
-  private noteTurnAccepted(channel: string, ts: string): void {
+  private noteTurnAccepted(channel: string, ts: string, by: 'line' | 'turn' = 'line'): void {
     const key = `${channel}:${ts}`;
+    const taken = this.takenQuestions.get(key);
+    if (taken && by === 'line') taken.giveBack = undefined;
+    else if (taken) taken.started = true;
     const waiter = this.turnAcceptanceWaiters?.get(key);
     if (!waiter) return;
     this.turnAcceptanceWaiters?.delete(key);
@@ -4540,6 +4596,24 @@ export class SlackHandler {
   queuedSend(sessionKey: string, clientRef: string): boolean {
     const items = this.getFollowupView(sessionKey)?.items ?? [];
     return items.some((item) => item.state !== 'cancelled' && item.message.dashboardClientRef === clientRef);
+  }
+
+  /**
+   * Take a message a host sent under this ref out of the session's queue. False: it is not there, or a turn has it.
+   * Throws when it is there still.
+   */
+  recallSend(sessionKey: string, clientRef: string): boolean {
+    const queue = this.followupQueue;
+    const item = queue
+      ?.list(sessionKey)
+      .find(({ state, message }) => ['queued', 'paused'].includes(state) && message.dashboardClientRef === clientRef);
+    // When the queue cannot be written it throws: the message is still there, and that is not for the sender to guess.
+    if (!queue || !item || !queue.cancelItem(sessionKey, item.id, item.epoch, '보낸 사람이 거두었습니다').ok)
+      return false;
+    noteInstructionStage(sessionKey, clientRef, 'refused');
+    void this.syncFollowupReactionsFor([item]).catch(() => undefined);
+    void this.refreshFollowupSurface(sessionKey);
+    return true;
   }
 
   /**
@@ -4991,16 +5065,24 @@ export class SlackHandler {
    */
   private takeHeldQuestion(event: MessageEvent): () => void {
     const key = this.resolveFollowupSessionKey(event);
-    const panel = this.sessionOfEvent(event)?.actionPanel;
+    const session = this.sessionOfEvent(event);
+    const panel = session?.actionPanel;
     if (!key || !panel) return () => {};
     const { waitingForChoice, pendingQuestion, pendingChoice, choiceMessageTs, choiceMessageLink, choiceBlocks } =
       panel;
     const was = { waitingForChoice, pendingQuestion, pendingChoice, choiceMessageTs, choiceMessageLink, choiceBlocks };
     this.recordTypedAnswer(key, this.isFollowupTurnBusy(key) ? 'working' : 'idle');
     return () => {
-      const now = this.sessionOfEvent(event)?.actionPanel;
-      // Another one may be asked by now.
-      if (!now || now.waitingForChoice || now.pendingQuestion || now.pendingChoice) return;
+      const now = session?.actionPanel;
+      // Another task may be there by now, or another question.
+      if (
+        !now ||
+        this.sessionOfEvent(event) !== session ||
+        now.waitingForChoice ||
+        now.pendingQuestion ||
+        now.pendingChoice
+      )
+        return;
       Object.assign(now, was);
       this.claudeHandler.setActivityStateByKey?.(key, 'waiting');
       this.claudeHandler.broadcastSessionUpdate?.();
@@ -5393,6 +5475,7 @@ export class SlackHandler {
         threadTs,
         text: (event.text ?? '').trim(),
         say: wrappedSay,
+        ...(event.saidBy === event.user ? {} : { unsigned: true }),
         admitOpening: (opening) => {
           // Attachments belong to the goal THIS message set — never to a goal
           // `goal done` promoted.
@@ -6943,8 +7026,9 @@ export class SlackHandler {
       // #1533 (review R3 of #1553) — a node card's line runs in the order it was sent: a row sent before this one that
       // waits for a later turn (one the running turn does not take, a command) is not overtaken — this one waits behind
       // it, and the boundary runs both in that order. Checked here, with nothing but synchronous code left before the push.
-      if (this.rowWaitsAhead(sessionKey, item, slotKey, liveTurnEpoch)) {
-        this.logger.debug('Follow-up not steered — a node card row sent before it waits for the next turn', {
+      // The turn itself is asked again too: while files were downloaded, another may have taken the slot.
+      if (this.waitsForNextTurn(sessionKey, event) || this.rowWaitsAhead(sessionKey, item, slotKey, liveTurnEpoch)) {
+        this.logger.debug('Follow-up not steered — it, or a row sent before it, waits for the next turn', {
           sessionKey,
           itemId: item.id,
         });
@@ -7069,11 +7153,15 @@ export class SlackHandler {
    *   card — the main MCP policy's user and admin bit were captured when its options were built,
    *   `ClaudeHandler.liveTurnSpeaker`). No turn running yet: the push is refused and the row waits for the turn to open
    *   (#956), where this is asked again. A handler that cannot say whom its turn runs as takes nothing (fail closed).
-   * A project's task: {@link projectTurnWaitsFor}. False on any other card: nothing changes there.
+   * A project's task: {@link projectTurnWaitsFor}. A cron job's work (#1584): `cronJobOfTurn`. False on any other card:
+   * nothing changes there.
    */
   private waitsForNextTurn(sessionKey: string, event: MessageEvent): boolean {
     const canonical = this.canonicalFollowupKey(sessionKey);
     const card = this.claudeHandler?.getSessionByKey?.(canonical);
+    // #1584 — a turn that does a cron job's work posts in the job's channels, so only words that may do that work join
+    // it; and such words do not join a turn that cannot (a mail's): their own next turn can.
+    if (card && !!cronJobOfTurn(event, card) !== (card.cronWork?.now === true)) return true;
     if (!card?.nodePlacement) return this.projectTurnWaitsFor(canonical, card, event.user);
     if (
       Boolean(event.files?.length) ||
@@ -7103,7 +7191,7 @@ export class SlackHandler {
   }
 
   /**
-   * #1533 (review R3 of #1553) — on a node card or a project's task, does a row of `rowKey` sent before `item` still
+   * #1533 (review R3 of #1553) — on a node card, a cron job's card or a project's task, does a row of `rowKey` sent before `item` still
    * wait for a later turn (one {@link waitsForNextTurn} holds, a command, an author who may not interrupt)? Then `item`
    * waits behind it: the card's line runs in the order it was sent. A row waiting for this run's input to open (#962) is not one —
    * that line keeps its own order. False on any other card.
@@ -7111,7 +7199,8 @@ export class SlackHandler {
   private rowWaitsAhead(rowKey: string, item: FollowupItem, slotKey: string, turnEpoch: number | undefined): boolean {
     const queue = this.followupQueue;
     const card = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(rowKey));
-    if (!queue || (!card?.nodePlacement && !projectMembershipOf(card?.taskId))) return false;
+    const ordered = card?.nodePlacement || card?.cronWork || card?.cronJob || projectMembershipOf(card?.taskId);
+    if (!queue || !ordered) return false;
     const waitingForOpen = new Set(
       (this.followupSteerOnOpen.get(slotKey) ?? [])
         .filter((row) => row.rowKey === rowKey && (row.turnEpoch === undefined || row.turnEpoch === turnEpoch))
@@ -7673,7 +7762,11 @@ export class SlackHandler {
     }
 
     if (item.state === 'queued') {
-      const result = queue.editQueued(sessionKey, item.id, item.epoch, edit.text);
+      const result = queue.editQueued(sessionKey, item.id, item.epoch, edit.text, {
+        // Slack lets only its author edit a message.
+        saidBy: item.message?.saidBy,
+        dropRef: isOrderRef(item.message?.dashboardClientRef),
+      });
       if (!result.ok) {
         this.logger.debug('Queued item edit refused', { sessionKey, itemId: item.id, reason: result.reason });
         return;
@@ -8009,7 +8102,14 @@ export class SlackHandler {
    * would be the clicker rewriting the item (A30).
    */
   private async editFollowupFromDashboard(
-    request: { sessionKey: string; itemId: string; epoch: number; text?: string; adminMode?: true },
+    request: {
+      sessionKey: string;
+      itemId: string;
+      epoch: number;
+      text?: string;
+      actorUserId?: string;
+      adminMode?: true;
+    },
     presser: string,
   ): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
     const queue = this.followupQueue;
@@ -8033,7 +8133,10 @@ export class SlackHandler {
     }
     // Z 2026-11-27 — the new words carry 관리자 모드 only when this edit was made in it.
     const result = queue.editQueued(request.sessionKey, request.itemId, request.epoch, text, {
+      dropRef: isOrderRef(item.message.dashboardClientRef),
       adminModeInstruction: request.adminMode === true,
+      // #1584 — and they are signed only when their writer signed in (a viewer token edits as the owner).
+      saidBy: request.actorUserId,
     });
     if (!result.ok) return { ok: false, status: 409, message: SlackHandler.dashboardEditRefusal(result.reason, item) };
     // #1472 — an edit can turn the head of the line into a command: the held turn asks its gate again.
@@ -8551,6 +8654,9 @@ export class SlackHandler {
     // #1466 — a dashboard send whose run this is (its epoch, or the run a post-compact replay runs in): the model has it.
     // Recorded under the slot's key (handleMessage's), which differs from the executor's while a migration is bound.
     noteInstructionReachedModel(this.boundFollowupSlot(sessionKey) ?? sessionKey, { turnEpoch, replayEpoch });
+    if (this.takenQuestions.size && turnEpoch !== undefined) {
+      this.readRuns.add(`${this.boundFollowupSlot(sessionKey) ?? sessionKey}:${turnEpoch}`);
+    }
     // The task goes on: what the last process left without an answer is taken up.
     forgetCut(this.taskIdOf(sessionKey));
     const dispatcher = this.followupDispatcher;
@@ -8913,7 +9019,7 @@ export class SlackHandler {
       text: SlackHandler.AUTO_COMPACT_CONTINUATION_TEXT,
       synthetic: true,
       skipDispatch: true,
-      routeContext: { skipAutoBotThread: true, hostTurn: true },
+      routeContext: { skipAutoBotThread: true, hostTurn: true, cardWake: 'turn' },
     };
     this.logger.info('Auto-compact stop: resuming the work (compacts first)', { sessionKey });
     void this.handleMessage(
@@ -9801,6 +9907,7 @@ export class SlackHandler {
         teamId: (event as any).team ?? '',
         threadTs: event.thread_ts ?? event.ts,
         respond,
+        unsigned: event.saidBy !== event.user,
       });
       const result = await zRouter.dispatch(inv);
 
@@ -12210,13 +12317,10 @@ export class SlackHandler {
       throw new Error('Session not found');
     }
     const actor = actorUserId || session.ownerId;
-    if (opts?.adminMode) {
-      await this.actionHandlers.handleDashboardChoiceAnswer(sessionKey, choiceId, label, question, actor, {
-        adminMode: true,
-      });
-    } else {
-      await this.actionHandlers.handleDashboardChoiceAnswer(sessionKey, choiceId, label, question, actor);
-    }
+    await this.actionHandlers.handleDashboardChoiceAnswer(sessionKey, choiceId, label, question, actor, {
+      ...(opts?.adminMode ? { adminMode: true } : {}),
+      ...(actorUserId ? { signedIn: true } : {}),
+    });
   }
 
   /** Handle multi-choice form submission from dashboard */
@@ -12231,11 +12335,10 @@ export class SlackHandler {
       throw new Error('Session not found');
     }
     const actor = actorUserId || session.ownerId;
-    if (opts?.adminMode) {
-      await this.actionHandlers.handleDashboardMultiChoiceAnswer(sessionKey, selections, actor, { adminMode: true });
-    } else {
-      await this.actionHandlers.handleDashboardMultiChoiceAnswer(sessionKey, selections, actor);
-    }
+    await this.actionHandlers.handleDashboardMultiChoiceAnswer(sessionKey, selections, actor, {
+      ...(opts?.adminMode ? { adminMode: true } : {}),
+      ...(actorUserId ? { signedIn: true } : {}),
+    });
   }
 
   /** Handle hero "Submit All Recommended" from dashboard (group-only one-click) */
@@ -12249,11 +12352,10 @@ export class SlackHandler {
       throw new Error('Session not found');
     }
     const actor = actorUserId || session.ownerId;
-    if (opts?.adminMode) {
-      await this.actionHandlers.handleDashboardSubmitRecommended(sessionKey, actor, { adminMode: true });
-    } else {
-      await this.actionHandlers.handleDashboardSubmitRecommended(sessionKey, actor);
-    }
+    await this.actionHandlers.handleDashboardSubmitRecommended(sessionKey, actor, {
+      ...(opts?.adminMode ? { adminMode: true } : {}),
+      ...(actorUserId ? { signedIn: true } : {}),
+    });
   }
 
   /**
@@ -12349,6 +12451,7 @@ export class SlackHandler {
         actor,
         userSettingsStore.getUserGoalMaxContinuations(actor),
       );
+      noteGoalSigner(result.goal, actorUserId);
       // On the goal itself: its opening turn carries them whenever it runs (`admitGoalOpeningTurnOrThrow`).
       if (openingFiles?.length) result.goal.openingFiles = openingFiles;
       if (openingPrompt) result.goal.openingPrompt = openingPrompt;
@@ -12403,7 +12506,9 @@ export class SlackHandler {
     if (request.action === 'pause') return this.pauseGoalFromHost(sessionKey, session, request.goalId, actor);
     if (request.action === 'resume') return this.resumeGoalFromHost(sessionKey, session, request.goalId, actor);
     if (request.action === 'move') return this.moveGoalFromHost(session, request.goalId, request.to);
-    if (request.action === 'edit') return this.editGoalFromHost(session, request.goalId, request.objective, actor);
+    if (request.action === 'edit') {
+      return this.editGoalFromHost(session, request.goalId, request.objective, actor, actorUserId);
+    }
 
     // ── delete ──
     const { goalId, expect } = request;
@@ -12549,7 +12654,8 @@ export class SlackHandler {
     session: ConversationSession,
     goalId: string,
     rawObjective: string,
-    actor?: string,
+    actor: string,
+    signer: string | undefined,
   ): Promise<HostGoalActionResult> {
     const objective = rawObjective.trim();
     const invalid = validateSessionGoalObjective(objective);
@@ -12561,7 +12667,8 @@ export class SlackHandler {
     // The edited words decide the opening skill again, as an add does: a `$skill` kept, changed or removed with them.
     const goal = session.goalQueue?.find((g) => g.goalId === goalId);
     if (goal) {
-      const openingPrompt = this.goalOpeningSkillOf(objective, actor ?? goal.createdBy);
+      noteGoalSigner(goal, signer);
+      const openingPrompt = this.goalOpeningSkillOf(objective, actor);
       if (openingPrompt) goal.openingPrompt = openingPrompt;
       else delete goal.openingPrompt;
     }

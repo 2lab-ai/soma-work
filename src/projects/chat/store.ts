@@ -17,11 +17,14 @@ import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
 import type { DisplayLang } from '@soma/common/i18n';
 import { projectDir } from '@soma/process-shared/projects/memory.js';
 import type { SessionTokens } from '../../task-turn/epic-cost';
+import { prKey } from './pull-requests';
 
 /** The posts the live file holds; over it, the older half goes to the next numbered file. */
 export const LIVE_POSTS_MAX = 200;
 /** Told events and finished orders are kept this many: enough to know a repeated one. */
 const SETTLED_MAX = 500;
+/** What holds an approval up stays in the live file for as long as one lasts (`APPROVAL_LASTS_MS`). */
+const HOLDS_UP_MS = 24 * 60 * 60_000;
 
 export interface ChatFile {
   id: string;
@@ -37,9 +40,10 @@ export interface ChatTaskRef {
   threadKey?: string;
   /**
    * `new`: started for this post; `again`: an earlier task was instructed; `approved`: it was given the person's
-   * approval; `held`: it gets that once others' pull requests are merged; `report`: the post tells of it.
+   * approval; `held`: it gets that once others' pull requests are merged; `waiting`: once newer words are answered;
+   * `report`: the post tells of it.
    */
-  how: 'new' | 'again' | 'approved' | 'held' | 'report';
+  how: 'new' | 'again' | 'approved' | 'held' | 'waiting' | 'report';
 }
 
 export interface ChatSuggestion {
@@ -83,6 +87,13 @@ export interface ChatPost {
   letInBy?: string;
   /** Why it failed or was refused, for its writer. */
   error?: string;
+  /**
+   * It has no whole answer, and may change what its writer had approved: nothing goes on by that until this is sent again
+   * or they approve anew.
+   */
+  holdsUp?: true;
+  /** Its writer sent it again after it had failed: it is answered by itself, whatever they have written since. */
+  again?: true;
   // The project's post.
   answers?: string[];
   tasks?: ChatTaskRef[];
@@ -132,6 +143,17 @@ export interface ChatEvent {
   postId?: string;
 }
 
+/** Something a task waits for a person with, for the DM that tells them (`ProjectChats.remind`). Not news: see events. */
+export interface ChatWait {
+  id: string;
+  /** When it was first seen. */
+  at: number;
+  /** Whose words the turn that asks works on. The running bot knows it, and forgets it when it stops. */
+  by?: string;
+  /** When its person was told. */
+  remindedAt?: number;
+}
+
 /** A task by the numbers it has and had, and the thread it runs in (`ProjectTaskView`). */
 export interface TaskNumbers {
   taskId: string;
@@ -154,6 +176,8 @@ export interface ChatApproval {
   /** Their words that say it, out of the post the order comes from, and when they wrote them. */
   quote: string;
   at: number;
+  /** The last of their posts that this was read with: what they wrote after it may change it. */
+  asOf: string;
   /** The pull requests that may be merged, by address. */
   merge?: string[];
   /** Where may be deployed to, in words the person said or was asked with. */
@@ -203,10 +227,28 @@ export interface ChatOrder {
   /** The question it answers (`TaskWait.id`): to another one it does not go. */
   answers?: string;
   approval?: ChatApproval;
+  /**
+   * What its task was told that this takes the place of. Should this not arrive, or be taken out of the task's line
+   * unread, the task goes by that still, and hears that it does not stand (`takenBack`).
+   */
+  replaces?: string[];
+  /**
+   * These do not stand any more, and nobody knows yet whether its task has read of them: it is being taken out of the
+   * task's line (`recalled`). `was`: its state before that. `instead`: the order that is given in its place.
+   */
+  recalling?: { things: string[]; was: 'begun' | 'sent'; by: ChatWords; after?: string[]; instead?: string };
+  /** An order that tells its task what does not stand any more of what was approved; `after`: that it waits for these. */
+  takenBack?: { things: string[]; after?: string[] };
   /** The private tasks whose content the one who wrote it had read: only who reads those may read it. */
   about?: string[];
+  /** The messages whose words it carries, when there are more than the root. */
+  posts?: string[];
+  /** … and those a turn had read that gave only a person's own words: the turn may read on after a restart. */
+  read?: string[];
   /** The new task would be, or is, in a conversation not everyone reads. */
   hidden?: true;
+  /** That conversation. */
+  channelId?: string;
   /** Not there: a new task that has no number yet. */
   taskId?: string;
   /** The task's thread, once it is known. */
@@ -217,10 +259,33 @@ export interface ChatOrder {
   freedAt?: number;
   /**
    * `begun`: written before anything is sent. `sent`: the task took it. `refused`: it went nowhere, and the model was
-   * told so. One left at `begun` by a bot that died is finished by the host (`unsettledOrders`). `held`: an approval
-   * that waits for what comes before it, be it a merge or newer words; nothing was sent (`OrderDesk.release`).
+   * told so. One left at `begun` by a bot that died is finished by the host (`unsettledOrders`). `held`: nothing was
+   * sent. An approval waits for what comes before it, be it a merge or newer words; what tells a task that one does not
+   * stand, until that task takes it (`OrderDesk.release`).
    */
   state: 'held' | 'begun' | 'sent' | 'refused';
+}
+
+/** Whose words an order comes from, and in which turn. */
+export type ChatWords = Pick<
+  ChatOrder,
+  'runId' | 'rootPostId' | 'posts' | 'words' | 'userId' | 'lang' | 'letInBy' | 'about'
+>;
+
+/** Whether an order comes from one of these posts. */
+export const isFromPosts = (
+  { rootPostId, posts }: Pick<ChatOrder, 'rootPostId' | 'posts'>,
+  postIds: readonly string[],
+): boolean => (posts ?? [rootPostId]).some((id) => postIds.includes(id));
+
+/** What is approved no more: it was taken back, or said anew. */
+export interface Retraction {
+  which(order: ChatOrder, thing: string): boolean;
+  /** In whose words. A task that goes by it hears it from them. */
+  by: ChatWords;
+  /** The task it is said anew for, and what comes before it there now. */
+  task?: TaskNumbers;
+  after?: readonly string[];
 }
 
 export interface ChatTurn {
@@ -252,15 +317,23 @@ export interface ChatState {
   posts: ChatPost[];
   events: ChatEvent[];
   orders: ChatOrder[];
+  waits?: ChatWait[];
   turn?: ChatTurn;
   usage: ChatUsage;
   /** The part of it that went into turns about private tasks: only who sees them all is told of that. */
   hidden?: ChatUsage;
 }
 
+const WAITS_KEEP = 200;
+
 const isPending = (event: ChatEvent): boolean => event.state === 'pending';
 const isBegun = (order: ChatOrder): boolean => order.state === 'begun';
 const isHeld = (order: ChatOrder): boolean => order.state === 'held';
+const sameThing = (one: string, other: string): boolean => (prKey(one) ?? one) === (prKey(other) ?? other);
+const has = (things: readonly string[], thing: string): boolean => things.some((each) => sameThing(each, thing));
+/** The things of an order that still count: what it approves, or what it has to tell its task of. */
+const thingsOf = ({ approval, takenBack, state }: ChatOrder): string[] =>
+  state === 'refused' || approval?.over ? [] : approval ? approvedThings(approval) : (takenBack?.things ?? []);
 /** A person's post that is still to be answered, or let in. */
 const isOpen = (post: ChatPost): boolean => !!post.state && ['held', 'queued', 'running'].includes(post.state);
 
@@ -275,6 +348,7 @@ const rows = (value: unknown): value is { id: string }[] =>
 function validState(raw: unknown): ChatState {
   if (!isRecord(raw) || raw.version !== 1 || typeof raw.rolled !== 'number') throw new Error('not a chat');
   if (!rows(raw.posts) || !rows(raw.events) || !rows(raw.orders)) throw new Error('not a chat');
+  if (raw.waits !== undefined && !rows(raw.waits)) throw new Error('not a chat');
   if (!isRecord(raw.usage) || !isRecord(raw.usage.tokens)) throw new Error('not a chat');
   return raw as unknown as ChatState;
 }
@@ -319,6 +393,7 @@ export interface TurnEnd {
   /** It failed, and what it was to tell is told all the same. Else that waits for the next turn. */
   told?: boolean;
   error?: string;
+  holdsUp?: boolean;
   about?: string[];
   usage?: { tokens: SessionTokens; costUsd: number };
 }
@@ -402,7 +477,10 @@ export class ChatStore {
   private roll(next: ChatState): void {
     if (next.posts.length > this.livePosts) {
       const busy = next.posts.findIndex(
-        (post) => isOpen(post) || post.suggestions?.some((suggestion) => suggestion.state === 'starting'),
+        (post) =>
+          isOpen(post) ||
+          post.suggestions?.some((suggestion) => suggestion.state === 'starting') ||
+          (post.holdsUp && this.now() - post.at <= HOLDS_UP_MS),
       );
       const half = Math.ceil(this.livePosts / 2);
       const until = busy < 0 ? half : Math.min(half, busy);
@@ -468,13 +546,14 @@ export class ChatStore {
     id: string,
     from: readonly PersonPostState[],
     to: PersonPostState,
-    more: Pick<ChatPost, 'letInBy' | 'error'> = {},
+    more: Pick<ChatPost, 'letInBy' | 'error' | 'again'> = {},
   ): ChatPost | undefined {
     const now = this.read().posts.find((post) => post.id === id);
     if (!now?.state || !from.includes(now.state)) return undefined;
     return this.change((next) => {
       const post = next.posts.find((each) => each.id === id) as ChatPost;
       delete post.error;
+      delete post.holdsUp;
       Object.assign(post, more, { state: to });
       return post;
     });
@@ -549,6 +628,7 @@ export class ChatStore {
         if (!turn.postIds.includes(post.id)) continue;
         post.state = end.posts;
         if (end.error) post.error = end.error;
+        if (end.holdsUp) post.holdsUp = true;
         if (end.about?.length) post.about = end.about;
       }
       if (end.posts === 'answered' || end.told) {
@@ -581,6 +661,28 @@ export class ChatStore {
     return this.read().events.filter(isPending);
   }
 
+  /** What waits now, each with when it was first seen. One that is over is forgotten only when many newer ones are too. */
+  seeWaits(open: readonly Pick<ChatWait, 'id' | 'by'>[]): ReadonlyMap<string, ChatWait> {
+    const { waits: known = [] } = this.read();
+    const fresh = open.filter(({ id }) => !known.some((each) => each.id === id));
+    if (fresh.length) {
+      const now = new Set(open.map(({ id }) => id));
+      const over = known.filter(({ id }) => !now.has(id)).slice(-WAITS_KEEP);
+      this.change((next) => {
+        next.waits = [...over, ...known.filter(({ id }) => now.has(id))].map((each) => ({ ...each }));
+        for (const { id, by } of fresh) next.waits.push({ id, at: this.now(), ...(by ? { by } : {}) });
+      });
+    }
+    return new Map((this.read().waits ?? []).map((each) => [each.id, each]));
+  }
+
+  /** Its person is told in Slack now. Written before it is sent: twice would be worse than not. */
+  reminded(ids: readonly string[]): void {
+    this.change((next) => {
+      for (const wait of next.waits ?? []) if (ids.includes(wait.id)) wait.remindedAt = this.now();
+    });
+  }
+
   /** What there is no longer a reason to tell: a question that was answered. */
   dropEvents(ids: readonly string[]): void {
     if (!this.pending().some((event) => ids.includes(event.id))) return;
@@ -593,15 +695,21 @@ export class ChatStore {
 
   // ── Orders ──
 
-  /** Write an order down before it is sent. One with the same key that did not go nowhere is returned instead. */
+  /**
+   * Write an order down before it is sent. One with the same key that did not go nowhere is returned instead.
+   * `replacing`: what was approved before and does not stand beside it, in the same write.
+   */
   beginOrder(
     order: Omit<ChatOrder, 'id' | 'at' | 'state'>,
     state: 'begun' | 'held' = 'begun',
+    replacing?: Retraction,
   ): { order: ChatOrder; made: boolean } {
     const known = this.read().orders.find((each) => each.key === order.key && each.state !== 'refused');
     if (known) return { order: known, made: false };
     return this.change((next) => {
       const made: ChatOrder = { ...order, id: newChatId('o'), at: this.now(), state };
+      // One that waits for a merge does not reach its task for long: it hears now that it is not to go on.
+      if (replacing) this.take(next, replacing, made.approval?.after ? undefined : made);
       next.orders.push(made);
       return { order: made, made: true };
     });
@@ -614,14 +722,16 @@ export class ChatStore {
   settleOrder(
     id: string,
     state: ChatOrder['state'],
-    task: Partial<Pick<ChatOrder, 'taskId' | 'threadKey' | 'hidden' | 'text'>> = {},
+    task: Partial<Pick<ChatOrder, 'taskId' | 'threadKey' | 'hidden' | 'channelId' | 'text'>> = {},
   ): ChatOrder | undefined {
     const now = this.read().orders.find((order) => order.id === id);
     if (!now || !isBegun(now)) return now;
     return this.change((next) => {
       const order = next.orders.find((each) => each.id === id) as ChatOrder;
       order.state = state;
+      if (state === 'refused') this.refuse(next, order);
       if (task.hidden) order.hidden = true;
+      if (task.channelId) order.channelId = task.channelId;
       if (task.taskId) order.taskId = task.taskId;
       if (task.threadKey) order.threadKey = task.threadKey;
       if (task.text) order.text = task.text;
@@ -629,72 +739,198 @@ export class ChatStore {
     });
   }
 
-  /** An order that went nowhere after its turn was over: no model hears of it, so the host says it, in the same write. */
-  loseOrder(id: string, post: Pick<ChatPost, 'text' | 'tasks' | 'about'>): void {
+  /** It goes nowhere: what it was to take the place of does not stand either, and its task has to hear that. */
+  private refuse(next: ChatState, order: ChatOrder): void {
+    order.state = 'refused';
+    const { replaces = [], runId, rootPostId, posts, words, userId, lang, letInBy, about } = order;
+    delete order.replaces;
+    const by = {
+      ...{ runId, rootPostId, words, userId },
+      ...(posts ? { posts } : {}),
+      ...(lang ? { lang } : {}),
+      ...(letInBy ? { letInBy } : {}),
+      ...(about ? { about } : {}),
+    };
+    if (replaces.length) this.tell(next, order, replaces, by);
+  }
+
+  /** The task of this order goes by something that stands no more: what tells it so is written down with that. */
+  private tell(
+    next: ChatState,
+    { taskId, threadKey, title, hidden }: ChatOrder,
+    things: readonly string[],
+    by: ChatWords,
+    after: readonly string[] = [],
+  ): void {
+    const known = next.orders.find(
+      (each) => isHeld(each) && each.takenBack && each.runId === by.runId && each.taskId === taskId,
+    );
+    if (known?.takenBack && (known.takenBack.after ?? []).join() === after.join()) {
+      known.takenBack.things = [...new Set([...known.takenBack.things, ...things])];
+      return;
+    }
+    const id = newChatId('o');
+    next.orders.push({
+      ...by,
+      id,
+      key: id,
+      at: this.now(),
+      how: 'again',
+      title,
+      text: '',
+      ...(taskId ? { taskId } : {}),
+      ...(threadKey ? { threadKey } : {}),
+      ...(hidden ? { hidden } : {}),
+      takenBack: { things: [...things], ...(after.length ? { after: [...after] } : {}) },
+      state: 'held',
+    });
+  }
+
+  /**
+   * An order that went nowhere after its turn was over: no model hears of it, so the host says it, in the same write.
+   * Without a post there is nothing to say.
+   */
+  loseOrder(id: string, post?: Pick<ChatPost, 'text' | 'tasks' | 'about'> & { userId?: string }): void {
     this.change((next) => {
       const order = next.orders.find((each) => each.id === id);
       if (!order || !(isBegun(order) || isHeld(order))) return;
-      order.state = 'refused';
+      this.refuse(next, order);
+      if (!post) return;
       // A press that came to nothing can be made again.
       for (const suggestion of next.posts.flatMap((each) => each.suggestions ?? [])) {
         if (suggestion.id === order.rootPostId) suggestion.state = 'open';
       }
-      next.posts.push({ ...post, id: newChatId('a'), at: this.now(), by: 'project', userId: order.userId });
+      next.posts.push({ userId: order.userId, ...post, id: newChatId('a'), at: this.now(), by: 'project' });
     });
   }
 
-  /** Approvals that wait for what comes before them. */
+  /** Those that wait: approvals for what comes before them, and what a task has to hear until it can. */
   heldOrders(): ChatOrder[] {
     return this.read().orders.filter(isHeld);
   }
 
-  /** What a held one waited for is there: from now on it is an order like any other. Undefined: it is held no more. */
-  letGo(id: string, answers: string | undefined): ChatOrder | undefined {
+  /**
+   * What a held one waited for is there: from now on it is an order like any other, written (`textOf`) by what of it
+   * stands. Without `answers` the question it was to answer is answered by now, and the rest of it is work. Undefined:
+   * it is held no more, or nothing is left of it. `task`: what is still to be said there of the same things is said by this
+   * now.
+   */
+  letGo(
+    id: string,
+    { task, taskId, answers }: Pick<ChatOrder, 'taskId' | 'answers'> & { task: TaskNumbers },
+    textOf: (order: ChatOrder) => string,
+  ): ChatOrder | undefined {
     if (!this.heldOrders().some((order) => order.id === id)) return undefined;
     return this.change((next) => {
       const order = next.orders.find((each) => each.id === id) as ChatOrder;
+      if (!answers && order.approval?.answer) this.takeOut(order, [order.approval.answer]);
+      if (!thingsOf(order).length) return void this.refuse(next, order);
       order.state = 'begun';
       order.freedAt = this.now();
-      // The question it was to answer may be answered by now: then it is work.
-      if (!answers) delete order.answers;
+      if (order.approval) {
+        for (const notice of next.orders) if (isOrderOf(notice, task)) this.absorb(notice, thingsOf(order), order);
+      }
+      if (taskId) order.taskId = taskId;
+      order.text = textOf(order);
       return order;
     });
   }
 
   /**
-   * These things are approved no more, one by one: taken back, or said anew. What is held loses them without a word.
-   * Returned are those a task has been told of: it still goes by them.
+   * These things are approved no more: taken back, or said anew. A task that goes by them is written to in the same write.
+   * What may still wait unread in its task's line is asked for there next (`recalled`).
    */
-  retract(which: (order: ChatOrder, thing: string) => boolean): string[] {
-    const stands = (order: ChatOrder) => !!order.approval && !order.approval.over && order.state !== 'refused';
-    const goneOf = (order: ChatOrder) =>
-      stands(order) ? approvedThings(order.approval as ChatApproval).filter((thing) => which(order, thing)) : [];
-    const orders = this.read().orders.filter((order) => goneOf(order).length);
-    if (!orders.length) return [];
-    const told = orders.filter((order) => !isHeld(order)).flatMap(goneOf);
-    this.change((next) => {
-      for (const order of next.orders) {
-        const gone = goneOf(order);
-        const { approval } = order;
-        if (!approval || !gone.length) continue;
-        for (const kind of APPROVED_KINDS) {
-          const left = approval[kind]?.filter((thing) => !gone.includes(thing));
-          if (left?.length) approval[kind] = left;
-          else delete approval[kind];
-        }
-        for (const thing of gone) delete approval.onlyIf?.[thing];
-        approval.gone = [...(approval.gone ?? []), ...gone];
-        if (approval.answer && gone.includes(approval.answer)) {
-          delete approval.answer;
-          delete approval.choice;
-          delete order.answers;
-        }
-        if (approvedThings(approval).length) continue;
-        approval.over = true;
-        if (isHeld(order)) order.state = 'refused';
+  retract(retraction: Retraction): void {
+    const { which } = retraction;
+    const meant = (order: ChatOrder) => !!order.approval && thingsOf(order).some((thing) => which(order, thing));
+    if (this.read().orders.some(meant)) this.change((next) => this.take(next, retraction));
+  }
+
+  /** `instead`: what is given now in their place. Its own task goes by the last word it hears and needs no other. */
+  private take(next: ChatState, { which, by, task, after }: Retraction, instead?: ChatOrder): void {
+    for (const order of [...next.orders]) {
+      const gone = thingsOf(order).filter((thing) => which(order, thing));
+      if (!gone.length) continue;
+      const same = !!task && isOrderOf(order, task);
+      if (order.takenBack) {
+        if (same && instead) this.absorb(order, gone, instead);
+        continue;
       }
+      this.takeOut(order, gone);
+      const said = {
+        by,
+        ...(same && after?.length ? { after: [...after] } : {}),
+        ...(same && instead ? { instead: instead.id } : {}),
+      };
+      if (order.state === 'held') this.hears(next, order, gone, said, instead);
+      else if (order.state !== 'refused') {
+        order.recalling = { things: gone, was: order.state, ...said };
+        order.state = 'begun';
+      }
+    }
+  }
+
+  /**
+   * Whether that order was still in its task's line and is out of it (`out`). Then it is held like one that never went:
+   * what is left of it goes again, and the task has to hear only of what this was to take the place of there.
+   */
+  recalled(id: string, out: boolean): void {
+    this.change((next) => {
+      const order = next.orders.find((each) => each.id === id);
+      const { recalling } = order ?? {};
+      if (!order || !recalling) return;
+      delete order.recalling;
+      order.state = out ? 'held' : recalling.was;
+      this.hears(next, order, recalling.things, recalling);
     });
-    return told;
+  }
+
+  /** The task of this order may go by these things, which stand no more: another order says so there, or a notice. */
+  private hears(
+    next: ChatState,
+    order: ChatOrder,
+    gone: readonly string[],
+    { by, after, instead: id }: { by: ChatWords; after?: readonly string[]; instead?: string },
+    made?: ChatOrder,
+  ): void {
+    const { replaces = [] } = order;
+    const heard = isHeld(order) ? replaces.filter((thing) => has(gone, thing)) : gone;
+    order.replaces = replaces.filter((thing) => !has(gone, thing));
+    if (isHeld(order) && !thingsOf(order).length) this.refuse(next, order);
+    if (!heard.length) return;
+    const instead = made?.id === id ? made : next.orders.find((each) => each.id === id && each.state !== 'refused');
+    if (id && instead) instead.replaces = [...new Set([...(instead.replaces ?? []), ...heard])];
+    else this.tell(next, order, heard, by, after);
+  }
+
+  /** What a task was still to hear of these things, the order that goes there now says. */
+  private absorb(notice: ChatOrder, things: readonly string[], order: ChatOrder): void {
+    const { takenBack } = notice;
+    // On its way it is asked once more whether it stands (`OrderDesk.send`).
+    if (!takenBack || !(isHeld(notice) || isBegun(notice))) return;
+    const said = takenBack.things.filter((thing) => has(things, thing));
+    if (!said.length) return;
+    order.replaces = [...new Set([...(order.replaces ?? []), ...said])];
+    takenBack.things = takenBack.things.filter((thing) => !said.includes(thing));
+    if (!takenBack.things.length) notice.state = 'refused';
+  }
+
+  private takeOut(order: ChatOrder, gone: readonly string[]): void {
+    const { approval } = order;
+    if (!approval) return;
+    for (const kind of APPROVED_KINDS) {
+      const left = approval[kind]?.filter((thing) => !gone.includes(thing));
+      if (left?.length) approval[kind] = left;
+      else delete approval[kind];
+    }
+    for (const thing of gone) delete approval.onlyIf?.[thing];
+    approval.gone = [...(approval.gone ?? []), ...gone];
+    if (approval.answer && gone.includes(approval.answer)) {
+      delete approval.answer;
+      delete approval.choice;
+      delete order.answers;
+    }
+    if (!approvedThings(approval).length) approval.over = true;
   }
 
   /** Someone has written something that is not answered yet: it may change what was approved before. */
@@ -702,7 +938,43 @@ export class ChatStore {
     return this.read().posts.some(({ state }) => state === 'queued' || state === 'running');
   }
 
-  /** An approval that was on its way waits once more: what was written meanwhile comes first (`OrderDesk.release`). */
+  /** What this person has written after that post, in these states. A post that is in the older files was before all here. */
+  private after(id: string, userId: string, is: (post: ChatPost) => boolean): ChatPost[] {
+    const { posts } = this.read();
+    return posts
+      .slice(posts.findIndex((post) => post.id === id) + 1)
+      .filter((post) => post.userId === userId && is(post));
+  }
+
+  /** What they have written since this was read, and have no answer to: it may change it. */
+  unanswered(order: Pick<ChatOrder, 'userId' | 'rootPostId' | 'posts'> & Pick<ChatApproval, 'asOf'>): ChatPost[] {
+    const { asOf, userId } = order;
+    return [
+      ...this.after(asOf, userId, ({ state }) => state === 'queued' || state === 'running'),
+      ...this.failedSince(order),
+    ];
+  }
+
+  /** From the post that an order comes from, for what was only read along with it has an answer of its own to get. */
+  private failedSince(
+    { userId, rootPostId, posts = [rootPostId] }: Pick<ChatOrder, 'userId' | 'rootPostId' | 'posts'>,
+    failing: readonly string[] = [],
+  ): ChatPost[] {
+    const last = posts[posts.length - 1];
+    const is = ({ id, state, holdsUp }: ChatPost) => state === 'failed' || !!holdsUp || failing.includes(id);
+    return this.after(last, userId, is);
+  }
+
+  /**
+   * What the one who approved this has written since and has no whole answer to: its turn failed, or was cut short. It may
+   * take the approval back, so nothing goes on until they send it again or approve anew. `failing`: posts whose turn ends
+   * like that now.
+   */
+  unreadSince(order: ChatOrder, failing: readonly string[] = []): ChatPost[] {
+    return order.approval ? this.failedSince(order, failing) : [];
+  }
+
+  /** One that was on its way waits once more (`OrderDesk.release`). */
   putBack(id: string): void {
     this.change((next) => {
       const order = next.orders.find((each) => each.id === id);
@@ -728,7 +1000,10 @@ export class ChatStore {
   workOrderOf(task: TaskNumbers): ChatOrder | undefined {
     return [...this.read().orders]
       .reverse()
-      .find((order) => order.state !== 'refused' && !isHeld(order) && !order.answers && isOrderOf(order, task));
+      .find(
+        (order) =>
+          order.state !== 'refused' && !isHeld(order) && !order.answers && !order.takenBack && isOrderOf(order, task),
+      );
   }
 
   /**
@@ -736,11 +1011,14 @@ export class ChatStore {
    * itself because of them.
    */
   ordersFor(turnId: string, runId: string, postIds: readonly string[]): ChatOrder[] {
+    return this.triedFor(turnId, runId, postIds).filter((order) => order.state !== 'refused');
+  }
+
+  /** … and what it gave in vain: that it had read something private then still holds. */
+  triedFor(turnId: string, runId: string, postIds: readonly string[]): ChatOrder[] {
     return this.read().orders.filter(
       (order) =>
-        order.state !== 'refused' &&
-        order.runId !== runId &&
-        (order.runId.startsWith(`${turnId}#`) || (!order.own && postIds.includes(order.rootPostId))),
+        order.runId !== runId && (order.runId.startsWith(`${turnId}#`) || (!order.own && isFromPosts(order, postIds))),
     );
   }
 
