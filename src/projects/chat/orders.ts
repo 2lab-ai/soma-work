@@ -64,7 +64,7 @@ const UNSURE = '닿았는지 확인하지 못했습니다';
 const NOT_ASKED = '이 작업은 지금 다른 것에 대한 답을 기다립니다. 작업에서 먼저 답해 주세요';
 
 /** What an order takes along, and from which messages. */
-type Sent = Pick<ChatOrder, 'rootPostId' | 'posts' | 'words' | 'read'> & { id?: string };
+type Sent = Pick<ChatOrder, 'rootPostId' | 'posts' | 'words' | 'read' | 'files'> & { id?: string };
 
 export class OrderDesk {
   /** The orders that are being sent now: what becomes of them is not to be guessed at. */
@@ -118,20 +118,34 @@ export class OrderDesk {
    * also a press, what the project goes on with and what is sent again after a restart take the words of a message along.
    */
   private wentPrivate(project: Project, order: Sent, room: Room): boolean {
-    const { orders, posts } = this.chat.read();
-    const from = order.posts ?? [order.rootPostId];
-    const all = posts.some(({ id, text }) => from.includes(id) && text.trim() === order.words.trim());
-    // The part that is for there has been looked at.
-    if (order.read && !all) return false;
+    // What a report suggests by itself comes from no message.
+    const from = (order.posts ?? [order.rootPostId]).filter(Boolean);
+    if (!from.length) return false;
+    // The part that is for there has been looked at; that it is one is seen in its message.
+    const isPart = from.every((id) => {
+      const post = this.chat.post(id);
+      return !!post && post.text.trim() !== order.words.trim();
+    });
+    if (order.read && isPart) return false;
     const { tasks } = this.host.board(project);
-    const others = orders
-      .filter((each) => each.id !== order.id && (each.posts ?? [each.rootPostId]).some((id) => from.includes(id)))
+    const others = this.chat
+      .read()
+      .orders.filter(
+        (each) => each.id !== order.id && (each.posts ?? [each.rootPostId]).some((id) => from.includes(id)),
+      )
       .map((each) => ({ each, task: tasks.find((task) => isOrderOf(each, task)) }));
+    // Of a damaged record it is not known where the task is.
+    const isOpen = (task: ProjectTaskView | undefined) => !!task?.channelId && !isPrivate(task);
     const known = others.some(
-      ({ each, task }) => each.state === 'sent' && each.words === order.words && !!task && !isPrivate(task),
+      ({ each, task }) =>
+        each.state === 'sent' &&
+        !each.hidden &&
+        isOpen(task) &&
+        each.words === order.words &&
+        (order.files ?? []).every((file) => each.files?.includes(file)),
     );
     if (known) return false;
-    const quiet = others.filter(({ each, task }) => each.hidden || (!!task && isPrivate(task)));
+    const quiet = others.filter(({ each, task }) => each.hidden || (!!task?.channelId && isPrivate(task)));
     return !this.mayRead(
       project,
       quiet.map(({ each, task }) => task?.taskId ?? hiddenName(each)),
