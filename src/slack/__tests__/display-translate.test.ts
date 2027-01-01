@@ -6,7 +6,7 @@
  */
 
 import { WebClient } from '@slack/web-api';
-import { currentDisplayLang, registerDisplayCatalog, runWithDisplayLang } from '@soma/common/i18n';
+import { currentDisplayLang, registerDisplayCatalog, runAsWritten, runWithDisplayLang } from '@soma/common/i18n';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   __resetSlackDisplayTranslationForTests,
@@ -181,6 +181,42 @@ describe('installSlackDisplayTranslation — every Web API call', () => {
       await client.chat.postMessage({ channel: 'D_ADMIN_KO', text: '__dt 세션 종료' });
     });
     expect(sent[1].text).toBe('__dt 세션 종료');
+  });
+});
+
+describe('runAsWritten — somebody’s own words, as in a cron job’s report', () => {
+  const proto = WebClient.prototype as any;
+  const original = proto.makeRequest;
+  afterEach(() => {
+    proto.makeRequest = original;
+    __resetSlackDisplayTranslationForTests();
+  });
+
+  it('leave the process as written, for a DM of someone who reads English and in a channel alike', async () => {
+    const sent: any[] = [];
+    proto.makeRequest = vi.fn(async (_url: string, body: any) => {
+      sent.push(body);
+      const data = { ok: true, channel: { id: 'D_ENGLISH' } };
+      return { status: 200, headers: {}, request: { path: '/api/x' }, data };
+    });
+    installSlackDisplayTranslation(() => 'en');
+    const client = new WebClient('xoxb-test');
+    const text = '__dt 세션 종료\n'.repeat(3);
+    const blocks = [{ type: 'section', text: { type: 'mrkdwn', text: '__dt 취소' } }];
+    await runWithDisplayLang('en', async () => {
+      await runAsWritten(async () => {
+        await client.conversations.open({ users: 'U_ENGLISH' });
+        for (const channel of ['D_ENGLISH', 'C1']) {
+          await client.chat.postMessage({ channel, text, blocks });
+          await client.chat.update({ channel, ts: '1.1', text, blocks });
+        }
+      });
+      // The bot's own words still are translated, right after and for the same reader.
+      await client.chat.postMessage({ channel: 'D_ENGLISH', text: '__dt 취소' });
+    });
+    expect(sent).toHaveLength(6);
+    for (const body of sent.slice(1, 5)) expect(body).toMatchObject({ text, blocks });
+    expect(sent[5].text).toBe('__dt Cancel');
   });
 });
 
