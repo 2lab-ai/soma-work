@@ -27,6 +27,7 @@ import {
   PART_NAMES,
   PARTS,
   type PartName,
+  taskActOf,
 } from './acts';
 import {
   APPROVAL_LASTS_MS,
@@ -612,7 +613,10 @@ export class TurnTools {
       const known = this.acts.find((one) => one.state !== 'open' && of(one, each.taskId));
       if (known?.state === 'doing') failed.push({ task: each.title, why: BEGUN });
       if (known) continue;
-      const plan = each.task && (act.needsWord || !said) ? await this.plan(args.act, each.task, given) : undefined;
+      // Also of one that needs no word but is about one thing among others: they may have been offered another one.
+      const aims = !isListAct(args.act) && !!taskActOf(args.act).aim;
+      const plan =
+        each.task && (act.needsWord || aims || !said) ? await this.plan(args.act, each.task, given) : undefined;
       // Nobody is asked about what cannot be done.
       if (plan && !plan.ok) failed.push({ task: each.title, why: plan.message });
       else left.push(plan?.aim ? { ...each, aim: plan.aim } : each);
@@ -1289,10 +1293,10 @@ export class TurnTools {
       if (by && by !== userId) return no(`only ${host.nameOf(by)} may give it`);
       // One and the same thing: it is given with the merge, or not.
       if (merged?.every((key) => approved.has(key))) return { id, name, ofMerge: true };
-      if (at !== undefined && at > said.at) return no('it came after the person wrote');
+      if (at !== undefined && at > said.at) return no(CAME_AFTER);
       const reads = unseen.get(id);
       return shown
-        ? { id, name, ...(reads ? { reads: `${name}${reads}` } : {}) }
+        ? { id, name, ...(at === undefined ? {} : { at }), ...(reads ? { reads: `${name}${reads}` } : {}) }
         : no('the person has not been told of it here before they wrote');
     });
   }
@@ -1381,12 +1385,13 @@ export class TurnTools {
     // What the words mean, read once more by someone who knows only them.
     const onceMerged = [...before.open, ...before.closed, ...before.merged.map((url) => `${url} (merged already)`)];
     const order = JSON.stringify([before.open, before.closed, before.merged].map((urls) => urls.map(prKey)));
-    const operation = (kind: Operation['kind'], what: string, id = what): Operation => ({
+    const operation = (kind: Operation['kind'], what: string, id = what, at?: number): Operation => ({
       id: `${taskId} ${kind} ${id} ${kind === 'permission' ? '' : order}`,
       kind,
       task: called(task),
       what,
       ...(onceMerged.length && kind !== 'permission' ? { onceMerged } : {}),
+      ...(at === undefined ? {} : { at }),
     });
     const wanted = [
       ...merge.map((url) => operation('merge', url, prKey(url))),
@@ -1408,7 +1413,7 @@ export class TurnTools {
     let sentences: ReturnType<TurnTools['sentences']>;
     let asOf: string;
     try {
-      const all = [...wanted, ...asks.map(({ id, name, reads }) => operation('permission', reads ?? name, id))];
+      const all = [...wanted, ...asks.map(({ id, name, reads, at }) => operation('permission', reads ?? name, id, at))];
       ({ read, sentences, asOf } = await this.meaning(said, earlier, all));
     } catch (error) {
       logger.warn('What a person approves could not be read', { projectId: project.id, taskId, error });
@@ -1460,7 +1465,10 @@ export class TurnTools {
     const overheard = desk.readByOthers(project, this.known(), task);
     asks.forEach((ask, n) => {
       const one = read[wanted.length + n];
+      const said = Math.max(...inOrder([one]).map((sentence) => sentence.at));
       if (!one.yes) ask.no = one.why;
+      // Of several messages that are answered together one may be from before it came up.
+      else if (ask.at !== undefined && ask.at > said) ask.no = CAME_AFTER;
       else if (before.open.length) ask.no = AFTER_OTHERS;
       else if (overheard && this.own(inOrder([one])).saysPrivate) ask.no = SAYS_PRIVATE;
       else if (one.onlyIf) ask.no = `they allow it only on a condition: ${one.onlyIf}`;
@@ -2120,6 +2128,7 @@ const OVERTAKEN =
 const TELL = 'Tell the person.';
 const NOT_KNOWN_YET = 'it is not known yet whether the task has the approval; the host gives it as soon as it does';
 const ASKED_AFTER = 'It asked this after the person wrote. Tell them what it asks now; they have not answered that.';
+const CAME_AFTER = 'it came after the person wrote';
 const LONG_AGO = 'They wrote this more than a day ago, and much may have changed: ask whether it still holds.';
 const NOT_THEIR_WORDS =
   'It cannot be told which words of this message are the person’s own: it only quotes, or has a block of code without an end. Ask them; one word is enough.';
@@ -2152,6 +2161,8 @@ type NamedPermission = {
   /** What the second reading gets of one they have not seen whole. */
   reads?: string;
   no?: string;
+  /** When it came up. */
+  at?: number;
   ofMerge?: true;
   quote?: string;
 };

@@ -3412,6 +3412,29 @@ describe('what a person can do with a task, the project does for them (O29, O30)
     expect(chats.chat(project.id).act(offer)?.act).toMatchObject({ state: 'done', by: OWNER });
   });
 
+  it('a typed yes to a copy that was offered from a point makes it, and is not asked for once more', async () => {
+    live('a');
+    route = ({ path: to }) => ({
+      ok: true,
+      body: to === '/rollback-points' ? { inputs: [{ anchor: 'n1', label: 'first', at: 1 }] } : {},
+    });
+    const copy = { act: 'fork', value: 'Try it in red.', id: '1' };
+    script = async ({ call }) => {
+      await call('act_on_tasks', { tasks: ['a'], because: 'x', ...copy });
+      return 'Shall I?';
+    };
+    await say('go');
+    requested = [];
+    await ended('a');
+    await settle(NEWS_QUIET_MS);
+    expect(acts()).toMatchObject([{ act: 'fork', state: 'open', tasks: [{ shown: 'first' }] }]);
+    requested = [];
+    await settle(1);
+    await orders('응 해줘', copy);
+    expect(did[0]).toMatchObject({ ok: true, done: ['Task a'] });
+    expect(requested.filter(({ path: to }) => to === '/fork')).toMatchObject([{ body: { anchor: 'n1' } }]);
+  });
+
   it('a stop is offered with the goal that stops with it, and is none for one that was set since', async () => {
     const goal = (goalId: string) => ({
       goal: { current: { goalId, status: 'active', objective: goalId }, queue: [], paused: [] } as never,
@@ -4412,6 +4435,34 @@ describe('a permission a task waits for (O26)', () => {
     await tell('All is well.');
     expect(last().asked).toBeUndefined();
     expect((await approve('응 진행해', yes)).ok).toBe(false);
+    expect(permitted).toEqual([]);
+  });
+
+  it('words from before a request came up are none to it, also when they are answered together with later ones', async () => {
+    asksFor('a', { id: 'plan:1', text: 'whether its plan may start' });
+    await tell(`${A} 작업이 계획 시작을 기다립니다.`);
+    let over = (_text: string) => {};
+    script = () => new Promise<string>((resolve) => (over = resolve));
+    await say('잠깐, 이것부터 봐줘');
+    chats.say(project, { userId: OWNER, text: '그 계획대로 시작해' });
+    await settle(1_000);
+    asksFor('a', { id: 'plan:2', text: 'whether its plan may start', at: Date.now() });
+    slack.set('a', { ...(slack.get('a') as ProjectTaskView), group: 'answer', note: 'permission' });
+    chats.look();
+    await settle(REMIND_AFTER_MS + 1);
+    chats.say(project, { userId: OWNER, text: '로그도 봐줘' });
+    // The reading takes the first sentence for it.
+    reader = () => ({ says: [1] });
+    let answer: any;
+    script = async ({ call }) => {
+      answer = await call('pass_approval', { ...yes, permissions: ['plan:2'] });
+      return 'ok';
+    };
+    over('ok');
+    await settle(1);
+    const [operation] = Object.values(readings[readings.length - 1].operations);
+    expect(operation).toMatchObject({ cameAfter: 1 });
+    expect(answer).toMatchObject({ ok: false, why: expect.stringContaining('came after') });
     expect(permitted).toEqual([]);
   });
 

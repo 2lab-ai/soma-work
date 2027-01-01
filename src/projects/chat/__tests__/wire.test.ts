@@ -251,6 +251,14 @@ describe('tellProjectChat', () => {
     ]);
   });
 
+  it('a turn that ran for another project is not told here; the next one is, also when it ends before it is built', () => {
+    const session = { taskId: 't1', turnOfProject: 'another' } as Parameters<typeof tellProjectChat>[0];
+    tellProjectChat(session, { outcome: 'completed' });
+    expect(taskNews).not.toHaveBeenCalled();
+    tellProjectChat(session, { outcome: 'failed', reason: 'llmux is down' });
+    expect(taskNews.mock.calls.map(([, event]) => event.kind)).toEqual(['failed']);
+  });
+
   it('names an end by the turn that ended, so that the same one is known after a restart; then the record forgets it', () => {
     const { vault } = test;
     const heard = () => taskNews.mock.calls.map(([, event]) => event.id);

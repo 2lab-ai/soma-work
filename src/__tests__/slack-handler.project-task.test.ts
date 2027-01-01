@@ -729,6 +729,25 @@ describe('SlackHandler — a project’s task', () => {
       await end();
     });
 
+    it('that is dropped where nothing else ran is no end of work', async () => {
+      const ends: unknown[] = [];
+      handler.setChainSettledListener((_key, outcome) => ends.push(outcome.result));
+      const passed = vi.fn((_project: string, ref: string) =>
+        ref === 'o-old' ? '승인한 지 하루가 지났습니다' : undefined,
+      );
+      setProjectChats({ passed } as never);
+      try {
+        await handler.handleMessage(message({ ts: '9.1', dashboardClientRef: 'o-old' }), say);
+        await tick();
+        expect(ends).toEqual([]);
+        await handler.handleMessage(message({ ts: '9.2', dashboardClientRef: 'o-new' }), say);
+        await tick();
+        expect(ends).toEqual(['safe']);
+      } finally {
+        setProjectChats(undefined);
+      }
+    });
+
     it('that the SDK gave back and the line could not write down is not taken for read: it may still run', async () => {
       const { end } = await startTurn();
       await handler.handleMessage(message({ ts: '9.1', text: 'Merge it', dashboardClientRef: 'o-1' }), say);

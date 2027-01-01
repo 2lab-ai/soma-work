@@ -312,7 +312,9 @@ export function tellProjectChat(
   session: Pick<ConversationSession, 'taskId' | 'lastTurnError' | 'turnOfProject'>,
   end: ReturnType<typeof chainEndOf>,
 ): void {
-  const { taskId } = session;
+  const { taskId, turnOfProject: ran } = session;
+  // Over with this chain: a next turn that ends before it is built is none of that project's.
+  if (end) session.turnOfProject = undefined;
   const kind = end && ENDED[end.outcome];
   const membership = projectMembershipOf(taskId);
   if (!taskId || membership?.kind !== 'project') return;
@@ -323,7 +325,7 @@ export function tellProjectChat(
     // A turn the bot's own stop cuts stays open: the next start finds it, and it is this one.
     const ended = (kind === 'interrupted' ? turn?.at : undefined) ?? unheard;
     // It was another project's turn: what came of that is not told here.
-    const its = session.turnOfProject ?? membership.project.id;
+    const its = ran ?? membership.project.id;
     if (kind && its === membership.project.id) {
       const event = { id: endId(taskId, ended ?? at), taskId, kind, at, ...(detail ? { detail } : {}) };
       getProjectChats()?.taskNews(membership.project.id, event, ended);

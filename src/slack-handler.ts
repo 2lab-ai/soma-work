@@ -4460,6 +4460,10 @@ export class SlackHandler {
   private readonly takenQuestions = new Map<string, TakenQuestion>();
   /** … and those whose answer waits in its writer's own line: refused when it comes back from there, it is asked again. */
   private readonly questionsInLine = new Map<string, () => void>();
+  /** The threads whose chain has run a turn by now. */
+  private readonly ranChains = new Set<string>();
+  /** … and those where what came up was dropped and nothing has run (`orderPassed`). */
+  private readonly idleChains = new Set<string>();
   /** The runs whose words the model has had, by slot and turn, while somebody has to know. */
   private readonly readRuns = new Set<string>();
 
@@ -5102,6 +5106,14 @@ export class SlackHandler {
       this.claudeHandler.setActivityStateByKey?.(key, 'waiting');
       this.claudeHandler.broadcastSessionUpdate?.();
     };
+  }
+
+  /** The answer `channel:ts` was taken out of its writer's line: its question is asked again. */
+  giveBackQuestion(channel: string, ts: string): void {
+    const key = `${channel}:${ts}`;
+    const giveBack = this.questionsInLine.get(key);
+    this.questionsInLine.delete(key);
+    giveBack?.();
   }
 
   /** A command took the message whole: its number is kept with the session, or sent again it would run twice. */
@@ -8512,6 +8524,8 @@ export class SlackHandler {
     const passed = orderPassed(this.taskIdOf(this.canonicalFollowupKey(request.sessionKey)), event.dashboardClientRef);
     if (passed) {
       noteInstructionStage(request.sessionKey, event.dashboardClientRef, 'refused');
+      // No turn ran: should nothing else either, no work has ended here.
+      if (!this.ranChains.has(request.sessionKey)) this.idleChains.add(request.sessionKey);
       await this.slackApi
         .postSystemMessage(event.channel, `_${passed}. 그래서 위의 승인은 이 작업에 전하지 않았습니다._`, {
           threadTs: event.thread_ts,
@@ -8520,6 +8534,8 @@ export class SlackHandler {
       // What waits behind it goes on.
       return { result: 'safe' };
     }
+    this.ranChains.add(request.sessionKey);
+    this.idleChains.delete(request.sessionKey);
     const resumeRun = this.claimFollowupResume(request);
     // No `await` since the message came in (`handleMessage`), or since the slot opened for a queued one.
     const timing = new TurnTiming();
@@ -8844,7 +8860,9 @@ export class SlackHandler {
    * #854 — a chain end, at either boundary a run settles into (`drainFollowups`, and the drain a
    * `Send now` / Resume / Retry click runs): heard only when nothing of the chain is in flight.
    */
-  private noteChainSettled(sessionKey: string, outcome: RunReport['outcome'] | undefined): void {
+  private noteChainSettled(sessionKey: string, settled: RunReport['outcome'] | undefined): void {
+    this.ranChains.delete(sessionKey);
+    const outcome = this.idleChains.delete(sessionKey) ? undefined : settled;
     this.closeChain(sessionKey);
     // The per-user task queue: a task of someone ended (or stopped to ask) — a waiting one of theirs may start now.
     if (!this.followupDispatcher?.isBusy(sessionKey)) {

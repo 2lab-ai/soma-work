@@ -25,7 +25,7 @@ import { getProjectChats } from '../projects/chat/active';
 import { actWords } from '../projects/chat/acts';
 import { INSTRUCTIONS } from '../projects/chat/ground';
 import type { ProjectChats } from '../projects/chat/service';
-import type { ChatPost, ChatState, ChatStore, ChatTaskRef } from '../projects/chat/store';
+import { type ChatPost, type ChatState, type ChatStore, type ChatTaskRef, isFromPosts } from '../projects/chat/store';
 import { type Project, projectVault } from '../projects/vault';
 import { adminModeOpts, ownerNameOf } from './dashboard';
 import { NEW_TASK_BODY_LIMIT, NEW_TASK_LIMITS, parseAttachments } from './new-task';
@@ -67,7 +67,18 @@ function postJson(see: Seeing, state: Readonly<ChatState>, post: ChatPost, old: 
   const decided = decidedSeen(see, state, post.decided);
   const results = resultsSeen(see, post.results);
   const acts = actsSeen(see, state, post.acts, old);
-  const tasks = post.tasks?.filter((ref) => refSeen(see, ref));
+  // That a task has an approval may be known only later than the post: then it says so.
+  const arrived = ({ taskId, threadKey }: ChatTaskRef) =>
+    state.orders.some(
+      (order) =>
+        !!order.approval &&
+        order.state === 'sent' &&
+        isFromPosts(order, answers ?? []) &&
+        (taskId ? order.taskId === taskId : order.threadKey === threadKey),
+    );
+  const tasks = post.tasks
+    ?.filter((ref) => refSeen(see, ref))
+    .map((ref) => (ref.how === 'passing' && arrived(ref) ? { ...ref, how: 'approved' as const } : ref));
   const suggestions = post.suggestions?.filter(({ taskId }) => !taskId || refSeen(see, { taskId }));
   return {
     id: post.id,

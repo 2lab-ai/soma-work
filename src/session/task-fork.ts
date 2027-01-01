@@ -68,7 +68,10 @@ function wholeUntil(transcript: string): number {
     }
     if (line.isSidechain) continue;
     if (line.type === 'assistant') said = true;
-    for (const part of Array.isArray(line.message?.content) ? line.message.content : []) {
+    const parts = Array.isArray(line.message?.content) ? line.message.content : [];
+    // A call that was cut off, by the bot's end say, gets no result: with the next words it is over.
+    if (line.type === 'user' && !parts.some((part) => part?.type === 'tool_result')) open.clear();
+    for (const part of parts) {
       if (part?.type === 'tool_use') open.add(part.id);
       if (part?.type === 'tool_result') open.delete(part.tool_use_id);
     }

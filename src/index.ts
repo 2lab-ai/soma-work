@@ -2797,6 +2797,7 @@ async function start() {
           return !!s && !s.terminated;
         },
         handleMessage: (event, say) => slackHandler.handleMessage(event as any, say),
+        notStarted: ({ channel, ts }) => slackHandler.giveBackQuestion(String(channel), String(ts)),
         makeSay,
         abort: (key) => slackHandler.getRequestCoordinator().abortSession(key, 'user-interrupted'),
         slackApi: slackHandler.getSlackApi(),

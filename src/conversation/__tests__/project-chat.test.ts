@@ -262,6 +262,30 @@ describe('a project’s chat', () => {
       expect(own[1].text).toBe('listen\n\n> meeting.m4a\n> Publish the release.\n> Today.');
     });
 
+    it('an approval on its way says that it arrived once it has', async () => {
+      const chat = chats.chat(project.id);
+      const { post } = chat.say({ userId: OWNER, text: 'merge it' });
+      const order = {
+        ...{ key: 'k', runId: 'r#1', rootPostId: post.id, words: 'merge it', userId: OWNER, how: 'again' as const },
+        ...{
+          title: 'T',
+          text: 'x',
+          taskId: 't-1',
+          approval: { quote: 'merge it', at: 1, asOf: post.id, other: ['x'] },
+        },
+      };
+      const { order: made } = chat.beginOrder(order);
+      const turn = chat.startTurn({ kind: 'person', userId: OWNER, postIds: [post.id], eventIds: [] });
+      const tasks = [{ taskId: 't-1', how: 'passing' as const }];
+      chat.endTurn(turn.id, { post: { id: 'a-1', text: 'Passed on.', tasks }, posts: 'answered' });
+      const how = async () =>
+        (await seen(OWNER)).flatMap(({ tasks: each = [] }: any) => each.map((ref: any) => ref.how));
+      test.join(project, 't-1');
+      expect(await how()).toEqual(['passing']);
+      chat.settleOrder(made.id, 'sent');
+      expect(await how()).toEqual(['approved']);
+    });
+
     it('a spoken word comes before what was written after it, and holds up what goes by earlier ones until it is there', async () => {
       let heardIt = (_text: string) => {};
       heard.mockReturnValueOnce(new Promise<string>((resolve) => (heardIt = resolve)));

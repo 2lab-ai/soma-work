@@ -43,6 +43,8 @@ export interface UserTaskQueueHostDeps {
   /** The session is there and not closed (a stopped task can be carried on). */
   sessionAlive(sessionKey: string): boolean;
   handleMessage(event: Record<string, unknown>, say: Say): Promise<unknown>;
+  /** A message that waited in line does not start (`SlackHandler.giveBackQuestion`). */
+  notStarted?(message: Record<string, unknown>): void;
   makeSay(channel: string, threadTs?: string): Say;
   /** Abort a running turn as `user-interrupted`; true when one was aborted. */
   abort(sessionKey: string): boolean;
@@ -185,7 +187,10 @@ export function createUserTaskQueueHost(deps: UserTaskQueueHostDeps): UserTaskQu
       return 'pending';
     },
     notify,
-    notStarted: keepUnstartedTask,
+    notStarted: (request) => {
+      keepUnstartedTask(request);
+      if (request.message) deps.notStarted?.(request.message);
+    },
     // 그래도 시작: the refused request goes through the ingress again (gated on the limit, not on the same work).
     resend: (message) => run(message),
     onChange: () => deps.onChange(),

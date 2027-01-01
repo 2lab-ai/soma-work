@@ -42,6 +42,15 @@ describe('forkOf', () => {
     fs.writeFileSync(from, `${whole}${said('assistant', [{ type: 'tool_use', id: 't1' }])}{"half`);
     const fork = forkOf({ sessionId: SID });
     expect(fork).toEqual({ sessionId: SID, until: Buffer.byteLength(whole) });
+    // A call that was cut off gets no result: what was said after it goes along.
+    const cut = said('assistant', [{ type: 'tool_use', id: 't0' }]);
+    const after =
+      first +
+      cut +
+      said('user', [{ type: 'text', text: 'go on' }]) +
+      said('assistant', [{ type: 'text', text: 'yes' }]);
+    fs.writeFileSync(from, after);
+    expect(forkOf({ sessionId: SID })).toEqual({ sessionId: SID, until: Buffer.byteLength(after) });
     // The task goes on while the copy waits for its turn.
     fs.writeFileSync(from, whole + said('assistant', [{ type: 'text', text: 'later' }]));
     const cwd = path.join(root, 'waits');
