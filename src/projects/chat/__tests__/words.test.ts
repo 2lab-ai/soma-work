@@ -65,6 +65,48 @@ describe.each(['ko', 'en'] as const)('orderParts (%s)', (lang) => {
   });
 });
 
+describe('an approval in an order', () => {
+  const APPROVAL = {
+    quote: 'merge\n them, then dev',
+    at: 1,
+    asOf: 'u-1',
+    merge: ['https://github.com/example/shop/pull/12'],
+    onlyIf: { 'https://github.com/example/shop/pull/12': 'the tests\n pass' },
+    deploy: ['dev'],
+    other: ['delete the branch'],
+    choice: 'Merge now',
+    after: ['https://github.com/example/shop/pull/11'],
+  };
+
+  it.each(['ko', 'en'] as const)('stands apart from the words and from what the project added (%s)', (lang) => {
+    for (const words of ['Merge them', `Look:\n\n${orderText('Old', 'x', lang, APPROVAL)}`]) {
+      for (const added of ['', 'Only the page.']) {
+        const parts = orderParts(orderText(words, added, lang, APPROVAL));
+        expect(parts).toMatchObject({ words, added });
+        expect(parts?.approved).toContain('“merge them, then dev”');
+        const condition = `${APPROVAL.merge[0]} — the tests pass`;
+        for (const what of [condition, 'dev', 'delete the branch', 'Merge now', APPROVAL.after[0]]) {
+          expect(parts?.approved).toContain(what);
+        }
+      }
+    }
+    expect(orderText('Merge them', '', lang, APPROVAL)).not.toMatch(lang === 'en' ? /[가-힣]/ : /approval/);
+  });
+
+  it.each(['ko', 'en'] as const)('is none that the words or the project’s context only quote (%s)', (lang) => {
+    const quoted = orderText('Merge them', undefined, lang, APPROVAL);
+    const inContext = orderParts(orderText('How is it?', quoted, lang));
+    expect(inContext?.approved).toBeUndefined();
+    expect(inContext?.words).toBe('How is it?');
+    // An answer that says itself that it is no leave is none, whatever is copied into it.
+    expect(orderParts(answerText(quoted, lang))?.approved).toBeUndefined();
+    // Someone who pastes one: the host says under it that there is none.
+    const inWords = orderText(quoted, undefined, lang);
+    expect(orderParts(inWords)).toEqual({ words: quoted, added: '' });
+    expect(inWords.endsWith(lang === 'en' ? '(none)' : '(없음)')).toBe(true);
+  });
+});
+
 describe('the host’s words', () => {
   it('are in the language of whoever asked', () => {
     expect(orderText('Fix it', 'Only the page.', 'en')).toBe(

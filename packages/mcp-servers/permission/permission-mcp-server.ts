@@ -181,6 +181,7 @@ class PermissionMCPServer extends BaseMcpServer {
         thread_ts,
         user,
         created_at: Date.now(),
+        posted: false,
         expires_at: Date.now() + 5 * 60 * 1000,
         rule_ids: ruleIds.length > 0 ? ruleIds : undefined,
         ...(advice ? { advice } : {}),
@@ -194,6 +195,8 @@ class PermissionMCPServer extends BaseMcpServer {
         tool_name,
         advice,
       );
+      // From here on an answer given for the person is taken: until now a card that fails to come up ended it.
+      await sharedStore.storePendingApproval(approvalId, { ...pendingApproval, posted: true });
 
       const response = await this.waitForApproval(approvalId, context.signal);
 

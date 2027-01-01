@@ -214,6 +214,8 @@ export interface MessageEvent {
   projectId?: string;
   /** Host-only: the new session's title, given by the project's chat that started it. */
   taskTitle?: string;
+  /** Host-only: the task whose conversation the new session starts with (`src/session/task-fork.ts`). */
+  forkFrom?: { sessionId: string; uuid?: string };
   /**
    * #854 — the first message of an epic's child, in its own new thread: the new session takes
    * the id its epic reserved, and its place under the epic (`SessionRegistry.bindEpicChild`).

@@ -78,6 +78,8 @@ import { SlackDmChannel } from './notification-channels/slack-dm-channel';
 import { TelegramChannel } from './notification-channels/telegram-channel';
 import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
+import { isOrderRef } from './projects/chat/order-route';
+import { orderPassed } from './projects/chat/passed';
 import { closeRecordedTurn, forgetCut, openRecordedTurn, startedTurn } from './projects/cut-turns';
 import { carryProjectTask, joinNewCard, projectTurnRefusalOf } from './projects/task';
 import { projectMembershipOf, projectRefusal } from './projects/turn';
@@ -4458,6 +4460,10 @@ export class SlackHandler {
   private readonly takenQuestions = new Map<string, TakenQuestion>();
   /** … and those whose answer waits in its writer's own line: refused when it comes back from there, it is asked again. */
   private readonly questionsInLine = new Map<string, () => void>();
+  /** The threads whose chain has run a turn by now. */
+  private readonly ranChains = new Set<string>();
+  /** … and those where what came up was dropped and nothing has run (`orderPassed`). */
+  private readonly idleChains = new Set<string>();
   /** The runs whose words the model has had, by slot and turn, while somebody has to know. */
   private readonly readRuns = new Set<string>();
 
@@ -4595,6 +4601,43 @@ export class SlackHandler {
   queuedSend(sessionKey: string, clientRef: string): boolean {
     const items = this.getFollowupView(sessionKey)?.items ?? [];
     return items.some((item) => item.state !== 'cancelled' && item.message.dashboardClientRef === clientRef);
+  }
+
+  /**
+   * Take a message a host sent under this ref out of the session's queue. False: it is not there, or a turn has read it.
+   * Throws when it is there still.
+   */
+  async recallSend(sessionKey: string, clientRef: string): Promise<boolean> {
+    const queue = this.followupQueue;
+    const find = (...states: string[]) =>
+      queue
+        ?.list(sessionKey)
+        .find(({ state, message }) => states.includes(state) && message.dashboardClientRef === clientRef);
+    // Pushed into the running turn, and the model may not have come to it: only the SDK knows.
+    const steered = find('steered');
+    if (steered?.steerUuid) {
+      const came = await this.cancelSteeredFollowup(sessionKey, steered.id, steered.epoch, steered.steerUuid);
+      if (came === 'cancelled') {
+        noteInstructionStage(sessionKey, clientRef, 'refused');
+        void this.refreshFollowupSurface(sessionKey);
+        return true;
+      }
+      // The SDK gave it back and the line could not write that down, or nobody knows: it may still run from there.
+      if (came === 'failed' && find('steered')) throw new Error('the message could not be taken back yet');
+    }
+    const item = find('queued', 'paused');
+    // When the queue cannot be written it throws: the message is still there, and that is not for the sender to guess.
+    if (!queue || !item) {
+      // One that failed may have been read; what must not be is that somebody sends the same words once more.
+      const left = find('failed', 'uncertain');
+      if (left) queue?.cancelItem(sessionKey, left.id, left.epoch, '보낸 사람이 거두었습니다');
+      return false;
+    }
+    if (!queue.cancelItem(sessionKey, item.id, item.epoch, '보낸 사람이 거두었습니다').ok) return false;
+    noteInstructionStage(sessionKey, clientRef, 'refused');
+    void this.syncFollowupReactionsFor([item]).catch(() => undefined);
+    void this.refreshFollowupSurface(sessionKey);
+    return true;
   }
 
   /**
@@ -5068,6 +5111,14 @@ export class SlackHandler {
       this.claudeHandler.setActivityStateByKey?.(key, 'waiting');
       this.claudeHandler.broadcastSessionUpdate?.();
     };
+  }
+
+  /** The answer `channel:ts` was taken out of its writer's line: its question is asked again. */
+  giveBackQuestion(channel: string, ts: string): void {
+    const key = `${channel}:${ts}`;
+    const giveBack = this.questionsInLine.get(key);
+    this.questionsInLine.delete(key);
+    giveBack?.();
   }
 
   /** A command took the message whole: its number is kept with the session, or sent again it would run twice. */
@@ -7032,6 +7083,11 @@ export class SlackHandler {
         await this.cleanupSteerFiles(files);
         return 'queued';
       }
+      // It may have waited past the time its approval lasts: then its own dispatch says so, and drops it.
+      if (orderPassed(this.taskIdOf(this.canonicalFollowupKey(sessionKey)), event.dashboardClientRef, { ask: true })) {
+        await this.cleanupSteerFiles(files);
+        return 'queued';
+      }
       const steered = dispatcher.steer(
         sessionKey,
         item.id,
@@ -7743,8 +7799,11 @@ export class SlackHandler {
     }
 
     if (item.state === 'queued') {
-      // Slack lets only its author edit a message.
-      const result = queue.editQueued(sessionKey, item.id, item.epoch, edit.text, { saidBy: item.message?.saidBy });
+      const result = queue.editQueued(sessionKey, item.id, item.epoch, edit.text, {
+        // Slack lets only its author edit a message.
+        saidBy: item.message?.saidBy,
+        dropRef: isOrderRef(item.message?.dashboardClientRef),
+      });
       if (!result.ok) {
         this.logger.debug('Queued item edit refused', { sessionKey, itemId: item.id, reason: result.reason });
         return;
@@ -7999,6 +8058,7 @@ export class SlackHandler {
     turnEpoch: number;
     text?: string;
     actorUserId?: string;
+    unsigned?: true;
     manages?: boolean;
     /** Z 2026-11-27 — an admin in 관리자 모드 pressed it (the route checked it): an Edit's words keep the mode. */
     adminMode?: true;
@@ -8086,6 +8146,7 @@ export class SlackHandler {
       epoch: number;
       text?: string;
       actorUserId?: string;
+      unsigned?: true;
       adminMode?: true;
     },
     presser: string,
@@ -8111,9 +8172,10 @@ export class SlackHandler {
     }
     // Z 2026-11-27 — the new words carry 관리자 모드 only when this edit was made in it.
     const result = queue.editQueued(request.sessionKey, request.itemId, request.epoch, text, {
+      dropRef: isOrderRef(item.message.dashboardClientRef),
       adminModeInstruction: request.adminMode === true,
       // #1584 — and they are signed only when their writer signed in (a viewer token edits as the owner).
-      saidBy: request.actorUserId,
+      saidBy: request.unsigned ? undefined : request.actorUserId,
     });
     if (!result.ok) return { ok: false, status: 409, message: SlackHandler.dashboardEditRefusal(result.reason, item) };
     // #1472 — an edit can turn the head of the line into a command: the held turn asks its gate again.
@@ -8464,6 +8526,26 @@ export class SlackHandler {
     // The dispatcher hands over a JSON clone, so mutating it inside the
     // pipeline (inline directives, `/z` rewrite) cannot touch queue state.
     const event = request.message as MessageEvent;
+    const passed = orderPassed(this.taskIdOf(this.canonicalFollowupKey(request.sessionKey)), event.dashboardClientRef);
+    if (passed) {
+      noteInstructionStage(request.sessionKey, event.dashboardClientRef, 'refused');
+      // Its row stays as one that is done. By its number it would be taken for one that arrived, also when it goes anew.
+      const { item } = request;
+      if (item && this.followupQueue?.dropRef(request.sessionKey, item.id, item.epoch).ok === false) {
+        this.logger.warn('An order that was not run keeps its number in the line', { sessionKey: request.sessionKey });
+      }
+      // No turn ran: should nothing else either, no work has ended here.
+      if (!this.ranChains.has(request.sessionKey)) this.idleChains.add(request.sessionKey);
+      await this.slackApi
+        .postSystemMessage(event.channel, `_${passed}. 그래서 위의 승인은 이 작업에 전하지 않았습니다._`, {
+          threadTs: event.thread_ts,
+        })
+        .catch((error) => this.logger.warn('An approval that passed was not said to be dropped', { error }));
+      // What waits behind it goes on.
+      return { result: 'safe' };
+    }
+    this.ranChains.add(request.sessionKey);
+    this.idleChains.delete(request.sessionKey);
     const resumeRun = this.claimFollowupResume(request);
     // No `await` since the message came in (`handleMessage`), or since the slot opened for a queued one.
     const timing = new TurnTiming();
@@ -8788,7 +8870,9 @@ export class SlackHandler {
    * #854 — a chain end, at either boundary a run settles into (`drainFollowups`, and the drain a
    * `Send now` / Resume / Retry click runs): heard only when nothing of the chain is in flight.
    */
-  private noteChainSettled(sessionKey: string, outcome: RunReport['outcome'] | undefined): void {
+  private noteChainSettled(sessionKey: string, settled: RunReport['outcome'] | undefined): void {
+    this.ranChains.delete(sessionKey);
+    const outcome = this.idleChains.delete(sessionKey) ? undefined : settled;
     this.closeChain(sessionKey);
     // The per-user task queue: a task of someone ended (or stopped to ask) — a waiting one of theirs may start now.
     if (!this.followupDispatcher?.isBusy(sessionKey)) {
@@ -12428,7 +12512,7 @@ export class SlackHandler {
         actor,
         userSettingsStore.getUserGoalMaxContinuations(actor),
       );
-      noteGoalSigner(result.goal, actorUserId);
+      noteGoalSigner(result.goal, request.unsigned ? undefined : actorUserId);
       // On the goal itself: its opening turn carries them whenever it runs (`admitGoalOpeningTurnOrThrow`).
       if (openingFiles?.length) result.goal.openingFiles = openingFiles;
       if (openingPrompt) result.goal.openingPrompt = openingPrompt;
@@ -12484,7 +12568,13 @@ export class SlackHandler {
     if (request.action === 'resume') return this.resumeGoalFromHost(sessionKey, session, request.goalId, actor);
     if (request.action === 'move') return this.moveGoalFromHost(session, request.goalId, request.to);
     if (request.action === 'edit') {
-      return this.editGoalFromHost(session, request.goalId, request.objective, actor, actorUserId);
+      return this.editGoalFromHost(
+        session,
+        request.goalId,
+        request.objective,
+        actor,
+        request.unsigned ? undefined : actorUserId,
+      );
     }
 
     // ── delete ──

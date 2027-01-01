@@ -220,7 +220,10 @@ describe('#1074 T4 — the viewer opens the earlier versions and the line diff',
       { id: 'ver-diff', label: '이전 판과 비교' },
     ]);
     expect(m.artViewItem('c', v2).meta).toBe('판 2 · 이전 판 이후 바뀜');
-    expect(m.artViewItem('c', { ...png, version: 3 }).actions).toEqual([{ id: 'ver-prev', label: '이전 판 열기' }]);
+    expect(m.artViewItem('c', { ...png, version: 3 }).actions).toEqual([
+      { id: 'mark', label: '표시하고 지시하기' },
+      { id: 'ver-prev', label: '이전 판 열기' },
+    ]);
     expect(m.artViewItem('c', v1)).not.toHaveProperty('actions');
   });
 

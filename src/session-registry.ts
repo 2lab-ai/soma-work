@@ -75,6 +75,7 @@ import { readAnsweredSends } from './session/answered-sends';
 import { resolveEffectiveAutoCompact } from './session/autocompact-policy';
 import { sanitizeCronJob, sanitizeCronWork } from './session/cron-job';
 import { keepDamagedFile, readSessionsFile, SessionsFileBackup, stillUnkept } from './session/sessions-file';
+import { isTaskFork } from './session/task-fork';
 import { closeTaskList, sanitizeTaskLedger } from './session/task-ledger';
 import { type ArchivedSession, getArchiveStore, type SessionLifecycleOutcome } from './session-archive';
 import { buildLegacySessionKey, buildWorkSessionKey, normalizeSessionKey } from './session-identity';
@@ -406,6 +407,8 @@ interface SerializedSession {
   closedBy?: unknown;
   /** Plan mode — a plan-mode task's gate; validated on load (`sanitizeTaskPlanGate`). */
   taskPlan?: unknown;
+  /** What the session's first turn goes on from (`task-fork.ts`). */
+  forkFrom?: unknown;
   /** .prd/26 — the code-changes summary; validated on load (`sanitizeCodeChangesSummary`). */
   codeChanges?: unknown;
   /** .prd/29 — the issue tree; validated on load (`sanitizeIssueTree`). */
@@ -467,6 +470,7 @@ interface SerializedSession {
   lastPersonStopAtMs?: number;
   personStoppedWorkAt?: number;
   summaryTitle?: string;
+  givenTitle?: string;
   summaryTitleTurnId?: string;
   summaryTitleLastUpdatedAtMs?: number;
   /**
@@ -2260,6 +2264,7 @@ export class SessionRegistry {
       lastActivity: new Date(),
       title: archived.title,
       summaryTitle: archived.summaryTitle,
+      givenTitle: archived.givenTitle,
       model,
       logVerbosity: userSettingsStore.getUserLogVerbosityFlags(archived.ownerId),
       effort: userSettingsStore.getUserDefaultEffort(archived.ownerId),
@@ -2549,6 +2554,15 @@ export class SessionRegistry {
   /** The same by session key (#615 R1). */
   updateSessionTitleByKey(sessionKey: string, title: string): void {
     this.updateSessionTitleOn(this.getSessionByKey(sessionKey), title);
+  }
+
+  /** The title a person gave it: shown before any that is made of its work, until its conversation is emptied. */
+  renameSessionByKey(sessionKey: string, title: string): void {
+    const session = this.getSessionByKey(sessionKey);
+    const clean = sanitizeSessionTitle(title);
+    if (!session || !clean) return;
+    session.givenTitle = clean;
+    this.updateSessionTitleOn(session, clean);
   }
 
   private updateSessionTitleOn(session: ConversationSession | undefined, title: string): void {
@@ -3415,6 +3429,8 @@ export class SessionRegistry {
       // #1535 (bot review of #1571) — a legacy node placement keeps its node: pinned before its CLI session goes.
       pinIfRanOnNode(session);
       session.sessionId = undefined;
+      // What a copy was to be made of was turned down with it: the next turn would only ask for the same again.
+      session.forkFrom = undefined;
       // A fresh model context has not been told the display language (#810).
       session.displayLangTold = false;
       // Clear error retry state so fresh session doesn't inherit exhausted budgets
@@ -3462,7 +3478,8 @@ export class SessionRegistry {
     // would leak the previous goal into the fresh conversation. Mirrors the
     // saveSessions() guard which now persists `sessionId || handoffContext
     // || goal` (#959).
-    if (!session || (!session.sessionId && !session.goal)) {
+    // Nor has a copy whose first turn never opened one: what it would be made of is taken up by every turn until then.
+    if (!session || (!session.sessionId && !session.goal && !session.forkFrom)) {
       return false;
     }
 
@@ -3478,6 +3495,7 @@ export class SessionRegistry {
     // Clear conversation-related fields — a legacy node placement is pinned first (#1535, bot review of #1571).
     pinIfRanOnNode(session);
     session.sessionId = undefined;
+    session.forkFrom = undefined;
     // The next conversation is told the display language on its first prompt (#810).
     session.displayLangTold = false;
     session.title = undefined;
@@ -3613,6 +3631,7 @@ export class SessionRegistry {
     // session, and the dashboard chat keeps leaving those turns out after new/renew.
     session.rewindRedo = undefined;
     session.summaryTitle = undefined;
+    session.givenTitle = undefined;
     session.summaryTitleTurnId = undefined;
     session.summaryTitleLastUpdatedAtMs = undefined;
 
@@ -4103,6 +4122,7 @@ export class SessionRegistry {
         session.approvedInstructors?.length ||
         // #853 — a plan gate (the plan switch, a plan waiting for its start) is the owner's choice too.
         session.taskPlan ||
+        session.forkFrom ||
         // #854 — an epic and its children: the tree is saved from the moment it exists.
         session.kind === 'epic' ||
         session.parentTaskId ||
@@ -4206,6 +4226,7 @@ export class SessionRegistry {
           epicEvents: session.epicEvents,
           // Plan mode — any session (#853).
           taskPlan: session.taskPlan,
+          forkFrom: session.forkFrom,
           closedBy: session.closedBy,
           // Merge code change stats
           mergeStats: session.mergeStats,
@@ -4248,6 +4269,7 @@ export class SessionRegistry {
           lastPersonStopAtMs: session.lastPersonStopAtMs,
           personStoppedWorkAt: session.personStoppedWorkAt,
           summaryTitle: session.summaryTitle,
+          givenTitle: session.givenTitle,
           summaryTitleTurnId: session.summaryTitleTurnId,
           summaryTitleLastUpdatedAtMs: session.summaryTitleLastUpdatedAtMs,
           // Typed handoff metadata (issue #695)
@@ -4438,6 +4460,7 @@ export class SessionRegistry {
         threadTs: serialized.threadTs,
         ...sanitizeEpicRelation(serialized as unknown as Record<string, unknown>),
         taskPlan: sanitizeTaskPlanGate(serialized.taskPlan),
+        ...(isTaskFork(serialized.forkFrom) ? { forkFrom: serialized.forkFrom } : {}),
         lastTurnOutcome: sanitizeTurnOutcome(serialized.lastTurnOutcome),
         sessionId: serialized.sessionId,
         isActive: false,
@@ -4867,6 +4890,7 @@ export class SessionRegistry {
           conversationId: serialized.conversationId,
           ...sanitizeEpicRelation(serialized as unknown as Record<string, unknown>),
           taskPlan: sanitizeTaskPlanGate(serialized.taskPlan),
+          ...(isTaskFork(serialized.forkFrom) ? { forkFrom: serialized.forkFrom } : {}),
           // Incident ownership is restored verbatim and never repaired: any
           // present value keeps the session restricted (fail closed).
           incidentRequest:
@@ -4950,6 +4974,7 @@ export class SessionRegistry {
           lastPersonStopAtMs: finiteStamp(serialized.lastPersonStopAtMs),
           personStoppedWorkAt: finiteStamp(serialized.personStoppedWorkAt),
           summaryTitle: serialized.summaryTitle,
+          givenTitle: serialized.givenTitle,
           summaryTitleTurnId: serialized.summaryTitleTurnId,
           summaryTitleLastUpdatedAtMs: serialized.summaryTitleLastUpdatedAtMs,
           // Typed handoff metadata (issue #695) — present only for sessions

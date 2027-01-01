@@ -154,11 +154,14 @@ describe('projects on the dashboard — what the server says', () => {
       expect(cards['200'].project).toBeNull();
     });
 
-    it('where the sandbox can be off no card is offered to a project; one that is in names it', async () => {
+    it('where the sandbox can be off only a card at rest is offered to a project; one that is in names it', async () => {
       process.env.SOMA_SANDBOX_OFF_ALLOWED = 'true';
+      live('300', { activityState: 'working' });
+      live('400', { activityState: 'idle' });
       const { cards } = await boardOf(await signIn(OWNER));
       expect(cards['100'].project).toEqual({ id: project.id, name: 'Checkout page' });
-      expect(cards['200']).not.toHaveProperty('project');
+      expect(cards['300']).not.toHaveProperty('project');
+      expect(cards['400'].project).toBeNull();
     });
 
     it('everyone signed in is told, but not that a card could go into one; the viewer token names nobody', async () => {

@@ -469,6 +469,45 @@ describe('LeftoverKeeper (#1555)', () => {
     keeper.stop();
   });
 
+  it('says which tasks a scan since then found something of; one that failed or is too old says nothing', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'keeper-look-')), 'process-leftovers.json');
+    let now = 100_000;
+    let fails = false;
+    let scans = 0;
+    const keeper = new LeftoverKeeper({
+      monitor: fakeMonitor().monitor,
+      book: new LeftoverBook({ file, lookup: (k) => live[k] }),
+      now: () => now,
+      scan: {
+        runPs: async (args) => {
+          if (fails) throw new Error('nothing to read');
+          if (args[0] !== '-A') return '  900 Mon Nov 30 09:00:00 2026';
+          scans += 1;
+          return '  900     1   501 Mon Nov 30 09:00:00 2026';
+        },
+        readCwds: async () => new Map([[900, '/tmp/UA1/session_1_a']]),
+        baseDirs: ['/tmp'],
+        uid: 501,
+      },
+      tasksOfFolders: async () => new Map([[strayKey('UA1', 'session_1_a'), { sessionKey: 'A', meta: live.A }]]),
+    });
+    expect(await keeper.strayOf(99_000)).toEqual(new Set(['A']));
+    expect(await keeper.strayOf(99_000)).toEqual(new Set(['A']));
+    expect(scans).toBe(1);
+    now += 1;
+    expect(await keeper.strayOf(100_000)).toEqual(new Set(['A']));
+    expect(scans).toBe(2);
+    now += 61_000;
+    fails = true;
+    expect(await keeper.strayOf(99_000)).toBeUndefined();
+    const nobody = new LeftoverKeeper({
+      monitor: fakeMonitor().monitor,
+      book: new LeftoverBook({ file, lookup: () => undefined }),
+      tasksOfFolders: async () => new Map(),
+    });
+    expect(await nobody.strayOf(0)).toBeUndefined();
+  });
+
   it('a stray keeps its owner across a sample that began before its adoption, and in the record', async () => {
     const file = join(mkdtempSync(join(tmpdir(), 'keeper-race-')), 'process-leftovers.json');
     const lookup: Record<string, LeftoverMeta> = { ...live };

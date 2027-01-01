@@ -17,17 +17,17 @@
 import * as path from 'node:path';
 import { chromium } from 'playwright';
 
-/** Width, height, and the least share of the height for the chat and for an open task. */
+/** Width, height, and the least share of the height for the chat (a line under it says when an answer is being written) and for an open task. */
 const SCREENS = {
-  'duo-folded': [382, 580, 0.6, 0.7],
+  'duo-folded': [382, 580, 0.55, 0.65],
   'duo-folded-sideways': [594, 368, 0.5, 0.5],
   'duo-unfolded': [669, 867, 0.7, 0.75],
-  'duo-unfolded-sideways': [951, 585, 0.6, 0.45],
-  'fold8-folded': [416, 560, 0.6, 0.7],
+  'duo-unfolded-sideways': [951, 585, 0.55, 0.45],
+  'fold8-folded': [416, 560, 0.55, 0.65],
   'fold8-unfolded-616': [616, 700, 0.65, 0.75],
   'fold8-unfolded-704': [704, 830, 0.7, 0.75],
   'fold8-unfolded-840': [840, 1000, 0.75, 0.8],
-  'fold8-unfolded-sideways': [933, 600, 0.6, 0.45],
+  'fold8-unfolded-sideways': [933, 600, 0.55, 0.45],
 };
 const TEXT_MIN = 12;
 const FINGER_MIN = 38;

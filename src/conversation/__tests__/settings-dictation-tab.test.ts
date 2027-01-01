@@ -15,6 +15,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { dictationFn } from '../__fixtures__/dictation-fn';
 import { DICTATION_ENGINE_KEY, DICTATION_PREF_JS } from '../dictation-pref';
 import { DICTATION_CLIENT_JS, DICTATION_TAB_HTML } from '../settings-dictation-tab';
 import { renderSettingsPage, SETTINGS_TABS } from '../settings-page';
@@ -93,7 +94,7 @@ const DASHBOARD_TS = readFileSync(join(__dirname, '..', 'dashboard.ts'), 'utf-8'
 const TEMPLATE = DASHBOARD_TS.slice(DASHBOARD_TS.indexOf('function renderDashboardPage('));
 function dashboardFn(name: string): string {
   const start = TEMPLATE.indexOf(`\nfunction ${name}(`);
-  if (start < 0) throw new Error(`client function ${name} not found`);
+  if (start < 0) return dictationFn(name);
   const end = TEMPLATE.indexOf('\n}\n', start);
   const fragment = TEMPLATE.slice(start + 1, end + 2);
   return new Function(`return \`${fragment}\`;`)() as string;

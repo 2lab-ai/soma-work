@@ -15,6 +15,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { dictationFn } from '../__fixtures__/dictation-fn';
 import { nextActionSeams } from '../__fixtures__/viewer-scope';
 
 const DASHBOARD_TS = readFileSync(join(__dirname, '..', 'dashboard.ts'), 'utf-8');
@@ -27,7 +28,7 @@ function cook(fragment: string): string {
 function clientFn(name: string): string {
   const plain = TEMPLATE.indexOf(`\nfunction ${name}(`);
   const start = plain >= 0 ? plain : TEMPLATE.indexOf(`\nasync function ${name}(`);
-  if (start < 0) throw new Error(`client function ${name} not found`);
+  if (start < 0) return dictationFn(name);
   const end = TEMPLATE.indexOf('\n}\n', start);
   return cook(TEMPLATE.slice(start + 1, end + 2));
 }

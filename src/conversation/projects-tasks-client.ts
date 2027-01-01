@@ -311,6 +311,9 @@ function ppTab(id, focus) {
     tabs[i].tabIndex = on ? 0 : -1;
     if (on && focus) tabs[i].focus();
   }
+  // Nobody can stop a microphone they do not see.
+  if (shown !== 'chat' && !PP_WIDE.matches) pfSilence('ch');
+  if (shown !== 'tasks') pfSilence('ts');
   ppShowTab();
   pjMeasureClamps();
   if (shown === 'chat' && _ch.follow) chEnd();
@@ -361,6 +364,7 @@ function ppInit() {
   _pp.id = decodeURIComponent(location.pathname.split('/')[3] || '');
   pjInit();
   chInit();
+  pfInitFields();
   mmInit();
   peInit();
   crInit();

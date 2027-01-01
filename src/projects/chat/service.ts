@@ -17,11 +17,16 @@ import { Logger } from '../../logger';
 import { byNumber, type ProjectTaskView } from '../board';
 import { projectPromptOf } from '../prompt';
 import { type Project, projectVault, type TaskCut } from '../vault';
-import { isAtHome, isPrivate, seesPost } from './access';
+import { isAtHome, isPrivate, seesPost, seesTask } from './access';
+import { actArgsOf, doAct } from './act-desk';
+import { ACT_NAMES, type ActName } from './acts';
+import { APPROVAL_LASTS_MS } from './approvals';
 import { fileBlock, keepChatFile, readChatFile } from './files';
 import { OrderDesk, type OrderGiven } from './orders';
-import type { ChatFileData, ChatHost, Reminder, TaskWait } from './port';
+import { type ChatFileData, type ChatHost, REMIND_AFTER_MS, type Reminder, type TaskWait } from './port';
+import { decidedSince } from './requests';
 import {
+  type ChatAct,
   type ChatEvent,
   type ChatFile,
   type ChatOrder,
@@ -30,21 +35,24 @@ import {
   ChatStore,
   type ChatSuggestion,
   type ChatTurn,
+  isOrderOf,
   isSaid,
+  isWait,
   newChatId,
   type TurnEnd,
+  waitId,
 } from './store';
-import { TurnTools } from './tools';
-import { CHAT_PROMPT, messageText, NOTHING_NEW, postsText, reportText, withTaskLinks } from './words';
+import { namesTask, TurnTools } from './tools';
+import { CHAT_PROMPT, messageText, NOTHING_NEW, postsText, reportText, splitNext, withTaskLinks } from './words';
 
 const logger = new Logger('ProjectChat');
 
 /** Starting points, not measurements (.prd/51 §3). */
 export const NEWS_QUIET_MS = 8_000;
 export const NEWS_WAIT_MAX_MS = 30_000;
+/** A task stands still until its request is answered: that is looked at sooner, and without the ends of others. */
+export const WAIT_QUIET_MS = 1_500;
 export const LOOK_AGAIN_MS = 30_000;
-/** Whoever is at the page answers there: only what waits longer than this is told in Slack. */
-export const REMIND_AFTER_MS = 60_000;
 const STEPS_MAX = 40;
 const TRIES_MAX = 3;
 const RETRY_MS = 5 * 60_000;
@@ -58,18 +66,20 @@ const TOO_OFTEN = '봇이 이 말에 답하다가 여러 번 멈췄습니다. �
 const FAILED = '답을 만들지 못했습니다. 잠시 뒤에 다시 보내 주세요.';
 const NOT_TOLD = '작업 소식을 정리하지 못했습니다. 아래 작업에서 직접 확인해 주세요.';
 const NOT_UP = '봇이 다시 시작하는 중입니다. 잠시 뒤에 눌러 주세요';
+const NO_ACT = '이 제안은 더는 할 수 없습니다. 채팅에 말하면 합니다';
+const DONE_ACT = '이미 답한 제안입니다';
+const NOT_YOURS = '이 프로젝트에 지시할 수 있는 사람만 답할 수 있습니다';
+const OTHER_ACT =
+  '그사이 이 작업이 닫히고 같은 스레드에서 다른 작업이 이어지고 있어 하지 않았습니다. 채팅에 말하면 다시 봅니다';
+const CUT_ACT = '봇이 도중에 다시 시작했습니다. 됐는지 확인한 뒤 필요하면 다시 눌러 주세요';
 const NO_IDEA = '이 제안은 여기서 시작할 수 없습니다. 채팅에 말하면 시작합니다';
 
 /** The end of a task's turn, by the turn: the same end has the same number however often it is told. */
 export const endId = (taskId: string, turnAt: number): string => `${taskId}:${turnAt}`;
 
-/** A task's wait, by what it waits with: another question of the same task has another number. */
-const waitId = (taskId: string, wait: TaskWait): string => `${taskId}:${wait.id}`;
-/** … and for the DM: a turn may ask twice, and is asked for each. */
-const reminderId = ({ taskId }: { taskId: string }, wait: TaskWait): string =>
-  [waitId(taskId, wait), ...(wait.kind === 'question' && wait.at ? [wait.at] : [])].join(':');
-const isWait = ({ kind }: ChatEvent): boolean => kind === 'question' || kind === 'permission';
-
+/** A wait's number (`waitId`) for the DM: a turn may ask twice, and is asked for each; a form is one, however many parts of it are open. */
+const reminderId = ({ taskId }: { taskId: string }, { kind, id, form = id, at }: TaskWait): string =>
+  [taskId, form, ...(kind === 'question' && at ? [at] : [])].join(':');
 /** The turn of a task the bot went down in. */
 const cutEvent = (taskId: string, { since, at, request }: TaskCut): Omit<ChatEvent, 'state' | 'postId'> => ({
   id: endId(taskId, since),
@@ -99,6 +109,8 @@ interface Live {
   failures: number;
   /** What the last process left in it is settled. */
   settled: boolean;
+  /** Its approvals are being looked at. */
+  approving?: true;
 }
 
 export class ProjectChats {
@@ -151,6 +163,11 @@ export class ProjectChats {
   /** The reply being written, for those who may read it. */
   growing(projectId: string): Growing | undefined {
     return this.live.get(projectId)?.growing;
+  }
+
+  /** Whether a task waits to be permitted this now: a post that told of it stays, and its yes would go nowhere. */
+  stillWaits(taskId: string, id: string): boolean {
+    return this.host.waitsOf(taskId).some((each) => each.id === id);
   }
 
   private active(projectId: string): Project | undefined {
@@ -209,8 +226,12 @@ export class ProjectChats {
     }
   }
 
+  /** One that failed, or whose reply was cut before it came to what it changes (`ChatPost.holdsUp`). */
   sayAgain(projectId: string, postId: string): boolean {
-    if (!this.active(projectId) || !this.of(projectId).chat.movePost(postId, ['failed'], 'queued')) return false;
+    if (!this.active(projectId)) return false;
+    const { chat } = this.of(projectId);
+    const cut = chat.read().posts.some(({ id, holdsUp }) => id === postId && holdsUp);
+    if (!chat.movePost(postId, cut ? ['failed', 'answered'] : ['failed'], 'queued', { again: true })) return false;
     this.changed(projectId);
     this.poke(projectId);
     return true;
@@ -276,6 +297,60 @@ export class ProjectChats {
     });
   }
 
+  /** A press on what the project offered to do: it is done as whoever pressed, once, or it is over with a no. */
+  async answerAct(
+    project: Project,
+    actId: string,
+    userId: string,
+    yes: boolean,
+  ): Promise<{ ok: true; act: ChatAct } | { ok: false; message: string }> {
+    const refused = (message: string) => ({ ok: false as const, message });
+    const live = this.of(project.id);
+    const { chat } = live;
+    if (!live.settled) return refused(NOT_UP);
+    const known = chat.act(actId);
+    const seen = known && seesPost({ userId }, project, known.post, byNumber(this.host.board(project)));
+    if (!seen || !(ACT_NAMES as readonly string[]).includes(known.act.act)) return refused(NO_ACT);
+    if (!projectVault().mayInstruct(project, userId)) return refused(NOT_YOURS);
+    const act = chat.moveAct(actId, 'open', yes ? 'doing' : 'declined', { by: userId });
+    if (!act) return refused(DONE_ACT);
+    this.changed(project.id);
+    if (!yes) return { ok: true, act };
+    const name = act.act as ActName;
+    const failed: string[] = [];
+    const did: string[] = [];
+    const what = actArgsOf(act, this.host.langOf(userId));
+    for (const { taskId, title, pin } of act.tasks) {
+      const task = byNumber(this.host.board(project)).get(taskId);
+      // Another task goes on in its thread now: nobody was asked about that one.
+      if (task && task.taskId !== taskId && !taskId.startsWith('line:')) {
+        failed.push(act.tasks.length > 1 ? `${title}: ${OTHER_ACT}` : OTHER_ACT);
+        continue;
+      }
+      try {
+        const done = await doAct(this.host, project, userId, name, task ?? { taskId }, what, { pin });
+        if (!done.ok) failed.push(act.tasks.length > 1 ? `${title}: ${done.message}` : done.message);
+        else {
+          did.push(taskId);
+          // One after the other on record: what is done is not offered again when the bot dies over the next.
+          if (this.live.get(project.id) === live) chat.moveAct(actId, 'doing', 'doing', { by: userId, did });
+        }
+      } catch (error) {
+        logger.error('An offer of a project’s chat was not done', { projectId: project.id, act: name, taskId, error });
+        failed.push(act.tasks.length > 1 ? `${title}: ${CUT_ACT}` : CUT_ACT);
+      }
+    }
+    if (this.live.get(project.id) !== live) return refused(NO_ACT);
+    const error = failed.join('\n');
+    const none = failed.length === act.tasks.length;
+    const now = chat.moveAct(actId, 'doing', none ? 'open' : 'done', {
+      ...(none ? {} : { by: userId }),
+      ...(error ? { error } : {}),
+    });
+    this.changed(project.id);
+    return none || !now ? refused(error) : { ok: true, act: now };
+  }
+
   // ── What tasks do ──
 
   /**
@@ -293,9 +368,10 @@ export class ProjectChats {
   /** What a task waits for a person with is news as well, seen on its card. */
   private noteWaits(project: Project, chat: ChatStore): void {
     for (const { taskId, group, sessionKey } of this.host.board(project).tasks) {
-      const wait = group === 'answer' && sessionKey ? this.host.waitsFor(taskId) : undefined;
-      if (!wait) continue;
-      chat.addEvent({ id: waitId(taskId, wait), taskId, kind: wait.kind, at: this.now(), detail: wait.text });
+      const waits = group === 'answer' && sessionKey ? this.host.waitsOf(taskId) : [];
+      for (const wait of waits) {
+        chat.addEvent({ id: waitId(taskId, wait), taskId, kind: wait.kind, at: this.now(), detail: wait.text });
+      }
     }
   }
 
@@ -343,6 +419,13 @@ export class ProjectChats {
           await desk.finish(project, true);
           for (const post of chat.read().posts) {
             for (const each of post.suggestions ?? []) if (each.state === 'starting') this.settleSuggestion(chat, each);
+            for (const each of post.acts ?? []) {
+              if (each.state !== 'doing') continue;
+              const { did = [] } = each;
+              const left = each.tasks.filter(({ taskId }) => !did.includes(taskId));
+              if (left.length) chat.moveAct(each.id, 'doing', 'open', { error: CUT_ACT, tasks: left });
+              else chat.moveAct(each.id, 'doing', 'done', { by: each.by });
+            }
           }
         }
       }
@@ -352,6 +435,7 @@ export class ProjectChats {
     }
     live.settled = true;
     this.poke(project.id);
+    await this.honour(project.id, live);
   }
 
   /** The ends the last process did not live to tell its chat, and the turns it died in: only the records know them. */
@@ -378,8 +462,9 @@ export class ProjectChats {
     }
   }
 
-  private giveUp(project: Project, chat: ChatStore, turn: ChatTurn): void {
-    const end = { posts: 'failed', error: TOO_OFTEN, told: true } as const;
+  private giveUp(project: Project, { chat, desk }: Live, turn: ChatTurn): void {
+    const holdsUp = desk.suspended(project, turn.userId, turn.postIds).length > 0;
+    const end = { posts: 'failed', error: TOO_OFTEN, told: true, holdsUp } as const;
     chat.endTurn(turn.id, turn.kind === 'report' ? { ...end, post: this.bareReport(project, chat, turn) } : end);
   }
 
@@ -403,7 +488,38 @@ export class ProjectChats {
 
   /** Cards changed, or the project's owner answered someone: every chat sees whether something is to be done. */
   look(): void {
-    for (const projectId of this.live.keys()) this.poke(projectId);
+    for (const [projectId, live] of this.live) {
+      // Also while it answers someone: a request it does not come to is shown to its person all the same.
+      if (live.stop) this.noteOpen(projectId, live);
+      this.poke(projectId);
+      void this.honour(projectId, live);
+    }
+  }
+
+  private noteOpen(projectId: string, { chat }: Live): void {
+    try {
+      const project = this.active(projectId);
+      if (project && chat.exists() && chat.read().openedAt) this.noteWaits(project, chat);
+    } catch (error) {
+      logger.error('What tasks ask was not noted', { projectId, error });
+    }
+  }
+
+  /** What a person approved here goes on by itself: the next one once the one before is merged, and its permission. */
+  private async honour(projectId: string, live: Live): Promise<void> {
+    if (live.approving || !live.settled || this.down) return;
+    live.approving = true;
+    try {
+      const project = this.active(projectId);
+      // What someone has just written may change it: that is read first.
+      if (!project || !live.chat.exists() || live.chat.hasNewWords()) return;
+      if (await live.desk.release(project)) this.changed(projectId);
+      await live.desk.permitMerges(project);
+    } catch (error) {
+      logger.error('What was approved in a project’s chat did not go on', { projectId, error });
+    } finally {
+      live.approving = undefined;
+    }
   }
 
   private lookAgain(): void {
@@ -412,6 +528,27 @@ export class ProjectChats {
       this.remind(projectId, live);
     }
     this.look();
+  }
+
+  /** Whether an approval of its writer waits because of this post now: not once they approved anew, or a day went by. */
+  holds(project: Project, { id, userId }: ChatPost): boolean {
+    const { chat, desk } = this.of(project.id);
+    return desk.suspended(project, userId).some((order) => chat.unreadSince(order).some((post) => post.id === id));
+  }
+
+  /** Whether this order is of that project's chat. */
+  gave(projectId: string, orderId: string): boolean {
+    const { chat } = this.of(projectId);
+    return chat.exists() && chat.read().orders.some(({ id }) => id === orderId);
+  }
+
+  /** Why an order of a project's chat that waited in a task's line is not to start a turn there (`OrderDesk.passed`). */
+  passed(projectId: string, orderId: string, ask = false): string | undefined {
+    const project = this.active(projectId);
+    const { chat, desk } = this.of(projectId);
+    const no = project && chat.exists() ? desk.passed(project, orderId, ask) : undefined;
+    if (no && !ask) this.changed(projectId);
+    return no;
   }
 
   private async findOrders(projectId: string, { chat, desk, settled }: Live): Promise<void> {
@@ -457,11 +594,13 @@ export class ProjectChats {
         };
         people.set(userId, [
           ...(people.get(userId) ?? []),
-          { taskId: task.taskId, wait: wait.id, title, kind: wait.kind, ...said },
+          { taskId: task.taskId, wait: wait.form ?? wait.id, title, kind: wait.kind, ...said },
         ]);
       }
       if (!due.length) return;
       chat.reminded(due);
+      // The page shows them by now, whatever the project is busy with.
+      this.changed(projectId);
       const { shuts } = chat;
       const still = () => chat.shuts === shuts && !!this.active(projectId);
       for (const [userId, waits] of people) {
@@ -472,6 +611,35 @@ export class ProjectChats {
     } catch (error) {
       logger.error('What waits in a project was not looked for', { projectId, error });
     }
+  }
+
+  /** What the event tells of is still open, and the project has not answered it a moment ago. */
+  private openWait(event: ChatEvent): TaskWait | undefined {
+    const wait = isWait(event) ? this.host.waitsFor(event.taskId) : undefined;
+    if (!wait || event.id !== waitId(event.taskId, wait)) return undefined;
+    const { decided } = event;
+    // An answer that went out and changed nothing for so long is none.
+    return decided && decided.state !== 'lost' && this.now() - decided.at < REMIND_AFTER_MS ? undefined : wait;
+  }
+
+  /**
+   * The requests that are for people to answer now, by task: the project has looked at them and left them, or it has not
+   * come to it for so long that they are shown all the same.
+   */
+  requests(projectId: string): Map<string, TaskWait> {
+    const open = new Map<string, TaskWait>();
+    const { chat } = this.of(projectId);
+    if (!chat.exists()) return open;
+    const { events, turn } = chat.read();
+    for (const event of events) {
+      const wait = this.openWait(event);
+      if (!wait) continue;
+      // Also while it is being looked at: a model that hangs holds nobody up.
+      const late = this.now() - (wait.at ?? event.at) >= REMIND_AFTER_MS;
+      const looked = event.state !== 'pending' && !turn?.eventIds.includes(event.id);
+      if (looked || late) open.set(event.taskId, wait);
+    }
+    return open;
   }
 
   /** The pages hear that something changed. What a listener throws is not the chat's end. */
@@ -501,7 +669,7 @@ export class ProjectChats {
     this.askLeave(project, chat);
     // One that did not come to its end: the bot died in it.
     const left = chat.read().turn;
-    if (left && left.tries >= TRIES_MAX) this.giveUp(project, chat, left);
+    if (left && left.tries >= TRIES_MAX) this.giveUp(project, live, left);
     else if (left) {
       void this.run(project, chat.retryTurn() ?? left);
       return;
@@ -512,12 +680,16 @@ export class ProjectChats {
       const batch: ChatPost[] = [];
       for (const post of posts.filter((each) => each.state === 'queued')) {
         if (post.userId !== first.userId || post.letInBy !== first.letInBy) break;
+        // Words that were sent again are older than they look: what was said since is not one message with them.
+        if (batch.length && (post.again || first.again)) break;
         batch.push(post);
       }
       void this.run(project, this.begin(chat, 'person', first.userId, batch, []));
       return;
     }
-    const news = this.newsToTell(project, chat);
+    const all = this.newsToTell(project, chat);
+    const waits = all.filter(isWait);
+    const news = waits.length ? waits : all;
     if (!news.length) {
       live.readySince = undefined;
       return;
@@ -526,7 +698,10 @@ export class ProjectChats {
     live.readySince ??= now;
     // From when the last of them came to rest, not from when its turn ended: a goal's next step may only be starting.
     const latest = Math.max(live.readySince, ...news.map((event) => event.at));
-    const at = Math.max(Math.min(latest + NEWS_QUIET_MS, live.readySince + NEWS_WAIT_MAX_MS), live.notBefore ?? 0);
+    const at = Math.max(
+      Math.min(latest + (waits.length ? WAIT_QUIET_MS : NEWS_QUIET_MS), live.readySince + NEWS_WAIT_MAX_MS),
+      live.notBefore ?? 0,
+    );
     if (at > now) {
       live.timer = setTimeout(() => this.poke(projectId), at - now);
       live.timer.unref?.();
@@ -556,10 +731,10 @@ export class ProjectChats {
     const over: string[] = [];
     const ready = pending.filter((event) => {
       if (isWait(event)) {
-        const wait = this.host.waitsFor(event.taskId);
-        const open = wait?.kind === event.kind;
-        if (!open) over.push(event.id);
-        return open;
+        const open = this.stillWaits(event.taskId, event.id.slice(event.taskId.length + 1));
+        const answered = !!event.decided && event.decided.state !== 'lost';
+        if (!open || answered) over.push(event.id);
+        return open && !answered;
       }
       return !this.host.goesOn(event.taskId);
     });
@@ -586,6 +761,7 @@ export class ProjectChats {
     if (this.live.get(project.id) !== live) return;
     this.changed(project.id);
     this.poke(project.id);
+    void this.honour(project.id, live);
   }
 
   private async turn(project: Project, turn: ChatTurn, live: Live, signal: AbortSignal): Promise<void> {
@@ -621,16 +797,24 @@ export class ProjectChats {
               at: Math.max(...posts.map((post) => post.at)),
               words: posts.map((post) => post.text).join('\n\n'),
               files: posts.flatMap((post) => (post.files ?? []).map((file) => file.id)),
+              posts,
             },
           }
         : {}),
       reported,
+      signal,
     });
 
     // What an earlier try had read holds for this one, whatever it gave.
     if (turn.kind === 'person') for (const name of posts.flatMap((post) => post.about ?? [])) tools.about.add(name);
-    const given = chat.ordersFor(turn.id, runId, turn.postIds);
-    for (const order of chat.triedFor(turn.id, runId, turn.postIds)) tools.recall(order);
+    // Their word may have ended an approval in a task they do not know of.
+    const known = (order: ChatOrder) => {
+      const task = order.takenBack && host.board(project).tasks.find((each) => isOrderOf(order, each));
+      return !order.takenBack || (!!task && seesTask({ userId: turn.userId }, project, task));
+    };
+    const given = chat.ordersFor(turn.id, runId, turn.postIds).filter(known);
+    for (const order of chat.triedFor(turn.id, runId, turn.postIds).filter(known)) tools.recall(order);
+    if (turn.tries > 1) for (const id of decidedSince(chat, turn.at)) tools.decided.add(id);
 
     let result: Awaited<ReturnType<ChatHost['think']>>;
     try {
@@ -638,7 +822,7 @@ export class ProjectChats {
       const content = [
         { type: 'text' as const, text: this.earlier(project, chat, turn, tools) },
         ...(turn.kind === 'person'
-          ? this.message(project, posts, given)
+          ? this.message(project, posts, given, live, await this.asksOf(project, turn.userId, tools))
           : [{ type: 'text' as const, text: await this.news(project, chat, events, given, tools) }]),
       ];
       // What it starts with may be of private tasks, too.
@@ -655,7 +839,7 @@ export class ProjectChats {
         signal,
         onText: (text) => {
           if (signal.aborted) return;
-          live.growing = { text, userId: turn.userId };
+          live.growing = { text: splitNext(text).text, userId: turn.userId };
           host.growing(project.id);
         },
       });
@@ -679,19 +863,35 @@ export class ProjectChats {
     reported: readonly string[],
     live: Live,
   ): void {
-    const said = result.text.trim();
+    const { text: words, next } = splitNext(result.text);
+    const said = words.trim();
     // Nothing said and nothing given or shown is no answer to a person: they can ask again.
     const empty = turn.kind === 'person' && result.end === 'done' && !said;
-    const failed = result.end === 'failed' || (empty && !tools.refs.length && !tools.suggestions.length);
+    const { events } = chat.read();
+    const decided = events.flatMap((event) => (tools.decided.has(event.id) && event.decided ? [event.decided] : []));
+    const acts: ChatAct[] = [
+      // One that the bot died over may be done or not: it can be asked for again.
+      ...tools.acts.map((act) => (act.state === 'doing' ? { ...act, state: 'open' as const, error: CUT_ACT } : act)),
+      // One that a stop came upon ends by itself, and says so there (`ChatStore.noteAct`).
+      ...(tools.underWay ? [tools.underWay] : []),
+    ];
+    const did = tools.refs.length + tools.suggestions.length + tools.results.length + acts.length + decided.length > 0;
+    const failed = result.end === 'failed' || tools.unwritten || (empty && !did);
     if (failed) logger.warn('A turn of a project’s chat failed', { projectId: project.id, error: result.error });
     // A failed turn says something only when it gave something to a task: whoever asked must know that.
-    const mute = failed && !tools.refs.length;
+    const mute = failed && !tools.refs.length && !decided.length && !acts.length;
     const failures = turn.kind === 'report' ? (mute ? live.failures + 1 : 0) : live.failures;
     const bare = failures >= TRIES_MAX;
     live.failures = bare ? 0 : failures;
-    const silent = turn.kind === 'report' && said === NOTHING_NEW && !tools.refs.length && !tools.suggestions.length;
+    const silent = turn.kind === 'report' && said === NOTHING_NEW && !did;
     const text = silent || said === NOTHING_NEW ? '' : withTaskLinks(said, project.id, tools.met);
     const about = [...tools.about, ...tools.unnamed, ...tools.unmade];
+    // Only what the page showed them with it: a task's card has the first thing it waits for, the post names any other.
+    const asked = tools.asked.filter(
+      ({ taskId, id, text: what }) =>
+        namesTask(text, taskId) &&
+        (tools.asked.find((each) => each.taskId === taskId)?.id === id || text.includes(what)),
+    );
     const shown = [
       ...tools.refs,
       ...(turn.kind === 'report' ? reported : [])
@@ -708,28 +908,39 @@ export class ProjectChats {
     const whole: TurnEnd['post'] = {
       id: newChatId('a'),
       text,
+      ...(next && !failed ? { next } : {}),
       ...(shown.length ? { tasks: shown } : {}),
       ...(tools.suggestions.length ? { suggestions: tools.suggestions } : {}),
+      ...(decided.length ? { decided } : {}),
+      ...(tools.results.length ? { results: tools.results } : {}),
+      ...(acts.length ? { acts } : {}),
       ...(cut ? { cut } : {}),
       ...(about.length ? { about } : {}),
+      ...(asked.length ? { asked } : {}),
     };
     const post = bare ? this.bareReport(project, chat, turn) : mute || silent ? undefined : whole;
-    const { usage } = result;
+    const spent = [...(result.usage ? [result.usage] : []), ...tools.readings.usages];
+    const sum = (count: (usage: (typeof spent)[number]) => number | undefined) =>
+      spent.reduce((total, usage) => total + (count(usage) ?? 0), 0);
     chat.endTurn(turn.id, {
       ...(post ? { post } : {}),
       posts: failed ? 'failed' : 'answered',
       told: !mute || bare,
       ...(failed ? { error: result.error && /llmux/i.test(result.error) ? result.error : FAILED } : {}),
+      // Cut short, it may not have come to what changes an approval.
+      ...(cut || tools.unsettled.size
+        ? { holdsUp: live.desk.suspended(project, turn.userId, turn.postIds).length > 0 }
+        : {}),
       about,
-      ...(usage
+      ...(spent.length
         ? {
             usage: {
-              costUsd: usage.totalCostUsd ?? 0,
+              costUsd: sum((usage) => usage.totalCostUsd),
               tokens: {
-                input: usage.inputTokens ?? 0,
-                output: usage.outputTokens ?? 0,
-                cacheWrite: usage.cacheCreationInputTokens ?? 0,
-                cacheRead: usage.cacheReadInputTokens ?? 0,
+                input: sum((usage) => usage.inputTokens),
+                output: sum((usage) => usage.outputTokens),
+                cacheWrite: sum((usage) => usage.cacheCreationInputTokens),
+                cacheRead: sum((usage) => usage.cacheReadInputTokens),
               },
             },
           }
@@ -765,12 +976,39 @@ export class ProjectChats {
     return postsText(posts);
   }
 
-  private message(project: Project, posts: readonly ChatPost[], given: readonly ChatOrder[]): HostTurnBlock[] {
+  /** What tasks that others see too ask this person now. A private one is met only when they speak of it. */
+  private async asksOf(project: Project, userId: string, tools: TurnTools): Promise<object[]> {
+    const asks = this.host.board(project).tasks.filter((task) => {
+      const wait = !isPrivate(task) || isAtHome(project, task) ? this.host.waitsFor(task.taskId) : undefined;
+      return !!wait && (wait.by ?? task.ownerId ?? project.ownerId) === userId;
+    });
+    return Promise.all(
+      asks.map(async (task) => {
+        tools.meet(task);
+        const shown = tools.stood(task) ? { shownToThem: true } : {};
+        return { task: task.taskId, title: task.title || task.request, ...shown, ...(await tools.request(task)) };
+      }),
+    );
+  }
+
+  private message(
+    project: Project,
+    posts: readonly ChatPost[],
+    given: readonly ChatOrder[],
+    { desk }: Live,
+    requests: readonly object[],
+  ): HostTurnBlock[] {
+    const tasks = byNumber(this.host.board(project));
+    // Read by whoever reads the answer: of a private task only that there is one.
+    const suspended = (posts[0] ? desk.suspended(project, posts[0].userId) : []).map((order) => {
+      const task = tasks.get(order.taskId ?? '');
+      return !task || isPrivate(task) || order.about?.length ? undefined : order;
+    });
     const named = posts.map((post) => ({ post, name: this.host.nameOf(post.userId) }));
     const files = posts
       .flatMap((post) => post.files ?? [])
       .map((file) => fileBlock(readChatFile(this.dataDir, project.id, file)));
-    return [...files, { type: 'text', text: messageText(named, given, this.now()) }];
+    return [...files, { type: 'text', text: messageText(named, given, this.now(), requests, suspended) }];
   }
 
   private async news(
@@ -790,7 +1028,7 @@ export class ProjectChats {
         if (task) tools.meet(task);
         else tools.about.add(event.taskId);
         const order = task && chat.workOrderOf(task);
-        const wait = this.host.waitsFor(event.taskId);
+        const wait = task ? tools.waits(task) : this.host.waitsFor(event.taskId);
         let answer: string;
         try {
           answer = (await this.host.lastAnswer(event.taskId))?.text.slice(0, chars) ?? 'none';
@@ -803,11 +1041,19 @@ export class ProjectChats {
           title: task?.title || task?.request || event.taskId,
           kind: event.kind,
           ...(event.detail || wait ? { detail: wait?.text ?? event.detail } : {}),
+          ...(task && isWait(event) ? { request: await tools.request(task) } : {}),
+          ...(task ? { results: tools.resultsOf(task) } : {}),
           answer,
           ...(order?.state === 'sent' ? { askedFor: order.words } : {}),
         };
       }),
     );
-    return reportText(items, given);
+    const late = this.now() - APPROVAL_LASTS_MS;
+    const held = chat.read().orders.filter((order) => {
+      const { approval, state, about = [] } = order;
+      // Of a private task only what the report is about anyway may be in it.
+      return !!approval?.after && !approval.over && state !== 'refused' && approval.at > late && !about.length;
+    });
+    return reportText(items, given, held);
   }
 }

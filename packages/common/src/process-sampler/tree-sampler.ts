@@ -29,6 +29,8 @@ export type ReadCpuSeconds = (pids: readonly number[]) => Promise<Map<number, nu
 export interface TreeSample {
   readonly sessions: SessionProcessDetail[];
   readonly unattributed: { processCount: number; cpuPercent: number; rssBytes: number };
+  /** Some details could not be read: see `NodeProcessSnapshot.partial`. */
+  readonly partial?: true;
 }
 
 interface Remembered {
@@ -104,6 +106,7 @@ export class TreeSampler {
     const wanted = new Set<number>();
     for (const m of membership.values()) for (const pid of m.keys()) wanted.add(pid);
     const rows = new Map<number, PsRow>();
+    let partial = false;
     if (wanted.size > 0) {
       // In batches: one oversized or failing batch costs only its own rows (a missing row is handled below), and the
       // `-p` list stays short. Only when every batch fails is the sample a failure.
@@ -123,6 +126,7 @@ export class TreeSampler {
       if (outs.length === 0) throw failure;
       // A partial sample is still a sample, but it should not look whole: say once what it lacks.
       if (missed > 0) {
+        partial = true;
         this.logger?.warn('process sample: a detail batch failed; its processes are missing from this sample', {
           pids: missed,
           error: String(failure),
@@ -242,6 +246,7 @@ export class TreeSampler {
     for (const [owner, seen] of previous) {
       for (const [pid, entry] of seen) {
         if (!parentOf.has(pid) || rows.has(pid)) continue;
+        partial = true;
         const memory = this.remembered.get(owner) ?? new Map<number, Remembered>();
         memory.set(pid, entry);
         this.remembered.set(owner, memory);
@@ -251,7 +256,7 @@ export class TreeSampler {
     for (const key of this.prevCpu.keys()) if (!liveCpuKeys.has(key)) this.prevCpu.delete(key);
     for (const key of this.cwds.keys()) if (!liveCpuKeys.has(key)) this.cwds.delete(key);
     unattributed.cpuPercent = round1(unattributed.cpuPercent);
-    return { sessions, unattributed };
+    return { sessions, unattributed, ...(partial ? { partial: true as const } : {}) };
   }
 
   /**

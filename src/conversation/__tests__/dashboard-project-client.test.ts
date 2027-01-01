@@ -327,7 +327,7 @@ describe('프로젝트에 넣기 — the dialog', () => {
     expect(html).not.toMatch(/로그인 개편|남의 프로젝트/);
     expect(html).not.toContain(' checked');
     expect(html).toContain(
-      '한 번 넣으면 빼거나 다른 프로젝트로 옮길 수 없습니다. 다음 턴부터 프로젝트의 지침과 메모리를 읽고, 개인 메모리는 읽지 않습니다.',
+      '다음 턴부터 프로젝트의 지침과 메모리를 읽고, 개인 메모리는 읽지 않습니다. 빼려면 프로젝트 채팅에 말해 주세요.',
     );
     expect(r.status()).toEqual({ text: '', fail: false });
     expect(r.els['project-put-confirm'].disabled).toBe(true);

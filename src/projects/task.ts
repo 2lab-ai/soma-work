@@ -10,6 +10,7 @@ import { getSandboxOffAllowed } from '../config';
 import { type CardLink, cardLinksOf } from '../conversation/card-links';
 import { displayTitle, isPlaceholderSessionTitle } from '../format/display-title';
 import { Logger } from '../logger';
+import type { ArchivedSession } from '../session-archive';
 import { sessionCostUsd, sessionTokens } from '../task-turn/epic-cost';
 import type { ConversationSession } from '../types';
 import type { UnstartedRequest } from '../user-task-queue/user-task-queue';
@@ -295,15 +296,24 @@ export function carryProjectTask(
   return true;
 }
 
+interface TakenIn {
+  /** Nothing of it runs now or is on its way (`nothingLeftOf`). */
+  atRest?: boolean;
+  /** Whether whoever told to take it in still does, asked last. */
+  stands?(): boolean;
+}
+const NO_MORE = '그사이 멈췄거나 새로 하신 말이 있어 프로젝트에 넣지 않았습니다';
+
 /**
- * 프로젝트에 넣기 — an ordinary task that runs already, for good: from its next turn on it reads and saves the project's
- * memory. What it had read before stays in its conversation.
+ * 프로젝트에 넣기 — an ordinary task that runs already: from its next turn on it reads and saves the project's memory. What
+ * it had read before stays in its conversation.
  */
 export function putIntoProject(
   session: ConversationSession,
   sessionKey: string,
   projectId: string,
   by: string,
+  { atRest, stands }: TakenIn = {},
 ): { ok: true } | { ok: false; status: 404 | 409; message: string } {
   const refuse = (status: 404 | 409, message: string) => ({ ok: false as const, status, message });
   const project = projectVault().get(projectId);
@@ -321,23 +331,82 @@ export function putIntoProject(
     );
   }
   if (!session.taskId) return refuse(409, '작업 번호가 없는 오래된 작업이라 넣을 수 없습니다');
-  // It may have been started outside the sandbox, by anyone who instructs it, and a turn, a process or words on their way
-  // may be left of that. Only a task that is a project's from its start is surely held (ADR 0005 §6).
-  if (getSandboxOffAllowed()) {
-    return refuse(
-      409,
-      '이 서버에서는 하던 작업을 프로젝트에 넣을 수 없습니다. 샌드박스 밖에서 실행하던 작업일 수 있습니다. 프로젝트에서 새 작업으로 시작해 주세요',
-    );
-  }
-  // It could not go on in there, and there is no way back out.
+  if (getSandboxOffAllowed() && !atRest) return refuse(409, NOT_AT_REST);
+  // It could not go on in there.
   const held = projectSandboxRefusal(by);
   if (held) return refuse(409, held.text);
+  if (stands?.() === false) return refuse(409, NO_MORE);
   const joined = projectVault().join(projectId, {
     ...taskRecordOf(session, sessionKey),
     taskId: session.taskId,
     joinedLate: true,
   });
   return joined.ok ? { ok: true } : refuse(409, joined.message);
+}
+
+/**
+ * It may have been started outside the sandbox, by anyone who instructs it, and a turn, a process or words on their way may
+ * be left of that, of a closed one too: it goes in only when there is none (ADR 0005 §6).
+ */
+const NOT_AT_REST =
+  '이 서버에서는 멈춰 있는 작업만 프로젝트에 넣을 수 있습니다. 샌드박스 밖에서 실행하던 일이나 남은 프로세스가 있을 수 있습니다. 작업이 끝난 뒤 다시 넣거나, 프로젝트에서 새 작업으로 시작해 주세요';
+
+/** A closed task, as the archive has it: it is over in the project too, and is opened again from there. */
+export function putArchivedIntoProject(
+  archived: ArchivedSession,
+  projectId: string,
+  by: string,
+  { atRest, stands }: TakenIn = {},
+): ReturnType<typeof putIntoProject> {
+  const refuse = (status: 404 | 409, message: string) => ({ ok: false as const, status, message });
+  const project = projectVault().get(projectId);
+  if (!project || !projectVault().mayInstruct(project, by) || archived.ownerId !== by)
+    return refuse(404, '프로젝트를 찾을 수 없습니다');
+  if (project.status === 'archived') return refuse(409, ARCHIVED_TEXT);
+  if (!archived.taskId || projectMembershipOf(archived.taskId)) return refuse(409, '이미 프로젝트에 속한 작업입니다');
+  if (archived.incidentRequest || archived.kind === 'epic' || archived.parentTaskId || archived.nodePlacement) {
+    return refuse(409, '에픽, 장애 대응, 원격 노드의 작업은 프로젝트에 넣을 수 없습니다');
+  }
+  if (getSandboxOffAllowed() && !atRest) return refuse(409, NOT_AT_REST);
+  if (stands?.() === false) return refuse(409, NO_MORE);
+  const joined = projectVault().join(projectId, {
+    // What is asked of a session here the archive has under the same names.
+    ...taskRecordOf(archived as unknown as ConversationSession, archived.sessionKey),
+    taskId: archived.taskId,
+    lastActivityAt: Date.parse(archived.lastActivity) || archived.archivedAt,
+    endedAt: archived.archivedAt,
+    joinedLate: true,
+  });
+  return joined.ok ? { ok: true } : refuse(409, joined.message);
+}
+
+/**
+ * 프로젝트에서 빼기 — the task goes on as an ordinary one of its owner: from its next turn on with their memory, and the
+ * project hears no more of it. What it knows of the project stays in its conversation. The project's owner does it, or
+ * the task's.
+ */
+export function takeOutOfProject(
+  projectId: string,
+  taskId: string,
+  by: string,
+  sessionOf: (taskId: string) => ConversationSession | undefined,
+): { ok: true; taskIds: string[] } | { ok: false; status: 404 | 409; message: string } {
+  const project = projectVault().get(projectId);
+  const record = projectVault().recordOf(taskId);
+  if (!project || !record || (by !== project.ownerId && by !== (record.ownerId ?? project.ownerId))) {
+    return { ok: false, status: 404, message: '작업을 찾을 수 없습니다' };
+  }
+  const left = projectVault().leave(projectId, taskId, by);
+  if (!left.ok) return { ok: false, status: left.reason === 'missing' ? 404 : 409, message: left.message };
+  for (const id of left.taskIds) {
+    const session = sessionOf(id);
+    if (!session) continue;
+    // The prompt it runs with has the project's words in it.
+    session.projectPrompt = undefined;
+    session.systemPrompt = undefined;
+  }
+  logger.info('A task was taken out of its project', { projectId, taskId, by });
+  return left;
 }
 
 /**
@@ -359,6 +428,24 @@ export function projectOfCard(
     logger.error('The project vault cannot be read — the card does not go on elsewhere', error);
     return projectRefusal('unreadable');
   }
+}
+
+/**
+ * What a turn that ends leaves: in its project the task's own record, else what its person's memory is told (`capture`).
+ * Of a task that was taken out while the turn ran neither has it: it was the project's turn, and that hears no more.
+ */
+export function leaveOfTurn(
+  session: ConversationSession,
+  sessionKey: string,
+  result: string | undefined,
+  capture: () => void,
+): void {
+  const now = projectMembershipOf(session.taskId);
+  const { turnOfProject: its } = session;
+  // Of another project's turn this one's record is not told either, when the task was moved meanwhile.
+  if (now) {
+    if (!its || now.kind !== 'project' || now.project.id === its) recordProjectTask(session, sessionKey, { result });
+  } else if (!its) capture();
 }
 
 /** The refusal of a turn that may not run, or undefined (an ordinary task too). */
