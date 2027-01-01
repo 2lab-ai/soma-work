@@ -265,6 +265,21 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(fs.statSync(file).ino).toBe(written);
   });
 
+  it('… of those that are still there: a long turn has started thousands', async () => {
+    h.start({ processes: { findMarked: noMarked } });
+    await h.main.waitFor('hello');
+    const { child } = await stubbornHelper('helper-8', false, 'busy');
+    const names = () => {
+      const { noted } = createCliProcessLedger(h.paths.run).list()[0] as { noted?: Array<[number, string]> };
+      return (noted ?? []).map(([pid]) => pid);
+    };
+    const named = new Set<number>();
+    // Its commands come and go, one at a time; each was on record while it ran.
+    await waitFor(() => names().every((pid) => named.add(pid)) && named.size >= 4, 30_000, 'three commands on record');
+    expect(names()).toContain(child);
+    expect(names().length).toBeLessThanOrEqual(2);
+  });
+
   // Bot review of #1768 at 81d8b134.
   it('… also what a look still under way at the CLI’s end finds, as soon as it does', async () => {
     let look: () => void = () => undefined;
