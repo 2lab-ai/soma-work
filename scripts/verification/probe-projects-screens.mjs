@@ -2,7 +2,7 @@
  * How much of a small or folding screen the words of a project get: the project's page and the dashboard's project
  * cards, on the example server, in Chromium. It fails where the conversation has less than its share, something is
  * wider than the screen, or words and buttons are too small for a finger; and where folding or unfolding with the page
- * open loses the draft, the end of the conversation or the open task.
+ * open loses the draft, the place in the conversation or the open task.
  *
  *   CONVERSATION_VIEWER_PORT=33991 … npx tsx scripts/projects-page-server.ts     (see there; it prints READY {…})
  *   node scripts/verification/probe-projects-screens.mjs '<the JSON after READY>' [folder for screenshots]
@@ -111,12 +111,41 @@ for (const [name, [width, height, chat, task]] of Object.entries(SCREENS)) {
     await page.goto(at.project);
     await page.waitForSelector('#ch-posts > li');
     const talk = await look('chat');
-    const tab = page.locator('#pp-tab-tasks');
-    if (await tab.isVisible()) await tab.tap();
+    // The tab that is chosen is not under the fade of a row that goes on.
+    for (const id of ['crons', 'usage']) {
+      await page.locator(`#pp-tab-${id}`).tap();
+      const faded = await page.evaluate((tab) => {
+        const row = document.getElementById('pp-tabs');
+        if (!row.hasAttribute('data-more')) return 0;
+        return document.getElementById(tab).getBoundingClientRect().right - (row.getBoundingClientRect().right - 36);
+      }, `pp-tab-${id}`);
+      if (faded > 1) wrong.push(`${name}: ${Math.round(faded)}px of the chosen tab ${id} are under the fade`);
+    }
+    await page.locator('#pp-tab-tasks').tap();
     await look('tasks');
+    // What lies over the row does its own thing.
+    const cut = await page.evaluate(() => {
+      const long = [...document.querySelectorAll('.pt-say')].find((say) => say.scrollWidth > say.clientWidth + 1);
+      long?.setAttribute('data-probe', '');
+      return !!long;
+    });
+    if (cut) {
+      const say = page.locator('.pt-say[data-probe]');
+      await say.tap();
+      if (!(await say.evaluate((e) => e.classList.contains('is-open')))) wrong.push(`${name}: a cut summary stays cut`);
+      if (await page.locator('#ts').isVisible()) wrong.push(`${name}: a press on a cut summary opened the task`);
+    } else if (width < 420) wrong.push(`${name}: no summary is cut, so reading one in full was not checked`);
+    const [opened] = await Promise.all([
+      context.waitForEvent('page', { timeout: 5_000 }).catch(() => undefined),
+      page.locator('.pt:has(a.pt-title) .pt-foot a[href*="/pull/"]').first().tap(),
+    ]);
+    if (!opened) wrong.push(`${name}: a press on the link of a PR did not open it`);
+    await opened?.close();
+    if (await page.locator('#ts').isVisible()) wrong.push(`${name}: a press on the link of a PR opened the task`);
     // Not the title: the row around it opens the task as well.
     const row = page.locator('.pt:has(a.pt-title)').first();
     const title = await row.locator('a.pt-title').innerText();
+    await row.evaluate((e) => e.scrollIntoView({ block: 'center' }));
     const place = await row.boundingBox();
     await page.touchscreen.tap(place.x + place.width - 6, place.y + 6);
     await page.waitForSelector('#ts-posts > li', { timeout: 10_000 });
@@ -161,17 +190,66 @@ await inBrowser('one page, folded and unfolded', async (browser) => {
       }
     }
   };
+  /** Whoever reads further up has the same words in the same place again once the page is as it was. */
+  const keeps = async (what, scroll, posts) => {
+    const first = ([list, rows]) => {
+      const top = document.getElementById(list).getBoundingClientRect().top;
+      for (const row of document.getElementById(rows).children) {
+        const box = row.getBoundingClientRect();
+        if (box.bottom > top) return { k: row.getAttribute('data-k'), at: Math.round(box.top - top) };
+      }
+      return undefined;
+    };
+    const room = await page.evaluate((id) => {
+      const list = document.getElementById(id);
+      const most = list.scrollHeight - list.clientHeight;
+      list.scrollTop = Math.max(0, Math.min(most / 2, most - 200));
+      return { most, top: list.scrollTop };
+    }, scroll);
+    if (room.top < 40) wrong.push(`${what}: too short to read further up in it (${JSON.stringify(room)})`);
+    await page.waitForTimeout(300);
+    const before = await page.evaluate(first, [scroll, posts]);
+    const seen = [];
+    for (const [width, height] of turned) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(600);
+      seen.push(await page.evaluate(first, [scroll, posts]));
+    }
+    const after = seen.at(-1);
+    console.log(`${what}, read further up: ${JSON.stringify([before, ...seen])}`);
+    if (after?.k !== before.k || Math.abs(after.at - before.at) > 4) {
+      wrong.push(`${what}: read at ${JSON.stringify(before)}, and after folding back at ${JSON.stringify(after)}`);
+    }
+  };
   await each('the chat', 'ch-scroll');
+  await keeps('the chat', 'ch-scroll', 'ch-posts');
   await page.locator('#pp-tab-tasks').tap();
   await page.locator('a.pt-title').first().tap();
   await page.waitForSelector('#ts-posts > li', { timeout: 10_000 });
   await each('an open task', 'ts-scroll');
+  await keeps('an open task', 'ts-scroll', 'ts-posts');
   // Narrow and low at once: the tabs keep a row of their own.
   await page.locator('#ts-back').tap();
   await page.setViewportSize({ width: 320, height: 480 });
   await page.waitForTimeout(300);
   const tabs = await page.locator('#pp-tabs').boundingBox();
   if (tabs.width < 300) wrong.push(`320×480: the tabs have ${Math.round(tabs.width)}px`);
+});
+
+/** A screen with room for the list of projects, touched. */
+await inBrowser('1280×800, touched', async (browser) => {
+  const context = await browser.newContext({
+    ...{ viewport: { width: 1280, height: 800 }, isMobile: true, hasTouch: true, locale: 'ko-KR' },
+    storageState: signedIn,
+  });
+  const page = await context.newPage();
+  await page.goto(at.project);
+  await page.waitForSelector('.pp-rail-row');
+  await page.waitForTimeout(1_000);
+  const seen = await measure(page);
+  for (const each of seen.small.filter((size) => Number.parseFloat(size) < TEXT_MIN)) {
+    wrong.push(`1280×800, touched: text of ${each}`);
+  }
 });
 console.log(wrong.length ? `\n${wrong.join('\n')}` : '\nall of it can be read and pressed');
 process.exit(wrong.length ? 1 : 0);

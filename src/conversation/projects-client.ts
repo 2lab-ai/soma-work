@@ -162,22 +162,59 @@ function pjPaint(el, html) {
   });
   return true;
 }
+// Where in the list someone reads: the first post that is in sight, and how far it is from the top; of one that began
+// further up, the part of it that is above.
+function pjReadAt(list, posts) {
+  var top = list.getBoundingClientRect().top;
+  for (var el = posts.firstElementChild; el; el = el.nextElementSibling) {
+    var box = el.getBoundingClientRect();
+    if (box.bottom <= top) continue;
+    var off = box.top - top;
+    return { k: el.getAttribute('data-k'), off: off, above: off < 0 ? -off / box.height : 0 };
+  }
+  return null;
+}
+function pjReadOn(list, posts, place) {
+  for (var el = posts.firstElementChild; el; el = el.nextElementSibling) {
+    if (el.getAttribute('data-k') !== place.k) continue;
+    var box = el.getBoundingClientRect();
+    list.scrollTop += box.top - list.getBoundingClientRect().top - (place.above ? -place.above * box.height : place.off);
+    return;
+  }
+}
 // A conversation in its place on the page. Whoever is at its end stays there while more is said, or while the place gets
-// smaller; whoever reads further up stays where they are. state.follow: which of the two.
+// smaller; whoever reads further up keeps the words they read, also when the page is folded and unfolded again.
+// state.follow: which of the two.
+var PJ_HAND_MS = 300;
 function pjFollow(state, list, posts, near, end, down) {
   var size = null;
+  var place = null; // where they read, by their own last move
+  var put = null; // where the page itself has just put the list: its scroll is nobody's choice
+  var hand = 0;
   function now() { return list.clientWidth + ' ' + list.clientHeight; }
+  ['wheel', 'touchmove', 'keydown'].forEach(function (move) {
+    list.addEventListener(move, function () { hand = Date.now(); }, { passive: true });
+  });
   list.addEventListener('scroll', function () {
-    // The page was folded or unfolded, and the browser moved it: nobody has chosen another place.
-    if (size !== null && size !== now()) return;
+    if (!list.clientHeight || list.scrollTop === put) return;
+    // The page was folded or unfolded, and the browser moved it: nobody has chosen another place. Unless they have.
+    if (size !== null && size !== now() && Date.now() - hand > PJ_HAND_MS) return;
+    put = null;
     state.follow = list.scrollHeight - list.scrollTop - list.clientHeight < near;
+    place = state.follow ? null : pjReadAt(list, posts);
     if (state.follow) pjShow(down, false);
   }, { passive: true });
   if (!window.ResizeObserver) return;
   // Pictures and fonts come later than the words.
   var changed = new ResizeObserver(function () {
+    var was = size;
     size = now();
-    if (state.follow) end();
+    // Behind another tab.
+    if (!list.clientHeight) return;
+    if (state.follow) { end(); return; }
+    if (!place || was === size) return;
+    pjReadOn(list, posts, place);
+    put = list.scrollTop;
   });
   changed.observe(posts);
   changed.observe(list);
