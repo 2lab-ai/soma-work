@@ -503,6 +503,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
   });
   let finishing$: Promise<number> | undefined;
 
+  let stateWritten: string | undefined;
   const writeState = () => {
     if (!lock) return; // Only the agent that holds the home reports for it.
     const file: AgentStateFile = {
@@ -516,8 +517,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
       channels: channels.size,
       ...(lastError ? { lastError } : {}),
     };
+    const text = `${JSON.stringify(file, null, 2)}\n`;
+    if (text === stateWritten) return;
     try {
-      writeFileAtomic(paths.state, `${JSON.stringify(file, null, 2)}\n`, 0o600);
+      writeFileAtomic(paths.state, text, 0o600);
+      stateWritten = text;
     } catch (error) {
       log(`cannot write ${paths.state}: ${(error as Error).message}`);
     }
@@ -688,7 +692,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
     turn.cleared = cleared;
     turns.delete(turn.channelId);
     const kept = reportTurnEnded(turn.ref, cleared, { marker: turn.marker, turnStartedAt: turn.since });
-    if (cleared) ledger.isOver(turn.runId);
     // No CLI of it ever started, so nothing of it runs: its record goes once its result is kept.
     if (turn.pid === undefined && kept) forget(turn);
     return kept;
@@ -1513,7 +1516,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
 
   const connect = () => {
     if (finishing) return;
-    setState('connecting');
+    // While it looks for the main host it has lost, twice a second, it stays offline: not two writes for each look.
+    if (state !== 'offline' || lostAt === undefined) setState('connecting');
     const socket = new WebSocket(`${wsOrigin}/agent/connect`, {
       maxPayload: MAX_CONTROL_FRAME_BYTES * 2,
       handshakeTimeout: HANDSHAKE_TIMEOUT_MS,

@@ -295,12 +295,20 @@ describe('a turn whose connection goes before it starts on its node', () => {
         return () => (row = { ...row, sandboxOff: undefined });
       },
     ],
+    [
+      'the node’s sandbox back on, its network open still',
+      () => {
+        setting('getUserNetworkDisabled', true, true);
+        row = { ...row, sandboxOff: true };
+        return () => (row = { ...row, sandboxOff: undefined });
+      },
+    ],
     ['the main sandbox back on', () => setting('getUserSandboxDisabled', true, false)],
     ['the network closed', () => setting('getUserNetworkDisabled', true, false)],
     ['every call asked about', () => setting('getUserPermissionMode', 'bypass', 'legacy')],
   ])(
     '%s while it waits: nothing is sent, and it asks again with what holds then',
-    async (_what, open) => {
+    async (what, open) => {
       const close = open();
       const turn = run(card());
       const first = await until(() => asked[0], 'the question to the node');
@@ -311,7 +319,7 @@ describe('a turn whose connection goes before it starts on its node', () => {
       const spawn = await until(() => spawnOf(second.node), 'the spawn');
       expect(first.node.received).toEqual([]);
       const settings = JSON.parse(spawn.args[spawn.args.indexOf('--settings') + 1]);
-      expect(settings.sandbox.network.strictAllowlist).toBe(true);
+      expect(settings.sandbox.network.strictAllowlist === true).toBe(!/still/.test(what));
       expect(settings.sandbox.filesystem?.allowWrite ?? []).not.toContain(row.workRoot);
       expect(asked).toHaveLength(2);
       await finished(turn, second.node);

@@ -383,7 +383,11 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
       'cut',
     ])('it is back within a step of the main host’s return, however long that took (meanwhile: %s)', async (answer) => {
       await lost(TIMING, answer);
-      await new Promise((r) => setTimeout(r, 2_000)); // a back-off would look at 1.5 s, then at 3.1 s
+      await new Promise((r) => setTimeout(r, 500));
+      const file = fs.statSync(paths.state).ino;
+      await new Promise((r) => setTimeout(r, 1_500)); // a back-off would look at 1.5 s, then at 3.1 s
+      expect(fs.statSync(paths.state).ino).toBe(file); // not written again at each look
+      expect(JSON.parse(fs.readFileSync(paths.state, 'utf8'))).toMatchObject({ connection: 'offline' });
       main.away(undefined);
       const returned = Date.now();
       const back = await main.waitFor('auth', (e) => e.at >= returned && e.verdict === 'ok', 10_000);

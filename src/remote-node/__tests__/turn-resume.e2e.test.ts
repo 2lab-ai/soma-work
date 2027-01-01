@@ -128,13 +128,16 @@ let cleared: string[];
 let findMarked: () => Promise<number[]>;
 /** What the node waits for before it has the CLI (a download). */
 let cliFetched: () => Promise<void>;
-/** The next turn's CLI is fetched only once it is released; the later ones have theirs at once. */
-function holdNextFetch(): { begun: boolean; release: () => void } {
+/**
+ * The next turn's CLI is fetched only once it is released; the later ones have theirs at once, or — one download for all
+ * that need the same version, as the cache has it — when that one is there (`shared`).
+ */
+function holdNextFetch(shared = false): { begun: boolean; release: () => void } {
   const hold = { begun: false, release: () => {} };
   const fetched = new Promise<void>((resolve) => (hold.release = resolve));
   cliFetched = () => {
     hold.begun = true;
-    cliFetched = async () => {};
+    if (!shared) cliFetched = async () => {};
     return fetched;
   };
   return hold;
@@ -627,7 +630,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
 
   it('… but not when its main host went away meanwhile: the resume does not wait for it', async () => {
     await startNode(60_000);
-    const fetched = holdNextFetch();
+    const fetched = holdNextFetch(true);
     await startEchoTurn('cut', 'thread');
     await waitFor(() => fetched.begun, 5_000, 'the first turn to be fetching');
     proxy.block(true);
@@ -640,9 +643,10 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
       await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 10_000, 'the node online again');
       const resumed = await startEchoTurn('resumed', 'thread');
       resumed.input('line-1');
-      await waitFor(() => resumed.stdout().includes('line-1\n'), 5_000, 'the resumed turn to answer');
+      await waitFor(() => !resumed.channel.neverOpened, 5_000, 'the resumed turn’s connection');
+      expect(cliPid('resumed')).toBeUndefined();
       fetched.release();
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => resumed.stdout().includes('line-1\n'), 15_000, 'the resumed turn to answer');
       expect(cliPid('cut')).toBeUndefined();
     } finally {
       await dead.close();
@@ -727,7 +731,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     expect(cleared).toContain('first');
   });
 
-  it('… also when the records could not be seen at the first sweep', async () => {
+  it('… also when the records could not be read: it goes on by itself once they can', async () => {
     await startNode(60_000, { orphanRetryMs: 300, earlierTurnWaitMs: 5_000 });
     const first = await startEchoTurn('first', 'thread');
     findMarked = async () => {
@@ -736,10 +740,15 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     first.channel.send({ type: 'stdin-end' });
     await waitFor(() => first.exits.length === 1, 15_000, 'the first turn to end');
     const run = agentPaths(path.join(root, 'node-home', '.soma-agent')).run;
-    fs.renameSync(run, `${run}.away`);
-    findMarked = async () => [];
-    await new Promise((r) => setTimeout(r, 1_000)); // a sweep or two find nothing
-    fs.renameSync(`${run}.away`, run);
+    fs.chmodSync(run, 0o000);
+    try {
+      findMarked = async () => [];
+      const failed = () => agentLog.filter((line) => /sweep: .*EACCES/.test(line)).length;
+      await waitFor(() => failed() >= 1, 15_000, 'a sweep that could not read them');
+    } finally {
+      fs.chmodSync(run, 0o700);
+    }
+    await waitFor(() => cleared.includes('first'), 15_000, 'the next sweep, without a turn that asks for it');
     const next = await startEchoTurn('next', 'thread');
     next.input('line-1');
     await waitFor(() => next.stdout().includes('line-1\n'), 10_000, 'the next turn to answer');

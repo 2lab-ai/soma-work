@@ -160,7 +160,7 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
   // it, and its token is good for 30 s.
   describe('on a main side that does not say how long a turn may wait for an earlier one of its session', () => {
     /** An earlier turn whose end the node cannot confirm until the test says so. */
-    async function withEarlierTurn(earlierTurnWaitMs: number) {
+    async function withEarlierTurn(earlierTurnWaitMs: number, orphanRetryMs = 150) {
       createCliProcessLedger(h.paths.run).record({
         runId: newRunId(),
         pid: 2 ** 22 + 4501,
@@ -171,22 +171,24 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
         marker: 'marker-old',
         turnStartedAt: Date.now() - 5_000,
       });
-      const earlier = { ended: false };
+      const earlier = { ended: false, looks: 0 };
       h.start({
-        timing: { ...FAST, orphanRetryMs: 150, earlierTurnWaitMs },
+        timing: { ...FAST, orphanRetryMs, earlierTurnWaitMs },
         processes: {
           findMarked: async () => {
+            earlier.looks += 1;
             if (!earlier.ended) throw new Error('injected: the marker scan fails');
             return [];
           },
         },
       });
       await h.main.waitFor('hello');
+      const before = earlier.looks; // the one at the start
       const { channel, turn } = await h.turn({ sessionKey: 'sess-old', turnId: 'next-1', waitMs: null });
       const marker = path.join(h.root, 'next-ran');
       channel.send(markSpawn(channel, marker));
       channel.send({ type: 'stdin-end' });
-      return { channel, turn, marker, earlier };
+      return { channel, turn, marker, earlier, before };
     }
 
     it('it dials at once, and its CLI starts once the earlier turn has ended', async () => {
@@ -200,8 +202,8 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
     });
 
     it('… a stop meanwhile ends it there, and no CLI runs', async () => {
-      const { channel, turn, marker } = await withEarlierTurn(60_000);
-      await new Promise((r) => setTimeout(r, 300));
+      const { channel, turn, marker, earlier, before } = await withEarlierTurn(60_000, 600_000);
+      await waitFor(() => earlier.looks > before, 15_000, 'the turn to wait: it has the earlier one looked for');
       channel.send({ type: 'kill', signal: 'SIGTERM' });
       await waitFor(() => turn.exit(), 5_000, 'the turn to end');
       expect(turn.exit()).toMatchObject({ cleared: true });
