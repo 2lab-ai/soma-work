@@ -244,7 +244,7 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
     expect(
       fs
         .readdirSync(path.join(agentHome, 'run'))
-        .filter((name) => name.startsWith('turn-'))
+        .filter((name) => /^turn-.*\.json$/.test(name))
         .some((name) => JSON.parse(fs.readFileSync(path.join(agentHome, 'run', name), 'utf8')).pid === pid),
     ).toBe(true);
 
@@ -280,7 +280,7 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
     expect(isProcessAlive(child)).toBe(true);
     const run = path.join(agentHome, 'run');
     const left = (prefix: string) => fs.readdirSync(run).filter((name) => name.startsWith(prefix));
-    expect(left('turn-').length).toBe(1);
+    expect(left('turn-').map((name) => path.extname(name))).toEqual(['.json', '.named']); // whole: nothing is missing
 
     const err: string[] = [];
     const refused = await runCli(['uninstall'], io([], err));

@@ -240,7 +240,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     await h.main.waitFor('hello');
     await stubbornHelper('helper-5', false, 'busy');
     const file = () =>
-      path.join(h.paths.run, fs.readdirSync(h.paths.run).find((name) => name.startsWith('turn-')) as string);
+      path.join(h.paths.run, fs.readdirSync(h.paths.run).find((name) => /^turn-.*\.json$/.test(name)) as string);
     const named = () => (createCliProcessLedger(h.paths.run).list()[0] as { noted?: unknown }).noted !== undefined;
     await waitFor(named, 5_000, 'the helper on record');
     const written = fs.statSync(file()).ino; // each write is a new file
