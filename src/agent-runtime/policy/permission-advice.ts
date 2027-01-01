@@ -1,5 +1,14 @@
 /**
- * SSOT 2026-11-02 T2 — the AI's advice reaches every permission prompt.
+ * What a permission prompt gets: an answer at once, or the person — with the AI's advice.
+ *
+ * Two calls of the CLI's reach the prompt tool: one the policy hook put to the person (`ask`), and one the hook let
+ * pass that the CLI stops on its own. The CLI's delete checks (`rm -f *`, `rm -f $OUT/*.log`, a script it cannot read in
+ * full) hold in `bypassPermissions` too, whatever the hook answered (measured on 2.1.354, Z 2026-12-31). For the second
+ * kind the policy has already spoken, so {@link settlePermissionPrompt} answers it by the turn's mode instead of asking
+ * a person who chose not to be asked. The hook leaves a record of exactly the Bash call it let pass
+ * ({@link PermissionAdviceBoard.pass}); without one the call goes to the person.
+ *
+ * SSOT 2026-11-02 T2 — the AI's advice reaches every prompt the person sees.
  *
  * Two places see one escalated call, in the same process: the PreToolUse
  * policy hook, which asked the guardian (`SafetyClassifier`) and got `ask`,
@@ -11,18 +20,22 @@
  * A prompt nothing escalated (legacy mode asks for every tool) finds nothing
  * here and asks the guardian itself, within a time limit. A guardian that
  * fails, is too slow, or is not wired gives no advice (null): the prompt still
- * goes out, saying the AI gave none. Advice never decides anything — the
- * person does; a `deny` only makes the answer path ask them twice.
+ * goes out, saying the AI gave none. Advice on a prompt never decides anything —
+ * the person does; a `deny` only makes the answer path ask them twice.
  */
 
+import { createHash } from 'node:crypto';
 import type { SafeguardFlagInfo } from '@soma/common/safeguard';
 import type { PermissionAdvice } from 'somalib/permission/shared-store';
-import type { SafetyClassifier } from './safety-classifier';
+import type { PermissionMode } from './permission-mode';
+import type { SafetyClassifier, SafetyVerdict } from './safety-classifier';
 
 /** How long an escalation's advice waits for its prompt. The SDK calls the prompt right after the hook. */
 const ADVICE_TTL_MS = 10 * 60 * 1000;
 /** Entries kept at most; the oldest go first. A prompt takes its own at once, so this only bounds leftovers. */
 const ADVICE_MAX_ENTRIES = 500;
+/** Calls the hook let pass, kept at most: nearly none gets a prompt, so the oldest go. An evicted one is asked. */
+const PASS_MAX_ENTRIES = 1_000;
 /** How long a prompt waits for the guardian when nothing left advice for it. */
 export const ADVICE_TIMEOUT_MS = 30_000;
 
@@ -41,10 +54,28 @@ function adviceKey(scope: string, toolName: string, input: unknown): string {
   return `${scope}\u0000${toolName}\u0000${stableStringify(input ?? {})}`;
 }
 
+/** What the policy hook knew of a call it let pass. */
+export interface PolicyPass {
+  /** Who let it pass: the policy alone, or the guardian it asked. */
+  readonly by: 'policy' | 'guardian';
+  /** The directory the command runs in and whether the OS sandbox holds it — for a guardian asked at the prompt. */
+  readonly cwd?: string;
+  readonly sandboxed?: boolean;
+}
+
+/** One call: its session, tool and input, as a digest (a command can be long, and the board keeps many). */
+function callDigest(scope: string, toolName: string, input: unknown): string {
+  return createHash('sha256')
+    .update(adviceKey(scope, toolName, input))
+    .digest('hex');
+}
+
 export class PermissionAdviceBoard {
   /** Per call key, oldest first: two identical calls escalated at once each keep their own advice. */
   private readonly entries = new Map<string, Array<{ advice: PermissionAdvice | null; at: number }>>();
   private size = 0;
+  /** The calls the hook let pass, by session and tool use id, oldest first. */
+  private readonly passes = new Map<string, { call: string; pass: PolicyPass; at: number }>();
   private readonly ttlMs: number;
   private readonly now: () => number;
 
@@ -87,16 +118,44 @@ export class PermissionAdviceBoard {
     this.entries.delete(key);
     return undefined;
   }
+
+  /** The policy hook let exactly this call pass: a prompt the CLI still raises for it has the policy's answer. */
+  pass(scope: string, toolUseId: string, toolName: string, input: unknown, pass: PolicyPass): void {
+    this.forgetPass(scope, toolUseId);
+    const call = callDigest(scope, toolName, input);
+    this.passes.set(`${scope}\u0000${toolUseId}`, { call, pass, at: this.now() });
+    if (this.passes.size > PASS_MAX_ENTRIES) {
+      const oldest = this.passes.keys().next().value;
+      if (oldest !== undefined) this.passes.delete(oldest);
+    }
+  }
+
+  /** The hook judges this id (again): what was recorded under it no longer holds. */
+  forgetPass(scope: string, toolUseId: string): void {
+    this.passes.delete(`${scope}\u0000${toolUseId}`);
+  }
+
+  /** The hook's record of this call — the same tool and input, not only the id — once; undefined when it has none. */
+  takePass(scope: string, toolUseId: string, toolName: string, input: unknown): PolicyPass | undefined {
+    const hit = this.passes.get(`${scope}\u0000${toolUseId}`);
+    if (!hit || hit.call !== callDigest(scope, toolName, input)) return undefined;
+    this.forgetPass(scope, toolUseId);
+    return this.now() - hit.at <= this.ttlMs ? hit.pass : undefined;
+  }
 }
 
 /** The process's board: the policy hook writes it, the permission prompt reads it. */
 export const permissionAdviceBoard = new PermissionAdviceBoard();
 
-export interface ResolvePermissionAdviceArgs {
+export interface SettlePermissionPromptArgs {
   board: PermissionAdviceBoard;
   /** The session key the policy hook used (`ExecutionContext.sessionKey`). */
   scope: string;
+  /** The turn's permission mode — the one the policy hook judged by. */
+  mode: PermissionMode;
   toolName: string;
+  /** The call's id, as the hook saw it. Absent: nothing can be matched, so the person is asked. */
+  toolUseId?: string;
   input: unknown;
   /** The session's user (the guardian is told its sandbox root). */
   user: string;
@@ -115,13 +174,39 @@ export interface ResolvePermissionAdviceArgs {
   onSafeguardFlag?: (flag: SafeguardFlagInfo) => void;
 }
 
+/** What becomes of one prompt: the call runs now, or the person is asked and sees `advice` (null: the AI gave none). */
+export type PermissionPromptSettlement =
+  | { decision: 'allow'; reason: string }
+  | { decision: 'ask'; advice: PermissionAdvice | null };
+
 /**
- * The advice for one prompt: what the escalation left, else the guardian's
- * answer now. Null when there is none — never throws.
+ * Settle one prompt the CLI raised — never throws.
+ *
+ * A call the policy hook let pass runs with no person when the turn's mode says so:
+ *   • `bypass` — always (the mode the user chose: nothing is asked).
+ *   • `auto`   — when the guardian judges it safe: at the hook already, or now (the static rules saw nothing, but the
+ *     CLI stopped it). What the AI shows green is what runs.
+ * Everything else goes to the person: `legacy` (that mode asks for every tool), a call the hook escalated, a call it
+ * has no record of, and an `auto` call the guardian advised against or gave no answer on.
  */
-export async function resolvePermissionAdvice(args: ResolvePermissionAdviceArgs): Promise<PermissionAdvice | null> {
-  const left = args.board.take(args.scope, args.toolName, args.input);
-  if (left) return left.advice;
+export async function settlePermissionPrompt(args: SettlePermissionPromptArgs): Promise<PermissionPromptSettlement> {
+  const { board, scope, toolName, toolUseId, mode } = args;
+  const passed = toolUseId === undefined ? undefined : board.takePass(scope, toolUseId, toolName, args.input);
+  if (passed && mode === 'bypass') return { decision: 'allow', reason: 'bypass: the policy allowed this call' };
+  if (passed?.by === 'guardian' && mode === 'auto') {
+    return { decision: 'allow', reason: 'auto: the guardian cleared this call at the hook' };
+  }
+  const left = passed ? undefined : board.take(scope, toolName, args.input);
+  if (left) return { decision: 'ask', advice: left.advice };
+  const verdict = await askGuardian(args, passed);
+  if (passed && mode === 'auto' && verdict?.verdict === 'allow') {
+    return { decision: 'allow', reason: `auto: the guardian cleared this call (${verdict.reason})` };
+  }
+  return { decision: 'ask', advice: verdict?.advice ?? null };
+}
+
+/** The guardian's judgement of one prompt, within the time limit; null when there is none — never throws. */
+async function askGuardian(args: SettlePermissionPromptArgs, passed?: PolicyPass): Promise<SafetyVerdict | null> {
   if (!args.classifier) return null;
   const input = (args.input && typeof args.input === 'object' ? args.input : {}) as Record<string, unknown>;
   const command = args.toolName === 'Bash' && typeof input.command === 'string' ? input.command : '';
@@ -152,7 +237,8 @@ export async function resolvePermissionAdvice(args: ResolvePermissionAdviceArgs)
         command,
         toolInput: input,
         matchedRuleIds: args.matchedRuleIds ?? [],
-        cwd: args.cwd,
+        cwd: passed?.cwd ?? args.cwd,
+        ...(passed?.sandboxed === undefined ? {} : { sandboxed: passed.sandboxed }),
         user: args.user,
         model: args.model,
       })
@@ -165,7 +251,7 @@ export async function resolvePermissionAdvice(args: ResolvePermissionAdviceArgs)
           }
           return null;
         }
-        return v.advice ?? null;
+        return v;
       })
       .catch(() => null);
     return await Promise.race([verdict, timeout]);

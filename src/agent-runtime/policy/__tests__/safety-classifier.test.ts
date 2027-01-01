@@ -27,15 +27,15 @@ const REQ: SafetyClassifyRequest = {
 
 describe('parseSafetyVerdict', () => {
   it('parses a clean allow JSON', () => {
-    expect(parseSafetyVerdict('{"verdict":"allow","reason":"scoped to user tmp"}').verdict).toBe('allow');
+    expect(parseSafetyVerdict('{"recommendation":"approve","reason":"scoped to user tmp"}').verdict).toBe('allow');
   });
 
   it('parses a clean ask JSON', () => {
-    expect(parseSafetyVerdict('{"verdict":"ask","reason":"targets root"}').verdict).toBe('ask');
+    expect(parseSafetyVerdict('{"recommendation":"deny","reason":"targets root"}').verdict).toBe('ask');
   });
 
   it('parses JSON embedded in prose / code fences', () => {
-    const raw = 'Sure:\n```json\n{"verdict":"allow","reason":"ok"}\n```';
+    const raw = 'Sure:\n```json\n{"recommendation":"approve","reason":"ok"}\n```';
     expect(parseSafetyVerdict(raw).verdict).toBe('allow');
   });
 
@@ -47,7 +47,7 @@ describe('parseSafetyVerdict', () => {
 
 describe('LlmSafetyClassifier', () => {
   it('returns allow when the backend says allow', async () => {
-    const chat = vi.fn().mockResolvedValue('{"verdict":"allow","reason":"sandboxed tmp"}');
+    const chat = vi.fn().mockResolvedValue('{"recommendation":"approve","reason":"sandboxed tmp"}');
     const c = new LlmSafetyClassifier(chat, { timeoutMs: 5000 });
     const v = await c.classify(REQ);
     expect(v.verdict).toBe('allow');
@@ -59,7 +59,7 @@ describe('LlmSafetyClassifier', () => {
   });
 
   it('escalates (ask) when the backend says ask', async () => {
-    const chat = vi.fn().mockResolvedValue('{"verdict":"ask","reason":"unscoped"}');
+    const chat = vi.fn().mockResolvedValue('{"recommendation":"deny","reason":"unscoped"}');
     const v = await new LlmSafetyClassifier(chat).classify(REQ);
     expect(v.verdict).toBe('ask');
   });
