@@ -110,6 +110,8 @@ var _pfNext = { ch: '', ts: '' };
 function pfPut(id) {
   var box = pjEl(id + '-composer');
   if (!_pfNext[id] || box.value) return false;
+  // Else what is heard next would be written over it.
+  ntDictateStopIn(id);
   box.value = _pfNext[id];
   pfDictationHost(id).text();
   pfNextBtn(id);

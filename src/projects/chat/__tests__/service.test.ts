@@ -3664,6 +3664,31 @@ describe('what a person can do with a task, the project does for them (O29, O30)
     expect(did[0]).toMatchObject({ ok: false, failed: [{ why: expect.stringContaining('pressed yes') }] });
   });
 
+  it('what the bot died over is not done twice, and not said to be done', async () => {
+    live('a');
+    let tries = 0;
+    script = async ({ call }) => {
+      tries += 1;
+      const answer = call('act_on_tasks', { act: 'close', tasks: ['a'], because: 'x' });
+      did = [await answer];
+      return 'Done.';
+    };
+    route = () => {
+      throw new Error('never comes back');
+    };
+    const { host } = chats as unknown as { host: ChatHost };
+    host.request = () => new Promise(() => {});
+    await say('그 작업 닫아');
+    route = () => ({ ok: true, body: {} });
+    await killAndRestart();
+    expect(tries).toBe(2);
+    expect(requested).toEqual([]);
+    expect(did[0]).toMatchObject({
+      ok: false,
+      failed: [{ why: expect.stringContaining('not known whether it worked') }],
+    });
+  });
+
   it('a yes in words to a plan that was changed since is asked again, for the one there is', async () => {
     const plan = (revision: number) => live('a', { taskPlan: { revision, state: 'awaiting' } as never });
     plan(1);

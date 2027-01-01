@@ -28,7 +28,13 @@ export interface TaskNow {
   starred?: boolean;
   /** The number of the turn that runs. */
   turn?: number;
-  goals: { id: string; objective: string; state: 'active' | 'paused' | 'queued' | 'complete' }[];
+  /** `place`: a paused goal may still be the task's current one, or lie with those put aside. */
+  goals: {
+    id: string;
+    objective: string;
+    state: 'active' | 'paused' | 'queued' | 'complete';
+    place?: 'current' | 'queued' | 'paused';
+  }[];
   goalDecision?: { goalId: string; decisionId: string; objective: string; why?: string; at?: number };
   plan?: { revision: number; state: string; summary?: string; at?: number };
   /** What the task has asked its person to do with their own hands. */
@@ -391,8 +397,7 @@ export const ACTS = {
     aim: goalAim(),
     ask: (now, { id }) => {
       const goal = goalOf(now, id);
-      const expect = goal && { active: 'current', complete: 'current', queued: 'queued', paused: 'paused' }[goal.state];
-      return goal ? post('/goal', { action: 'delete', goalId: goal.id, expect }) : 'It has no such goal.';
+      return goal ? post('/goal', { action: 'delete', goalId: goal.id, expect: goal.place }) : 'It has no such goal.';
     },
   },
   goal_continue: {

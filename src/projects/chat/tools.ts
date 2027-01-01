@@ -609,7 +609,9 @@ export class TurnTools {
     const failed: { task: string; why: string }[] = [];
     const left: typeof found = [];
     for (const each of found) {
-      if (this.acts.some((known) => known.state !== 'open' && of(known, each.taskId))) continue;
+      const known = this.acts.find((one) => one.state !== 'open' && of(one, each.taskId));
+      if (known?.state === 'doing') failed.push({ task: each.title, why: BEGUN });
+      if (known) continue;
       const plan = each.task && (act.needsWord || !said) ? await this.plan(args.act, each.task, given) : undefined;
       // Nobody is asked about what cannot be done.
       if (plan && !plan.ok) failed.push({ task: each.title, why: plan.message });
@@ -2089,6 +2091,8 @@ const OFFERED_ANEW =
   'It is not what they were asked about any more, so it is not done: under your post they are asked about what it is now. Say so.';
 const NOT_SEEN = '시작했는지 아직 확인하지 못했습니다. 새 작업의 스레드에서 확인해 주세요';
 const PRESSED = 'They have pressed yes to it: it is done by that, or being done now.';
+const BEGUN =
+  'The bot went down while it did this, and it is not known whether it worked. Look first, and say so; do not do it twice.';
 const ASKED_ANEW = '그사이 달라져서 다시 물었습니다';
 const NO_OUTSIDE =
   'The person who speaks has no such task outside of projects. `find_tasks_outside` names those there are.';

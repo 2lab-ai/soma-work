@@ -223,6 +223,8 @@ function tsMove(to) {
   if (_ts.at === to) return;
   var box = pjEl('ts-composer');
   pfSilence('ts');
+  // What was just picked for the task before is not this one's.
+  _pfPick.ts = null;
   _ts.moving = true;
   // A picture that is being marked is for the task it was opened from (imOpen).
   box._imFor = to;

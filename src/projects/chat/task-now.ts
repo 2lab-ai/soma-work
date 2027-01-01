@@ -51,10 +51,27 @@ export function taskNowOf(
     ...(turn === undefined ? {} : { turn }),
     goals: [
       ...(goal?.current
-        ? [{ id: goal.current.goalId, objective: goal.current.objective, state: goal.current.status }]
+        ? [
+            {
+              id: goal.current.goalId,
+              objective: goal.current.objective,
+              state: goal.current.status,
+              place: 'current' as const,
+            },
+          ]
         : []),
-      ...(goal?.queue ?? []).map(({ goalId, objective }) => ({ id: goalId, objective, state: 'queued' as const })),
-      ...(goal?.paused ?? []).map(({ goalId, objective }) => ({ id: goalId, objective, state: 'paused' as const })),
+      ...(goal?.queue ?? []).map(({ goalId, objective }) => ({
+        id: goalId,
+        objective,
+        state: 'queued' as const,
+        place: 'queued' as const,
+      })),
+      ...(goal?.paused ?? []).map(({ goalId, objective }) => ({
+        id: goalId,
+        objective,
+        state: 'paused' as const,
+        place: 'paused' as const,
+      })),
     ],
     ...(asked
       ? {

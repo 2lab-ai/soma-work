@@ -38,5 +38,9 @@ describe('saidInVoiceNote', () => {
       throw new Error('broken');
     };
     expect(await saidInVoiceNote(note, { isReady: () => true, transcribe })).toBeUndefined();
+    // No room for it: the recording goes on as the file it is.
+    const full = vi.spyOn(fs.promises, 'mkdtemp').mockRejectedValue(new Error('no space'));
+    expect(await saidInVoiceNote(note)).toBeUndefined();
+    full.mockRestore();
   });
 });

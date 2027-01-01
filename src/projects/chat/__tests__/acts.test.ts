@@ -69,6 +69,14 @@ describe('which one of several an act is about', () => {
     expect(aim('n2', 'n3')?.pin).toBe('n2');
   });
 
+  it('a paused goal is dropped from where it lies: the task’s own place, or among those put aside', () => {
+    const goal = { id: 'g', objective: 'x', state: 'paused' as const };
+    for (const place of ['current', 'paused'] as const) {
+      const now = { ...NOW, goals: [{ ...goal, place }] };
+      expect(ACTS.goal_delete.ask(now, { id: 'g' })).toMatchObject({ body: { goalId: 'g', expect: place } });
+    }
+  });
+
   it('a goal that waited and runs by now is another thing to drop', () => {
     const goal = { id: 'g', objective: 'x' };
     const pinOf = (state: 'queued' | 'active') =>

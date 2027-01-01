@@ -17,10 +17,10 @@ export async function saidInVoiceNote(
   service: Pick<NonNullable<ReturnType<typeof getA2tService>>, 'isReady' | 'transcribe'> | null = getA2tService(),
 ): Promise<string | undefined> {
   if (!service?.isReady()) return undefined;
-  const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'voice-note-'));
-  const at = path.join(folder, `note${/\.[A-Za-z0-9]{1,8}$/.exec(file.name)?.[0] ?? ''}`);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'voice-note-'));
+    const at = path.join(folder, `note${/\.[A-Za-z0-9]{1,8}$/.exec(file.name)?.[0] ?? ''}`);
     await fs.promises.writeFile(at, file.data, { mode: 0o600 });
     const said = service.transcribe(at).finally(() => fs.promises.rm(folder, { recursive: true, force: true }));
     // It is still read when nobody waits any more: its folder goes only then.
