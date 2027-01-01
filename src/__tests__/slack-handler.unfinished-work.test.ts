@@ -935,6 +935,36 @@ describe('SlackHandler — work a summary left unfinished', () => {
     expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
   });
 
+  it('… also one refused as its turn was prepared, while that end was written up', async () => {
+    const ended = waits();
+    const between = any.sweepSteerBucketsIfIdle.bind(handler);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let first = true;
+    any.sweepSteerBucketsIfIdle = async (key: string) => {
+      if (first) {
+        first = false;
+        await held;
+      }
+      return between(key);
+    };
+    const { initialize } = any.sessionInitializer;
+    any.sessionInitializer.initialize = async (event: any) => ({
+      ...(await initialize(event)),
+      halted: event.text === 'no',
+    });
+    const done = send();
+    await settle();
+    await send({ ts: '222.777', text: 'no' });
+    await settle();
+    expect(ended).not.toHaveBeenCalled();
+    release();
+    await done;
+    await settle();
+    expect(turns).toHaveLength(1);
+    expect(ended.mock.calls).toEqual([[KEY, { result: 'safe' }]]);
+  });
+
   it('a host wake that finishes what the verdict waited for is not followed by a run for the old reason', async () => {
     let acts = true;
     handler.setGoalLoopActingProbe(() => acts);
