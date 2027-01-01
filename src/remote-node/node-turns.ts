@@ -565,6 +565,39 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           const unwanted = new AbortController();
           let waitedInVain = false;
           let stricter = false;
+          /**
+           * #1768 — the turn may have waited minutes for this connection, its spawn made before. Throws when that must not
+           * go out as it is: nobody wants it any more, the node is no longer the owner's, its person closed something
+           * meanwhile (the turn is made anew with what holds now), its checkout is no longer allowed, or its agent changed
+           * to an older one.
+           */
+          const stillGoes = () => {
+            if (request.stillWanted?.() === false) throw new Error('the turn is not wanted any more');
+            const now = options.nodes(placement.nodeId);
+            if (!now || now.revokedAt !== undefined || now.owner !== request.sessionOwner) {
+              throw new Error('the placed node is no longer the card owner’s');
+            }
+            const settings = request.settingsNow?.();
+            const left = freed(now, settings ?? builtWith);
+            stricter =
+              (built.writes && !left.writes) || (built.network && !left.network) || settings?.stricterMode === true;
+            if (stricter) {
+              throw new Error('the card’s sandbox or permission settings were made stricter while its turn waited');
+            }
+            // RN-8 — the node came back with an older agent between the spawn and its connection: it would refuse
+            // a spawn that asks for the mirror, so nothing is sent (the turn fails, the session stays unproven).
+            if (mirrorTurn && !nodeMirrors()) {
+              throw new Error('the node’s agent changed to one that does not mirror the conversation');
+            }
+            if (checkout !== undefined) {
+              // Review K5 — the data connection took its time: the queued spawn frame goes only if the checkout's
+              // root is still allowed now, right before it is released (nothing was sent yet).
+              if (!stillAllowed(now)) throw new Error(CHECKOUT_ROOT_NOT_ALLOWED);
+              // Merge with RN-8 — likewise the agent: one that came back older than checkouts meanwhile is never
+              // sent a spawn naming a checkout (it would refuse the frame).
+              if (options.hub.worksInCheckouts?.(placement.nodeId) !== true) throw new Error(CHECKOUT_AGENT_TOO_OLD);
+            }
+          };
           // #1534 — at the spawn: the owner told (someone else's turn), and the node still the session owner's (V5.5).
           // RN-8 (review R1 of #1627, N3) — the spawn says what the mirror holds only once its claim is made in order
           // (the previous turn on the session settled): the frame waits in the deferred channel until then.
@@ -602,47 +635,16 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
                   throw error;
                 })
                 .then((opened) => {
-                  // #1768 — the turn may have waited minutes for this connection, its spawn made before: the node is still
-                  // the owner's, and nothing its person closed meanwhile is open in it. The turn is made anew with what
-                  // holds now.
-                  const now = options.nodes(placement.nodeId);
-                  if (!now || now.revokedAt !== undefined || now.owner !== request.sessionOwner) {
-                    opened.close('the node is no longer the card owner’s');
-                    throw new Error('the placed node is no longer the card owner’s');
+                  try {
+                    stillGoes();
+                    // The spawn leaves with the node's first word on the connection, not when that is made.
+                    opened.beforeOpen?.(stillGoes);
+                    return opened;
+                  } catch (error) {
+                    // Nobody else has this connection, and the node would hold the turn for it.
+                    opened.close((error as Error).message);
+                    throw error;
                   }
-                  const settings = request.settingsNow?.();
-                  const left = freed(now, settings ?? builtWith);
-                  stricter =
-                    (built.writes && !left.writes) ||
-                    (built.network && !left.network) ||
-                    settings?.stricterMode === true;
-                  if (stricter) {
-                    opened.close('the card’s settings were made stricter');
-                    throw new Error(
-                      'the card’s sandbox or permission settings were made stricter while its turn waited',
-                    );
-                  }
-                  // RN-8 — the node came back with an older agent between the spawn and its connection: it would refuse
-                  // a spawn that asks for the mirror, so nothing is sent (the turn fails, the session stays unproven).
-                  if (mirrorTurn && !nodeMirrors()) {
-                    opened.close('the node’s agent no longer mirrors');
-                    throw new Error('the node’s agent changed to one that does not mirror the conversation');
-                  }
-                  if (checkout !== undefined) {
-                    // Review K5 — the data connection took its time: the queued spawn frame goes only if the checkout's
-                    // root is still allowed now, right before it is released (nothing was sent yet).
-                    if (!stillAllowed(options.nodes(placement.nodeId))) {
-                      opened.close('the checkout root is no longer allowed');
-                      throw new Error(CHECKOUT_ROOT_NOT_ALLOWED);
-                    }
-                    // Merge with RN-8 — likewise the agent: one that came back older than checkouts meanwhile is never
-                    // sent a spawn naming a checkout (it would refuse the frame).
-                    if (options.hub.worksInCheckouts?.(placement.nodeId) !== true) {
-                      opened.close('the node’s agent no longer works in checkouts');
-                      throw new Error(CHECKOUT_AGENT_TOO_OLD);
-                    }
-                  }
-                  return opened;
                 });
             });
           const channel = deferredChannel(opened);
@@ -905,7 +907,14 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       });
       return {
         env,
-        factory,
+        factory: (spawning) => {
+          try {
+            return factory(spawning);
+          } catch (error) {
+            noteNodeTurnNotStarted(sessionKey, 'not-sent'); // Refused before any connection: what the turn took goes back.
+            throw error;
+          }
+        },
         mcpServers,
         clearances: clearance,
         cwd,

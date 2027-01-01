@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { FrameChannel } from '@soma/remote-node/channel';
 import { fromWireData, type SpawnFrame, toWireData } from '@soma/remote-node/frames';
+import { createTurnLink, type LinkMessage } from '@soma/remote-node/turn-link';
 import { encodeContextAnchor } from '@soma/slack/context-anchor';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -39,9 +40,14 @@ const STEER = '00000000-0000-4000-8000-000000000001';
 
 let dataDir: string;
 let handler: ClaudeHandler;
-let asked: Array<{ node: RecordingChannel; request: ChannelRequest; open(): void; fail(error: Error): void }>;
+let asked: Array<{
+  node: RecordingChannel;
+  request: ChannelRequest;
+  open(link?: FrameChannel): void;
+  fail(error: Error): void;
+}>;
 let notices: number;
-let row: NodeRow;
+let row: NodeRow | undefined;
 
 beforeEach(() => {
   row = { owner: USER, workRoot: '/Users/owner/soma-work' };
@@ -50,7 +56,10 @@ beforeEach(() => {
   notices = 0;
   const tokens = new TurnTokens();
   services.nodeTurns = createNodeTurns({
-    nodes: () => row,
+    nodes: () => {
+      if (!row) throw new Error('the registry cannot be read');
+      return row;
+    },
     notifyOwner: async () => {
       notices += 1;
     },
@@ -58,7 +67,7 @@ beforeEach(() => {
       openChannel: (_nodeId, request): Promise<FrameChannel> => {
         const { main, node } = channelPair();
         return new Promise((resolve, reject) => {
-          asked.push({ node, request, open: () => resolve(main), fail: reject });
+          asked.push({ node, request, open: (link = main) => resolve(link), fail: reject });
         });
       },
     },
@@ -291,16 +300,16 @@ describe('a turn whose connection goes before it starts on its node', () => {
     [
       'the node’s sandbox back on',
       () => {
-        row = { ...row, sandboxOff: true };
-        return () => (row = { ...row, sandboxOff: undefined });
+        row = { ...(row as NodeRow), sandboxOff: true };
+        return () => (row = { ...(row as NodeRow), sandboxOff: undefined });
       },
     ],
     [
       'the node’s sandbox back on, its network open still',
       () => {
         setting('getUserNetworkDisabled', true, true);
-        row = { ...row, sandboxOff: true };
-        return () => (row = { ...row, sandboxOff: undefined });
+        row = { ...(row as NodeRow), sandboxOff: true };
+        return () => (row = { ...(row as NodeRow), sandboxOff: undefined });
       },
     ],
     ['the main sandbox back on', () => setting('getUserSandboxDisabled', true, false)],
@@ -320,7 +329,7 @@ describe('a turn whose connection goes before it starts on its node', () => {
       expect(first.node.received).toEqual([]);
       const settings = JSON.parse(spawn.args[spawn.args.indexOf('--settings') + 1]);
       expect(settings.sandbox.network.strictAllowlist === true).toBe(!/still/.test(what));
-      expect(settings.sandbox.filesystem?.allowWrite ?? []).not.toContain(row.workRoot);
+      expect(settings.sandbox.filesystem?.allowWrite ?? []).not.toContain(row?.workRoot);
       expect(asked).toHaveLength(2);
       await finished(turn, second.node);
     },
@@ -334,7 +343,7 @@ describe('a turn whose connection goes before it starts on its node', () => {
     [
       'the node’s own switch keeps open what was closed',
       () => {
-        row = { ...row, sandboxOff: true };
+        row = { ...(row as NodeRow), sandboxOff: true };
         return setting('getUserSandboxDisabled', true, false);
       },
     ],
@@ -353,14 +362,80 @@ describe('a turn whose connection goes before it starts on its node', () => {
     60_000,
   );
 
+  // Bot review of #1768 at d5034312: the spawn goes out with the node's first word on the connection, not with the connection.
+  it('… also when they are closed after the connection is there, before the node’s first word on it', async () => {
+    const close = setting('getUserSandboxDisabled', true, false);
+    const turn = run(card());
+    const first = await until(() => asked[0], 'the question to the node');
+    const sent: string[] = [];
+    let say: (message: LinkMessage) => void = () => undefined;
+    let closed = false;
+    const link = createTurnLink();
+    first.open(link);
+    link.attach({
+      send: (text) => sent.push(text) > 0,
+      onMessage: (listener) => void (say = listener),
+      onClose: () => undefined,
+      close: () => void (closed = true),
+      get isClosed() {
+        return closed;
+      },
+      bufferedAmount: 0,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(closed).toBe(false);
+    close();
+    say({ kind: 'resume', lastSeenSeq: 0 });
+    const second = await until(() => asked[1], 'the second question to the node');
+    expect([closed, sent.filter((text) => text.includes('"spawn"'))]).toEqual([true, []]);
+    second.open();
+    const spawn = await until(() => spawnOf(second.node), 'the spawn');
+    expect(JSON.parse(spawn.args[spawn.args.indexOf('--settings') + 1]).sandbox).toBeDefined();
+    await finished(turn, second.node);
+  }, 60_000);
+
+  it('… and a card that was closed by then: nothing is sent, and it ends as a stopped one', async () => {
+    const session = card();
+    const turn = run(session);
+    const first = await until(() => asked[0], 'the question to the node');
+    session.terminated = true;
+    first.open();
+    expect(await turn.over).toBeUndefined();
+    expect(turn.stop.signal.reason).toBe('session-close');
+    expect([first.node.received, asked.length]).toEqual([[], 1]);
+    await until(() => first.node.isClosed, 'the connection to end');
+  }, 60_000);
+
+  it('… and where that cannot be asked, nothing is sent either', async () => {
+    const turn = run(card());
+    const first = await until(() => asked[0], 'the question to the node');
+    const takeBack = handler.beforeNodeTurn(KEY, () => {
+      throw new Error('the goal cannot be read');
+    });
+    first.open();
+    expect(await turn.over).toBeInstanceOf(Error);
+    expect([first.node.received, asked.length]).toEqual([[], 1]);
+    takeBack();
+  }, 60_000);
+
   it('… and a node that is another’s by then gets nothing of it', async () => {
     const turn = run(card());
     const first = await until(() => asked[0], 'the question to the node');
-    row = { ...row, owner: 'U0OTHER' };
+    row = { ...(row as NodeRow), owner: 'U0OTHER' };
     first.open();
     expect(await turn.over).toBeInstanceOf(Error);
     expect(first.node.received).toEqual([]);
     expect(asked).toHaveLength(1);
+  }, 60_000);
+
+  it('… and what cannot be looked at then leaves no connection behind: the node would hold the card for it', async () => {
+    const turn = run(card());
+    const first = await until(() => asked[0], 'the question to the node');
+    row = undefined;
+    first.open();
+    expect(await turn.over).toBeInstanceOf(Error);
+    expect(first.node.received).toEqual([]);
+    await until(() => first.node.isClosed, 'the connection to end');
   }, 60_000);
 
   /** The person's setting is `before` now, and `after` once the returned function was called. */

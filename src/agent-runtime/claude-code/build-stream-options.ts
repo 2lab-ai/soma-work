@@ -236,6 +236,8 @@ export interface BuildStreamOptionsDeps {
    * on the main host). Only the test harness supplies it (`node-placement.no-dispatch.test.ts`).
    */
   nodeTurns?: NodeTurnsPort;
+  /** #1768 — {@link NodeTurnRequest.stillWanted}. */
+  nodeTurnWanted?: () => boolean;
 }
 
 /** A `Skill` call step 6b denied: who asked, for which environment skill, in which thread. */
@@ -1330,6 +1332,7 @@ export async function buildStreamOptions(
     const prepared = nodeTurnOptions(options, {
       placement: nodePlacement,
       port: deps.nodeTurns,
+      ...(deps.nodeTurnWanted ? { stillWanted: deps.nodeTurnWanted } : {}),
       sessionKey,
       logger,
       processOwner,
@@ -1727,6 +1730,7 @@ function nodeTurnOptions(
     readonly speakerSandboxOff: boolean;
     /** The speaker's settings as they stand when it is called. */
     readonly settingsNow?: () => NodeTurnSettings;
+    readonly stillWanted?: () => boolean;
   },
 ): BuildStreamOptionsResult {
   const prepared = args.port.prepare({
@@ -1742,6 +1746,7 @@ function nodeTurnOptions(
     ...(args.speaker && args.speakerSandboxOff ? { speakerSandboxOff: true } : {}),
     ...(args.speaker && args.networkOff ? { speakerNetworkOff: true } : {}),
     ...(args.settingsNow ? { settingsNow: args.settingsNow } : {}),
+    ...(args.stillWanted ? { stillWanted: args.stillWanted } : {}),
     ...(args.sessionOwner ? { sessionOwner: args.sessionOwner } : {}),
     ...(args.thread ? { thread: args.thread } : {}),
     pluginDirs: args.pluginDirs,

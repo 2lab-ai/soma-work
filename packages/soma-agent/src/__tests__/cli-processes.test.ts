@@ -16,6 +16,7 @@ import {
   acquireAgentLock,
   createCliProcessLedger,
   lockOwnerState,
+  type ProcessHooks,
   processStartTime,
   type SeenRun,
   sweepOrphanClis,
@@ -729,7 +730,11 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       signalled = [];
     });
     /** A machine with what is in `running`; a signal ends it. */
-    const sweep = (seen: SeenRun, more: Partial<Parameters<typeof sweepOrphanClis>[1]> = {}) =>
+    const sweep = (
+      seen: SeenRun,
+      more: Partial<Parameters<typeof sweepOrphanClis>[1]> = {},
+      hooks: ProcessHooks = {},
+    ) =>
       sweepOrphanClis(dir, {
         graceMs: 0,
         seen: () => seen,
@@ -750,6 +755,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
             running.delete(pid);
           },
           sleep: async () => undefined,
+          ...hooks,
         },
         ...more,
       });
@@ -790,6 +796,26 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       expect(await swept).toMatchObject({ ended: [run(4280)], kept: [] });
       expect(signalled).toEqual([CLI.pid, HELPER.pid]);
       expect(running.has(CLI.pid)).toBe(true);
+    });
+
+    // Bot review of #1768 at d5034312: the revoked agent left with the first answer.
+    it.each([
+      ['and then it can', 1, { ended: [run(4280)], kept: [] }],
+      ['nor then: once more, and no further', 9, { ended: [], kept: [run(4280)] }],
+    ])('… also where the first pass could not tell, %s', async (_then, failures, result) => {
+      const look = heldLook();
+      let scans = 0;
+      const findMarked = async () => {
+        scans += 1;
+        if (scans <= failures) throw new Error('the scan failed');
+        return [];
+      };
+      const swept = sweep(look.seen, {}, { findMarked });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(signalled).toEqual([]);
+      look.end();
+      expect(await swept).toMatchObject(result);
+      expect(signalled).toContain(HELPER.pid);
     });
 
     it('… and where it saw nothing more, what was ended before it still counts', async () => {

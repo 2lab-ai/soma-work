@@ -235,17 +235,34 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     }
   });
 
-  it('… not for each command: a write only for one that is still there and not on record yet', async () => {
-    h.start({ processes: { findMarked: noMarked } });
+  // Bot review of #1768 at d5034312: an agent that dies between seeing one and writing it down would leave a record that
+  // counts as whole without it.
+  it('… at once: it stands there before the next look, and a look that finds nothing new writes nothing', async () => {
+    const record = () => createCliProcessLedger(h.paths.run).list()[0] as { noted?: unknown };
+    let seen = false;
+    const onRecord: boolean[] = [];
+    h.start({
+      processes: {
+        findMarked: noMarked,
+        table: async () => {
+          if (seen) onRecord.push(record().noted !== undefined);
+          const rows = await processTableAsync();
+          seen ||= rows.some((row) => rows.some((parent) => parent.pid === row.ppid && parent.ppid === process.pid));
+          return rows;
+        },
+      },
+    });
     await h.main.waitFor('hello');
-    await stubbornHelper('helper-5', false, 'busy');
-    const file = () =>
-      path.join(h.paths.run, fs.readdirSync(h.paths.run).find((name) => /^turn-.*\.json$/.test(name)) as string);
-    const named = () => (createCliProcessLedger(h.paths.run).list()[0] as { noted?: unknown }).noted !== undefined;
-    await waitFor(named, 5_000, 'the helper on record');
-    const written = fs.statSync(file()).ino; // each write is a new file
-    await new Promise((r) => setTimeout(r, 7_000)); // three commands come and go, each seen by a look
-    expect(fs.statSync(file()).ino).toBe(written);
+    await stubbornHelper('helper-5', false);
+    await waitFor(() => onRecord.length > 0, 10_000, 'the look after the one that saw the helper');
+    const file = path.join(
+      h.paths.run,
+      fs.readdirSync(h.paths.run).find((name) => /^turn-.*\.json$/.test(name)) as string,
+    );
+    const written = fs.statSync(file).ino; // each write is a new file
+    await waitFor(() => onRecord.length > 4, 10_000, 'more looks');
+    expect(onRecord).not.toContain(false);
+    expect(fs.statSync(file).ino).toBe(written);
   });
 
   // Bot review of #1768 at 81d8b134.
@@ -352,7 +369,10 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
   });
 
   // Bot review of #1768 at 5576013b: the sweep found nothing and ended, and with it the agent, before that look came in.
-  it('revoked: … also one that only a look still under way has seen', async () => {
+  it.each([
+    ['', false],
+    [', where the sweep could not tell what is left', true],
+  ])('revoked: … also one that only a look still under way has seen%s', async (_what, blind) => {
     let look: () => void = () => undefined;
     const looked = new Promise<void>((resolve) => (look = resolve));
     let held = false;
@@ -361,7 +381,10 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     const agent = h.start({
       timing: { ...FAST, killGraceMs: 20_000 },
       processes: {
-        findMarked: noMarked,
+        findMarked: async () => {
+          if (blind) throw new Error('the scan failed');
+          return [];
+        },
         table: async () => {
           const rows = await processTableAsync();
           if (!held && seesHelper(rows)) {
@@ -385,18 +408,6 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     look();
     expect(await agent.done).toBe(EXIT_REVOKED);
     expect(isProcessAlive(child)).toBe(false);
-  });
-
-  it('revoked: a record that is gone does not come back with a write that was still to come', async () => {
-    const agent = h.start({ timing: { ...FAST, killGraceMs: 20_000 }, processes: { findMarked: noMarked } });
-    await h.main.waitFor('hello');
-    await stubbornHelper('helper-7', false);
-    await new Promise((r) => setTimeout(r, 600)); // a look has seen the helper, and its write comes within the second
-    expect(createCliProcessLedger(h.paths.run).list()[0]).not.toHaveProperty('noted');
-    h.main.revoke(h.credentials.nodeId);
-    expect(await agent.done).toBe(EXIT_REVOKED);
-    await new Promise((r) => setTimeout(r, 1_500));
-    expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
   });
 
   it('went blind during the turn: one answer — the exit the main side reads, the record and turn-ended all say not cleared', async () => {
@@ -792,6 +803,35 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-unkept' }]);
     // Bot review of #1768 at 3f3a7689: that record does not hold up the card, of which nothing runs here any more.
     await h.turn({ sessionKey: 'sess-unkept', turnId: 'unkept-2' });
+  });
+
+  // Bot review of #1768 at d5034312: the executor has confirmed it, and no later look has to say it again.
+  it('… and its card goes on at once, though every later look at the processes fails', async () => {
+    let ended = false;
+    const findMarked = async () => {
+      if (ended) throw new Error('the scan failed');
+      return [];
+    };
+    h.start({ timing: { ...FAST, orphanRetryMs: 200 }, processes: { findMarked } });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-unkept', turnId: 'unkept-3' });
+    const digest = createHash('sha256').update('sess-unkept\0unkept-3').digest('hex').slice(0, 32);
+    fs.mkdirSync(path.join(h.paths.run, `ended-${digest}.json`));
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'unkept'),
+      args: ['echo'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    ended = true;
+    expect(turn.exit()).toMatchObject({ cleared: true });
+    await h.turn({ sessionKey: 'sess-unkept', turnId: 'unkept-4' });
+    const kept = createCliProcessLedger(h.paths.run).list();
+    expect(kept.filter((one) => one.state === 'spawned')).toMatchObject([{ turnId: 'unkept-3' }]);
   });
 
   it('the launch gate opens only on its own run’s record — never on an earlier turn’s record that names the same pid', async () => {

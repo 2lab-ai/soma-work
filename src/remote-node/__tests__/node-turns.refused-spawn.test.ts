@@ -84,7 +84,7 @@ function port() {
 }
 
 /** One SDK spawn of the card's turn, through the tracked spawner (the registry owns the child). */
-function spawnTurn() {
+function spawnTurn(args: string[] = ['--output-format', 'stream-json']) {
   const prepared = port().prepare({
     sessionOwner: 'U0OWNER',
     sessionKey: SESSION,
@@ -94,7 +94,7 @@ function spawnTurn() {
   const spawner = createTrackedClaudeProcessSpawner(undefined, { sessionKey: SESSION }, prepared.factory);
   const options: SpawnOptions = {
     command: '/main/only/claude',
-    args: ['--output-format', 'stream-json'],
+    args,
     cwd: PLACEMENT.workDir,
     env: prepared.env,
     signal: new AbortController().signal,
@@ -169,6 +169,13 @@ describe('a turn that may ask its node again', () => {
       onClose: (l) => void closes.push(l),
     } as FrameChannel);
   };
+
+  // Bot review of #1768 at d5034312: there was no channel yet, so nobody said it, and a rollback the turn had taken was lost.
+  it('the wire guard refuses its spawn before any connection: not asked again, and it says so', () => {
+    expect(() => spawnTurn(['--settings', MAIN_ENV.ANTHROPIC_API_KEY])).toThrow(/refus/i);
+    expect(takeNodeTurnNotStarted(SESSION)).toBe('not-sent');
+    expect(opened).toEqual([]);
+  });
 
   it.each([
     ['its connection went before the node came', refused({ lost: true }), 'lost'],

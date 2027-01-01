@@ -368,16 +368,20 @@ interface SweepOptions {
 export async function sweepCliSession(record: CliProcessRecord, options: SweepOptions): Promise<SessionSweep> {
   const seen = options.seen?.(record.runId);
   let ended = false;
+  let blind = false;
   for (;;) {
     const known = new Map(seen?.noted);
     const outcome = await sweepOnce(record, seen?.noted ?? new Map(record.noted), options);
-    if (outcome === 'blind') return outcome;
+    // One that could not tell gets one more try, for what a look still under way says: an agent that is revoked goes after
+    // it. Not for ever: its CLI may be alive, and then there is always a look.
+    if (blind && outcome === 'blind') return 'blind';
+    blind = outcome === 'blind';
     ended ||= outcome === 'ended';
     // A look the executor began while the CLI ran may come in only now, and name a helper nothing else finds: then all
     // of it once more, from a new list (the pid may be another program's by now). Waited for only here, once the CLI is
     // dead: nothing holds the first signal back.
     const looking = seen?.looking();
-    if (!looking && (!seen || sameEntries(known, seen.noted))) return ended ? 'ended' : outcome;
+    if (!looking && (!seen || sameEntries(known, seen.noted))) return ended && !blind ? 'ended' : outcome;
     await looking;
   }
 }

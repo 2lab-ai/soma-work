@@ -203,8 +203,6 @@ const PROFILE_CALL_FIRST_ID = 0x40000000;
 const STOP_BACKSTOP_MS = 5_000;
 /** RN-9 (#1540) — control `path-facts` questions read at once; past it, `busy` (each slot frees when its read settles). */
 const CONTROL_FACTS_AT_ONCE = 4;
-/** How soon what a running CLI has started goes on its record (ms): at most one write in that time. */
-const KEEP_NOTED_MS = 1_000;
 /** RN-9 — how long a control `path-facts` answer may take before it is given up (`path-facts-failed`). */
 const CONTROL_FACTS_TIMEOUT_MS = 20_000;
 /** The launch gate, in the run folder: holds a CLI's exec until the agent has recorded the process. */
@@ -729,8 +727,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
       readonly record: Parameters<typeof ledger.record>[0];
       /** What of `noted` stands in the record. */
       written?: ReadonlyMap<number, string>;
-      /** The next write of it, while the CLI runs. */
-      soon?: ReturnType<typeof setTimeout>;
       /** The last write failed: the record does not count as whole until one goes well. */
       unwritten?: boolean;
       /** End the CLI now, if it still runs; its executor ends what it has started. */
@@ -743,8 +739,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
   const keepNoted = (runId: string) => {
     const run = cliRuns.get(runId);
     if (!run) return;
-    clearTimeout(run.soon);
-    run.soon = undefined;
     // Those that are there: a long turn has started thousands. Written again only for one the record does not name.
     const living = [...run.noted].filter(([pid]) => isThere(pid));
     if (!run.unwritten && living.every(([pid, started]) => run.written?.get(pid) === started)) return;
@@ -755,7 +749,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     } catch (error) {
       run.unwritten = true;
       const tell = run.told ? () => undefined : log;
-      run.told = true; // Once: on a disk that is full this comes back every second.
+      run.told = true; // Once: on a disk that is full this comes back with every helper.
       tell(`turn ${run.record.turnId}: cannot add what its CLI had started to its record: ${(error as Error).message}`);
       try {
         ledger.lacksNames(runId);
@@ -1042,6 +1036,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
         const cleared = out.cleared === true && !turn.blind;
         const kept = endTurn(turn, cleared);
         if (turn.pid !== undefined) {
+          // The next turn of the session waits for the processes, not for this record, which a full disk may hold here.
+          if (cleared) ledger.isOver(turn.runId);
           if (cleared && kept) forget(turn);
           else {
             log(`channel ${frame.channelId}: CLI pid ${turn.pid}'s turn is not confirmed ended; its record is kept`);
@@ -1162,17 +1158,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
           // What is left is known by these names only: an agent killed meanwhile leaves them to the next one.
           keepNoted(runId);
           return;
-        case 'noted': {
-          // At once when the end is under way, before its first signal. While the CLI runs, for an agent that is killed
-          // then: soon, and not for each command the CLI starts.
-          const run = cliRuns.get(runId);
-          if (turn.cliExited) keepNoted(runId);
-          else if (run && !run.soon) {
-            run.soon = setTimeout(() => keepNoted(runId), KEEP_NOTED_MS);
-            run.soon.unref?.();
-          }
+        case 'noted':
+          // At once: an agent that is killed now leaves a record that names all it has seen. It comes with a look at the
+          // process list that found something new, four times a second at most.
+          keepNoted(runId);
           return;
-        }
         case 'exited':
           // RN-6 — the CLI is gone (its pid may be another program's soon); a release still owed is retried here.
           turn.cliExited = true;

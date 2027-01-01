@@ -558,6 +558,25 @@ describe('channel tokens (C2 · C3)', () => {
     await refused;
   });
 
+  // Bot review of #1768 at d5034312.
+  it('… nor one that is there and closes before the broken control connection does', async () => {
+    const node = addNode();
+    const peer = await login(node, { agentVersion: '0.7.1' });
+    await peer.next('pong');
+    const { data, closed } = await silentData(peer, node);
+    const { hub } = main.services;
+    const nodes = (hub as unknown as { nodes: Map<string, { control: { socket: WebSocket } }> }).nodes;
+    nodes
+      .get(node.id)
+      ?.control.socket.emit(
+        'error',
+        Object.assign(new Error('Max payload size exceeded'), { code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' }),
+      );
+    data.close(1000, 'agent stopping');
+    const close = await closed;
+    expect([close.neverOpened, close.lost]).toEqual([true, undefined]);
+  });
+
   it('… also when the node closes that data connection first, as an agent that stops does', async () => {
     const node = addNode();
     const peer = await login(node, { agentVersion: '0.7.1' });

@@ -45,6 +45,11 @@ export interface FrameChannel {
    * Absent where the transport cannot tell.
    */
   readonly neverOpened?: boolean;
+  /**
+   * Asked once, right before what waits on this channel goes out to its peer for the first time: a throw keeps it — the
+   * channel closes with that reason, and {@link neverOpened}. Absent where nothing waits on an open channel.
+   */
+  beforeOpen?(check: () => void): void;
   /** Bytes this end has queued to send and not yet put on the network, where the transport can tell. */
   readonly bufferedAmount?: number;
   /**

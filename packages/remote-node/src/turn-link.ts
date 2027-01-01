@@ -271,6 +271,10 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
   /** The peer's resume came on the current link: what is sent goes on it now. */
   let ready = false;
   let everReady = false;
+  /** {@link TurnLink.protocolFailed} since the last resume. */
+  let peerBroke = false;
+  /** {@link FrameChannel.beforeOpen} */
+  let lastCheck: (() => void) | undefined;
   /** The channel is over for its listeners (closed here, ended by the peer, failed). */
   let closed = false;
   /** This end's own `end`, once sent: the link is finished when the peer acknowledges it. */
@@ -350,8 +354,6 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     finish(reason);
   };
 
-  /** {@link TurnLink.protocolFailed} since the last resume. */
-  let peerBroke = false;
   const startWindow = () => {
     if (windowTimer || state === 'finished') return;
     windowTimer = setTimeout(() => {
@@ -432,7 +434,8 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     // Before the first resume exchange nothing was written either way: nothing of the turn crossed. A network that went,
     // or a peer that did (its process stops: it closes this before it says so), is a loss: the turn may be run again.
     if (!everReady) {
-      fail(reason, info?.lost || info?.initiatedLocally === false ? { lost: true } : {});
+      // Not a peer known to have broken the protocol, whichever of its connections closes first.
+      fail(reason, !peerBroke && (info?.lost || info?.initiatedLocally === false) ? { lost: true } : {});
       return;
     }
     if (stalledSeq === undefined && head < kept.length) stalledSeq = (kept[head] as Kept).seq;
@@ -450,6 +453,13 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
         // G3 — the peer can have taken only what was ever on a wire.
         if (message.lastSeenSeq > sentSeq || message.lastSeenSeq < first - 1) {
           return fail('protocol: the peer resumes from a frame this end does not hold');
+        }
+        if (!everReady) {
+          try {
+            lastCheck?.();
+          } catch (error) {
+            return fail((error as Error).message);
+          }
         }
         handshakeTimer = clearTimer(handshakeTimer);
         release(message.lastSeenSeq);
@@ -552,6 +562,9 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     },
     onClose(listener) {
       closeListeners.push(listener);
+    },
+    beforeOpen(check) {
+      lastCheck = check;
     },
     close(reason = 'closed') {
       if (closed || state === 'finished') return;

@@ -319,6 +319,44 @@ describe('the resumable turn link (RN-10b)', () => {
     expect(node.state).toBe('finished');
   });
 
+  // Bot review of #1768 at d5034312: a turn's settings may be closed between the connection and the peer's first word on it.
+  it('asks once more right before the first frame goes out, and what it says no to stays here', async () => {
+    const [main, node] = [createTurnLink(), createTurnLink()];
+    const seen = [watch(main), watch(node)];
+    const pair = linkPair();
+    let allowed = true;
+    const check = vi.fn(() => {
+      if (!allowed) throw new Error('made stricter meanwhile');
+    });
+    main.beforeOpen?.(check);
+    main.send(stdin(1));
+    main.attach(pair.a);
+    await settle();
+    expect(check).not.toHaveBeenCalled(); // The connection alone sends nothing.
+    allowed = false;
+    node.attach(pair.b);
+    await settle();
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(seen[0].closes).toEqual([{ initiatedLocally: true, reason: 'made stricter meanwhile', neverOpened: true }]);
+    expect([main.neverOpened, main.state]).toEqual([true, 'finished']);
+    expect([seen[1].frames, seen[1].closes]).toEqual([[], [expect.objectContaining({ neverOpened: true })]]);
+
+    // Yes: it goes, and a later connection of the same turn asks nothing.
+    const [again, peer] = [createTurnLink(), createTurnLink()];
+    const taken = watch(peer);
+    const yes = vi.fn();
+    again.beforeOpen?.(yes);
+    again.send(stdin(1));
+    for (let i = 0; i < 2; i += 1) {
+      const next = linkPair();
+      again.attach(next.a);
+      peer.attach(next.b);
+      await settle();
+    }
+    expect(text(taken.frames)).toEqual(['in-1\n']);
+    expect(yes).toHaveBeenCalledTimes(1);
+  });
+
   it('a link lost before its first resume exchange fails the turn as never opened (nothing crossed)', async () => {
     const main = createTurnLink();
     const seen = watch(main);
@@ -339,6 +377,15 @@ describe('the resumable turn link (RN-10b)', () => {
     second.b.close('agent stopping');
     await settle();
     expect(seenLeft.closes).toEqual([{ ...lost, reason: 'agent stopping' }]);
+
+    // … not one known to have broken the protocol, though this connection goes first (bot review at d5034312).
+    const broke = createTurnLink();
+    const seenBroke = watch(broke);
+    const third = linkPair();
+    broke.attach(third.a);
+    broke.protocolFailed();
+    third.cut();
+    expect(seenBroke.closes).toEqual([{ ...lost, lost: undefined }].map(({ lost: _, ...rest }) => rest));
 
     // … an end of this side’s own choice is none.
     for (const end of ['close', 'abandon', 'detach'] as const) {

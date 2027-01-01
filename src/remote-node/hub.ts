@@ -753,7 +753,11 @@ export class RemoteNodeHub {
     // nobody listens to would throw and end the host.
     socket.on('error', (error: Error) => {
       // The close that follows does the bookkeeping.
-      if (control && socketEndCause(error) === 'broken') control.broken = true;
+      if (!control || socketEndCause(error) !== 'broken') return;
+      control.broken = true;
+      // Its turns' connections may close before this one does.
+      const state = this.nodes.get(control.nodeId);
+      if (state?.control === control) for (const turn of state.resumables.values()) turn.link.protocolFailed();
     });
     if (!this.acceptsHandshake()) {
       closeSocket(socket, 1013, 'busy');
