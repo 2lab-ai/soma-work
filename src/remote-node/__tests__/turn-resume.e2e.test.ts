@@ -15,6 +15,7 @@
  *   host that starts again, an earlier turn that does not end.
  */
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
@@ -264,7 +265,8 @@ function countClis(card: string): () => Promise<number> {
   stopLooking.push(() => (stopped = true));
   const look = () =>
     new Promise<void>((resolve) => {
-      execFile('ps', ['-axo', 'command='], { maxBuffer: 1 << 26, timeout: 10_000 }, (_error, out) => {
+      execFile('ps', ['-axwwo', 'command='], { maxBuffer: 1 << 26, timeout: 10_000 }, (error, out) => {
+        if (error) most = Number.NaN; // what was there then is not known
         const mine = out
           .split('\n')
           .filter((line) => line.startsWith(process.execPath) && line.endsWith(`${root} ${card}`));
@@ -448,8 +450,21 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
       const third = await startEchoTurn('third', 'card');
       third.input('line-3');
       await new Promise((r) => setTimeout(r, 300)); // they wait
+      // Its result finds no room at first.
+      const run = agentPaths(path.join(root, 'node-home', '.soma-agent')).run;
+      const digest = createHash('sha256').update('work:C1676:card\0second').digest('hex').slice(0, 32);
+      const result = path.join(run, `ended-${digest}.json`);
+      fs.mkdirSync(result);
+      const onRecord = () =>
+        fs
+          .readdirSync(run)
+          .filter((name) => /^turn-.*\.json$/.test(name))
+          .some((name) => fs.readFileSync(path.join(run, name), 'utf8').includes('"second"'));
       second.channel.send({ type: 'kill', signal: 'SIGTERM' });
       await waitFor(() => second.exits.length === 1, 5_000, 'the second turn over');
+      expect(onRecord()).toBe(true);
+      fs.rmdirSync(result);
+      await waitFor(() => !onRecord(), 5_000, 'its record to go by itself');
       expect(second.exits).toMatchObject([{ cleared: true }]);
       expect([cliPid('second'), cliPid('third')]).toEqual([undefined, undefined]);
       // The earlier CLI may still write into the conversation, and works in the card's folder.
@@ -468,7 +483,8 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     ] as const)('its connection lost (%s) while it waits, and the earlier one ends: it starts nothing meanwhile, and %s', async (kind, what) => {
       await startNode(60_000);
       await runningTurn('first', 'card');
-      const second = await startEchoTurn('second', 'card');
+      const cwd = path.join(credentials.workRoot, 'to-make');
+      const second = await startEchoTurn('second', 'card', { cwd });
       second.input('line-2');
       await new Promise((r) => setTimeout(r, 300)); // it waits
       proxy.block(true);
@@ -476,12 +492,13 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
       process.kill(cliPid('first') as number, 'SIGKILL');
       await waitFor(() => agentLog.some((l) => l.includes('turn second: its connection was lost')), 5_000, 'the loss');
       await new Promise((r) => setTimeout(r, 1_500));
-      expect(cliPid('second')).toBeUndefined();
+      // Nothing of it is begun: what it needs (a plugin, an upload) comes over that connection.
+      expect([cliPid('second'), fs.existsSync(cwd)]).toEqual([undefined, false]);
       const stopped = what.startsWith('never');
       if (stopped) {
         second.channel.send({ type: 'kill', signal: 'SIGTERM' });
         proxy.lag(150); // the stop is there later than the connection
-      }
+      } else proxy.cut(); // the control connection goes too, now that the earlier one is over
       proxy.block(false);
       if (stopped) {
         await waitFor(() => second.exits.length === 1, 15_000, 'the second turn over');
@@ -591,12 +608,45 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     });
   });
 
-  it('a turn whose files are still fetched when both connections go is over, as ever', async () => {
+  it.each([
+    'goes on with what it was sent',
+    'never starts when it was stopped meanwhile',
+  ])('a turn whose data connection goes while its CLI is fetched, and is there before the connection is back, %s', async (what) => {
     await startNode(60_000);
-    const profile = { plugins: ['a'.repeat(64)], uploads: [] };
+    let fetched: () => void = () => {};
+    cliFetched = () => new Promise<void>((resolve) => (fetched = resolve));
+    const turn = await startEchoTurn('kept');
+    turn.input('line-1');
+    await waitFor(() => turn.channel.neverOpened === false, 5_000, 'the turn open');
+    await new Promise((r) => setTimeout(r, 300)); // the node has the spawn
+    proxy.block(true);
+    proxy.cut('data');
+    await waitFor(() => agentLog.some((l) => l.includes('turn kept: its connection was lost')), 5_000, 'the loss');
+    fetched();
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(cliPid('kept')).toBeUndefined();
+    const stopped = what.startsWith('never');
+    if (stopped) {
+      turn.channel.send({ type: 'kill', signal: 'SIGTERM' });
+      proxy.lag(150);
+    }
+    proxy.block(false);
+    if (stopped) await waitFor(() => turn.exits.length === 1, 15_000, 'the turn over');
+    else await waitFor(() => turn.stdout().includes('line-1\n'), 15_000, 'the turn to answer');
+    expect(cliPid('kept') === undefined).toBe(stopped);
+    expect(turn.stdout()).toBe(stopped ? '' : 'line-1\n');
+  });
+
+  it('a turn whose files are still fetched when both connections go is over, as ever, also when it has waited', async () => {
+    await startNode(60_000);
+    const first = await runningTurn('first', 'card');
+    const hash = 'a'.repeat(64);
+    const profile = { plugins: [hash], uploads: [], noMcp: [hash] };
     const turn = await startEchoTurn('fetching', 'card', { turnToken: 't'.repeat(43), profile });
     let asked = false;
     turn.channel.onFrame((frame) => (asked ||= 'ch' in frame && frame.ch === 'rpc' && frame.type === 'call'));
+    await new Promise((r) => setTimeout(r, 300)); // it waits
+    first.channel.send({ type: 'stdin-end' });
     await waitFor(() => asked, 15_000, 'the node to fetch the plugin');
     proxy.cut();
     await waitFor(() => turn.closes.length === 1, 15_000, 'the turn over');

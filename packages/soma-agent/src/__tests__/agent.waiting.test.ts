@@ -21,6 +21,7 @@ import {
 import { writeFakeClaude } from '../__fixtures__/fake-cli';
 import type { MainChannel } from '../__fixtures__/fake-main';
 import type { FakeRegistry } from '../__fixtures__/fake-registry';
+import type { AgentTiming } from '../agent';
 import type { CliCache } from '../cli-cache';
 import { createCliProcessLedger, newRunId } from '../cli-processes';
 
@@ -158,7 +159,7 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
 
   describe('a turn whose session has an earlier one here that has not ended', () => {
     /** An earlier turn whose end the node cannot confirm until the test says so. */
-    async function withEarlierTurn(earlierTurnWaitMs: number, orphanRetryMs = 150) {
+    async function withEarlierTurn(earlierTurnWaitMs: number, orphanRetryMs = 150, more: Partial<AgentTiming> = {}) {
       createCliProcessLedger(h.paths.run).record({
         runId: newRunId(),
         pid: 2 ** 22 + 4501,
@@ -171,7 +172,7 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
       });
       const earlier = { ended: false, looks: 0 };
       h.start({
-        timing: { ...FAST, orphanRetryMs, earlierTurnWaitMs },
+        timing: { ...FAST, orphanRetryMs, earlierTurnWaitMs, ...more },
         processes: {
           findMarked: async () => {
             earlier.looks += 1;
@@ -206,6 +207,21 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
       await waitFor(() => turn.exit(), 5_000, 'the turn to end');
       expect(turn.exit()).toMatchObject({ cleared: true });
       expect(fs.existsSync(marker)).toBe(false);
+    });
+
+    // Bot review of #1768 at 8cc76c60.
+    it('… also when the earlier one has ended by the next look: nothing of it is begun', async () => {
+      const { channel, turn, earlier, before } = await withEarlierTurn(60_000, 600_000, { earlierTurnLookMs: 1_500 });
+      await waitFor(() => earlier.looks > before, 15_000, 'the turn to wait');
+      const folder = path.join(h.credentials.workRoot, 'sess-old');
+      fs.rmdirSync(folder); // the executor would make it
+      channel.send({ type: 'kill', signal: 'SIGTERM' });
+      earlier.ended = true;
+      const run = createCliProcessLedger(h.paths.run);
+      for (const record of run.list()) if (record.turnId === 'old-1') run.remove(record.runId);
+      await waitFor(() => turn.exit(), 5_000, 'the turn to end');
+      expect(errors(turn)).toEqual(['the main side ended the turn before its CLI started']);
+      expect(fs.existsSync(folder)).toBe(false);
     });
 
     // Bot review of #1768 at d774c3ff.

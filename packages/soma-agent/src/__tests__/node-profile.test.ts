@@ -1137,4 +1137,23 @@ describe('materializeProfile', () => {
       }),
     ).rejects.toThrow(/changed/);
   });
+
+  // Bot review of #1768 at 8cc76c60 (P1): the wait for the turn's connection came after these checks.
+  it('… so does one that changed, or a settings file above, while the finished profile waited for the connection', async () => {
+    const n = node('bundle-waits');
+    const main = mainSide({ plugins: { [bundle.hash]: bundle.bytes } });
+    const made = (meanwhile: () => void) =>
+      materializeProfile({
+        profile: { plugins: [bundle.hash], uploads: [] },
+        ...n,
+        read: main.read,
+        connected: async () => meanwhile(),
+      });
+    const above = path.join(path.dirname(n.projectConfigDir), '.mcp.json');
+    await expect(made(() => fs.writeFileSync(above, '{}'))).rejects.toThrow(/\.mcp\.json/);
+    fs.rmSync(above);
+    await expect(made(() => fs.writeFileSync(path.join(n.pluginsDir, bundle.hash, '.mcp.json'), '{}'))).rejects.toThrow(
+      /changed/,
+    );
+  });
 });

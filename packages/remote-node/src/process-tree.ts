@@ -13,7 +13,11 @@ export interface ProcessRow {
   readonly ppid: number;
   /** `ps` state; one starting with `Z` is a zombie — already gone for cleanup purposes. */
   readonly state: string;
-  /** When the process started (`ps` lstart): with the pid, its identity — an exec keeps it, a reused pid does not. */
+  /**
+   * When the process started (`ps` lstart, in UTC: whoever reads it later may run in another time zone): with the pid, its
+   * identity — an exec keeps it, a reused pid does not. (To the second: a pid is given again only once the counter has
+   * gone round, on macOS after 99,999 processes, and so many do not start within one second.)
+   */
   readonly started: string;
   readonly command: string;
 }
@@ -40,6 +44,7 @@ export class IncompleteScanError extends ProcessListError {
 const ROW = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s*(.*)$/;
 
 const PS_ARGS = ['-A', '-o', 'pid=,ppid=,stat=,lstart=,command='];
+const PS_ENV = (): NodeJS.ProcessEnv => ({ ...process.env, LC_ALL: 'C', TZ: 'UTC' });
 
 function parseTable(out: string): ProcessRow[] {
   const rows: ProcessRow[] = [];
@@ -63,7 +68,7 @@ function parseTable(out: string): ProcessRow[] {
 export function processTable(): ProcessRow[] {
   let out: string;
   try {
-    out = execFileSync('ps', PS_ARGS, { encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, LC_ALL: 'C' } });
+    out = execFileSync('ps', PS_ARGS, { encoding: 'utf8', maxBuffer: 1 << 26, env: PS_ENV() });
   } catch (error) {
     throw new ProcessListError((error as Error).message);
   }
@@ -118,7 +123,7 @@ export function processTableAsync(timeoutMs = SESSION_LIST_TIMEOUT_MS): Promise<
         maxBuffer: 1 << 26,
         timeout: timeoutMs,
         killSignal: 'SIGKILL',
-        env: { ...process.env, LC_ALL: 'C' },
+        env: PS_ENV(),
       },
       (error, out) => {
         if (error) {

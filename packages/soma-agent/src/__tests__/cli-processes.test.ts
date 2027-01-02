@@ -10,7 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { isProcessAlive, ProcessListError } from '@soma/remote-node/process-tree';
 import { MIN_CONFIRMATION_SCANS } from '@soma/remote-node/turn-end';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentLockError,
   acquireAgentLock,
@@ -34,6 +34,8 @@ const noMarked = async (): Promise<number[]> => [];
 const run = (n: number) => n.toString(16).padStart(32, '0');
 /** A process-list row of a stand-in process table (`started`: its start time, which with the pid names a process). */
 const row = (pid: number, started: string) => ({ pid, ppid: 1, state: 'S', started, command: 'x' });
+/** A process's start time as the process list has it. */
+const listedStart = (pid: number) => processStartTime(pid, 'UTC') as string;
 /**
  * The sweep's pause between rounds, as a real (short) timer: the cleanup loop yields to the event loop as it does in
  * production, instead of spinning on resolved promises until its deadline.
@@ -387,7 +389,10 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     });
   });
 
-  it('ends at startup a recorded CLI group still running as the same process — the whole group', async () => {
+  it.each([
+    ['an older agent’s record', false],
+    ['one with its start time in UTC', true],
+  ])('ends at startup a recorded CLI group still running as the same process — the whole group (%s)', async (_what, born) => {
     const dir = runDir();
     const { leader } = detachedTree();
     await waitFor(() => groupMembers(leader).length >= 3, 3_000);
@@ -404,13 +409,29 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       turnStartedAt: Date.now(),
     });
 
+    // Whose session it is cannot be told while its start time cannot be read.
+    const errors: string[] = [];
+    const unread = { graceMs: 0, hooks: { findMarked: noMarked, startTime: () => undefined } };
+    expect(await sweepOrphanClis(dir, { ...unread, onError: (e) => errors.push(e) })).toMatchObject({ kept: [run(1)] });
+    expect(errors.join()).toContain('its start time could not be read');
+    expect(members.every((pid) => isProcessAlive(pid))).toBe(true);
+
+    // This machine has gone to another time zone: the record has it in UTC, too.
+    if (born)
+      for (const one of createCliProcessLedger(dir).list()) {
+        if (one.state === 'spawned')
+          createCliProcessLedger(dir).record({ ...one, startedAt: 'elsewhere', born: listedStart(leader) });
+      }
     const result = await sweepOrphanClis(dir, { graceMs: 500, hooks: { findMarked: noMarked } });
     expect(result.ended).toEqual([run(1)]);
     expect(await waitFor(() => members.every((pid) => !isProcessAlive(pid)), 3_000)).toBe(true);
     expect(createCliProcessLedger(dir).list()).toEqual([]);
   });
 
-  it('leaves alone a recorded pid now held by another process (pid reuse), and forgets the record', async () => {
+  it.each([
+    ['of an older agent', {}],
+    ['', { born: 'Thu Jan 1 00:00:00 1970' }],
+  ])('leaves alone a recorded pid now held by another process (pid reuse), and forgets the record%s', async (_whose, born) => {
     const dir = runDir();
     const { leader } = detachedTree();
     createCliProcessLedger(dir).record({
@@ -418,6 +439,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       pid: leader,
       // Not this process's start time: the CLI recorded here ended long ago and the OS reused its pid.
       startedAt: 'Thu Jan  1 09:00:00 1970',
+      ...born,
       sessionKey: 's',
       turnId: 't',
       channelId: 'c',
@@ -647,7 +669,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       const helper = spawn('/bin/sleep', ['74'], { detached: true, stdio: 'ignore', env: {} });
       children.push(helper);
       const pid = helper.pid as number;
-      const note = noted ?? [[pid, processStartTime(pid) as string] as [number, string]];
+      const note = noted ?? [[pid, listedStart(pid)] as [number, string]];
       createCliProcessLedger(dir).record({
         runId: run(4260),
         pid: 2 ** 22 + 4260,
@@ -659,7 +681,11 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
         turnStartedAt: T0_MS,
         ...(note.length > 0 ? { noted: note.map(([p, at]) => [p || pid, at] as const) } : {}),
       });
-      const result = await sweepOrphanClis(dir, { graceMs: 2_000, hooks: { findMarked: noMarked } });
+      // An agent that runs in another time zone now.
+      vi.stubEnv('TZ', 'Pacific/Auckland');
+      const result = await sweepOrphanClis(dir, { graceMs: 2_000, hooks: { findMarked: noMarked } }).finally(() =>
+        vi.unstubAllEnvs(),
+      );
       expect(createCliProcessLedger(dir).list()).toEqual([]);
       return { result, alive: isProcessAlive(pid) };
     };
@@ -692,9 +718,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       graceMs: 2_000,
       hooks: { findMarked: noMarked },
       seen: (runId) =>
-        runId === run(4271)
-          ? { noted: new Map([[pid, processStartTime(pid) as string]]), looking: () => undefined }
-          : undefined,
+        runId === run(4271) ? { noted: new Map([[pid, listedStart(pid)]]), looking: () => undefined } : undefined,
       onError: (message) => errors.push(message),
       onCleared: ({ runId }) => {
         if (runId !== run(4270)) return;
@@ -792,7 +816,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     it('… and a program that got the CLI’s pid meanwhile is left alone', async () => {
       running.set(CLI.pid, { started: CLI.started, leads: true });
       const look = heldLook();
-      const swept = sweep(look.seen);
+      const swept = sweep(look.seen, {}, { startTime: (pid) => running.get(pid)?.started });
       await new Promise((r) => setTimeout(r, 100));
       running.set(CLI.pid, { started: 'T9', leads: true });
       look.end();

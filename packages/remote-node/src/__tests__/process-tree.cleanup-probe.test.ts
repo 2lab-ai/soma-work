@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   isTrustedAppBundle,
   processListingProblem,
+  processTable,
   processTableAsync,
   sessionMembers,
   verifiedAppBundles,
@@ -110,6 +111,23 @@ describe('the node runs the process listing it needs before it takes work (#1545
   });
 });
 
+// Bot review of #1768 at 8cc76c60: a turn's record holds start times from this list, and another agent reads them.
+it('a start time in the list is the same whatever time zone this process runs in', async () => {
+  const mine = (rows: ReadonlyArray<{ pid: number; started: string }>) =>
+    rows.find((row) => row.pid === process.pid)?.started as string;
+  const seen: string[] = [];
+  try {
+    for (const zone of ['Pacific/Auckland', 'America/Los_Angeles']) {
+      vi.stubEnv('TZ', zone);
+      seen.push(mine(processTable()), mine(await processTableAsync()));
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  expect(new Set(seen).size).toBe(1);
+  expect(Math.abs(Date.parse(`${seen[0]} UTC`) - performance.timeOrigin)).toBeLessThan(60_000);
+});
+
 // Bot review of #1768 at 8215dbb0 and d774c3ff: the sweep holds its one slot as long as these looks take.
 it.each([
   ['a process listing', () => processTableAsync(4_000)],
@@ -121,7 +139,7 @@ it.each([
     const pidFile = path.join(dir, 'ps.pid');
     fs.writeFileSync(
       path.join(dir, 'ps'),
-      `#!/bin/sh\ntrap '' TERM\necho $$ > '${pidFile}'\nwhile :; do /bin/sleep 1; done\n`,
+      `#!/bin/sh\ntrap '' TERM\necho $$ > '${pidFile}'\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do /bin/sleep 1; done\n`,
       { mode: 0o755 },
     );
     vi.stubEnv('PATH', dir);

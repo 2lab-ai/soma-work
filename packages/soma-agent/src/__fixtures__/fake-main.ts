@@ -135,8 +135,8 @@ export interface FakeMain {
   /** Refuse every authentication from now on (`bye`), as a main that does not accept the node would. */
   refuseAuth(on: boolean): void;
   /**
-   * What stands in this host's place answers each new control connection: an HTTP status, a cut line, or an open one on
-   * which nobody speaks. Undefined: none.
+   * What stands in this host's place answers each new control connection: an HTTP status, a cut line, an open one on which
+   * nobody speaks, or one that says goodbye (`bye`) and does not close. Undefined: none.
    */
   away(answer: string | 'cut' | 'busy' | 'silent' | undefined): void;
   /** Answer each `turn-ended` with `turn-ended-ack` (on) or leave it unanswered (off — an ack lost on the way). */
@@ -345,6 +345,11 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
         record({ type: 'connect', at: Date.now() });
         if (instead === 'cut') socket.destroy();
         else if (instead === 'silent') wss.handleUpgrade(req, socket, head, () => undefined);
+        else if (instead === 'bye')
+          wss.handleUpgrade(req, socket, head, (ws) => {
+            ws.send(encodeControlFrame({ type: 'bye', reason: 'not now' }));
+            socket.pause();
+          });
         else if (instead === 'busy') wss.handleUpgrade(req, socket, head, (ws) => ws.close(1013, 'busy'));
         else refuseUpgrade(socket, instead);
         return;

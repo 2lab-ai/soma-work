@@ -11,7 +11,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { type Frame, fromWireData } from '@soma/remote-node/frames';
 import { isProcessAlive } from '@soma/remote-node/process-tree';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeFakeClaude } from '../__fixtures__/fake-cli';
 import { type FakeMain, startFakeMain } from '../__fixtures__/fake-main';
 import { type FakeRegistry, packCli, startFakeRegistry } from '../__fixtures__/fake-registry';
@@ -261,7 +261,9 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
       // record stays, and a later sweep confirms it.
       await main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-survivor' && e.cleared, 75_000);
     }
-    expect(fs.readdirSync(path.join(agentHome, 'run')).filter((name) => name.startsWith('turn-'))).toEqual([]);
+    // Its record goes right after that is said.
+    const records = () => fs.readdirSync(path.join(agentHome, 'run')).filter((name) => name.startsWith('turn-'));
+    await vi.waitFor(() => expect(records()).toEqual([]), 5_000);
     second.kill('SIGTERM');
     await second.exited;
   }, 150_000);

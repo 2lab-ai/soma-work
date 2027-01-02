@@ -63,6 +63,8 @@ export interface CliProcessRecord {
   readonly pid: number;
   /** `ps -o lstart=` of the process when it was recorded: with the pid, it names the process. */
   readonly startedAt: string;
+  /** The same in UTC, which an agent in another time zone reads alike. Absent: an older agent's. */
+  readonly born?: string;
   readonly sessionKey: string;
   readonly turnId: string;
   readonly channelId: string;
@@ -87,13 +89,16 @@ export function newRunId(): string {
   return randomBytes(16).toString('hex');
 }
 
-/** The start time of `pid` as `ps` reports it (second resolution), or undefined when no such process runs. */
-export function processStartTime(pid: number): string | undefined {
+/**
+ * The start time of `pid` as `ps` reports it (second resolution), or undefined when no such process runs. In this
+ * machine's time zone: the lock and the records of older agents hold it so.
+ */
+export function processStartTime(pid: number, zone?: 'UTC'): string | undefined {
   if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
   try {
     const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
       encoding: 'utf8',
-      env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+      env: { PATH: '/usr/bin:/bin', LC_ALL: 'C', ...(zone ? { TZ: zone } : {}) },
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     return out ? out.replace(/\s+/g, ' ') : undefined;
@@ -161,6 +166,7 @@ function parseRecord(value: unknown, runId: string): TurnRecord | undefined {
     r.marker === '' ||
     typeof r.turnStartedAt !== 'number' ||
     !Number.isFinite(r.turnStartedAt) ||
+    (r.born !== undefined && typeof r.born !== 'string') ||
     (r.noted !== undefined && !isNoted(r.noted))
   ) {
     return undefined;
@@ -172,6 +178,7 @@ function parseRecord(value: unknown, runId: string): TurnRecord | undefined {
     startedAt: r.startedAt,
     marker: r.marker,
     turnStartedAt: r.turnStartedAt,
+    ...(typeof r.born === 'string' ? { born: r.born } : {}),
     ...(isNoted(r.noted) ? { noted: r.noted } : {}),
     ...(r.named === true ? { named: true as const } : {}),
   };
@@ -243,6 +250,7 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
     marker: record.marker,
     turnStartedAt: record.turnStartedAt,
     named: true,
+    ...(record.born ? { born: record.born } : {}),
     ...(record.noted?.length ? { noted: record.noted } : {}),
   });
   /** The sessions with a CLI on record, and the first record (or the folder) nobody can read. */
@@ -342,6 +350,8 @@ export interface ProcessHooks {
   readonly signal?: (pid: number, signal: NodeJS.Signals) => void;
   /** Signal a process group (default `kill(-pgid)`) — used only for a session that is still the CLI's. */
   readonly signalGroup?: (pgid: number, signal: NodeJS.Signals) => void;
+  /** A process's start time as a record has it (default {@link processStartTime}). */
+  readonly startTime?: (pid: number) => string | undefined;
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
@@ -418,7 +428,14 @@ async function sweepOnce(
       listFailure = (error as Error)?.message ?? String(error);
     }
     const leader = rows?.find((row) => row.pid === record.pid && !row.state?.startsWith('Z'));
-    const sessionIsOurs = rows !== undefined && (!leader || leader.started === record.startedAt);
+    // An older agent's record has its start time in this machine's time zone alone: read so, too. None: it has ended since.
+    const started = leader && (record.born ? leader.started : (hooks.startTime ?? processStartTime)(record.pid));
+    if (leader && started === undefined && isProcessAlive(record.pid)) {
+      rows = undefined;
+      listFailure = 'its start time could not be read';
+    }
+    const sessionIsOurs =
+      rows !== undefined && (started === undefined || started === (record.born ?? record.startedAt));
     const turn: TurnIdentity = {
       sid: sessionIsOurs ? record.pid : undefined,
       marker: record.marker,

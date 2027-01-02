@@ -228,7 +228,11 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     const { pid, child } = await stubbornHelper('helper-1', false);
     const record = () => createCliProcessLedger(h.paths.run).list()[0] as { pid: number; noted?: unknown };
     await waitFor(() => record().noted !== undefined, 5_000, 'the helper on record');
-    expect(record()).toMatchObject({ pid, noted: [[child, processStartTime(child)]] });
+    expect(record()).toMatchObject({
+      pid,
+      born: processStartTime(pid, 'UTC'),
+      noted: [[child, processStartTime(child, 'UTC')]],
+    });
     expect([isProcessAlive(pid), isProcessAlive(child)]).toEqual([true, true]);
     // What the next agent does at its start, with nothing but the record.
     const left = fs.mkdtempSync(path.join(os.tmpdir(), 'left-by-an-agent-'));
@@ -292,7 +296,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     const record = () => createCliProcessLedger(h.paths.run).list()[0] as { noted?: unknown };
     await waitFor(() => record().noted !== undefined, 10_000, 'the helper on record');
     seen = false;
-    expect(record().noted).toEqual([[child, processStartTime(child)]]);
+    expect(record().noted).toEqual([[child, processStartTime(child, 'UTC')]]);
   });
 
   // Bot review of #1768 at 81d8b134.
@@ -327,7 +331,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(record()).not.toHaveProperty('noted');
     look();
     await waitFor(() => record().noted !== undefined, 700, 'the helper on record at once, not with the next write');
-    expect(record().noted).toEqual([[child, processStartTime(child)]]);
+    expect(record().noted).toEqual([[child, processStartTime(child, 'UTC')]]);
     expect(isProcessAlive(child)).toBe(true); // the end is still under way
     process.kill(child, 'SIGKILL');
   });

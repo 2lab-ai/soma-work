@@ -416,6 +416,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     listSession: hooks.listSession,
     findMarked: hooks.findMarked,
     signal: hooks.signal,
+    startTime: hooks.startTime,
   };
 
   let state: ConnectionState = 'starting';
@@ -663,6 +664,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
   /** How many have begun. One that began after a record was seen looks at it. */
   let sweeps = 0;
   const retrySweep = () => {
+    if (finishing) return; // Its own sweep has them.
     if (sweeping) {
       scheduleRetrySweep(); // It may have begun before what this one is for.
       return;
@@ -693,7 +695,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
     turns.delete(turn.channelId);
     const kept = reportTurnEnded(turn.ref, cleared, { marker: turn.marker, turnStartedAt: turn.since });
     // No CLI of it ever started, so nothing of it runs: its record goes once its result is kept.
-    if (turn.pid === undefined && kept) forget(turn);
+    if (turn.pid === undefined) {
+      if (kept) forget(turn);
+      else scheduleRetrySweep();
+    }
     return kept;
   };
 
@@ -838,11 +843,15 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const ref: TurnRef = { sessionKey: frame.sessionKey, turnId: frame.turnId };
     // RN-10b — a turn the main side gave a resume secret runs on a resumable turn link (re-attached after a drop).
     let inner: FrameChannel;
+    /**
+     * Its connection is there, and what was said here is acknowledged. No CLI starts before: a stop may stand on the main
+     * side while the connection is gone, and is sent once it is back. So an empty word is said at each loss, which the main
+     * side acknowledges behind all that stood there.
+     */
+    let settled = () => true;
     if (frame.resume !== undefined) {
       const link = createTurnLink({ windowMs: timing.resumeWindowMs });
-      // No CLI starts while its connection is gone (`materialize` below): a stop may stand on the main side, which sends it
-      // once the connection is back. So an empty word is said at each loss. It is acknowledged behind all that stood
-      // there, and until it is the link counts as waiting.
+      settled = () => !link.waiting && link.stats().keptFrames === 0;
       link.onState((state) => {
         if (state === 'detached' && turn.pid === undefined) link.send({ type: 'stderr', data: '' });
       });
@@ -1049,8 +1058,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const before = earlierTurns(turn);
     const stopped = () => waiting.some((held) => held.type === 'kill');
     let left = before.left();
-    turn.waits = turn.resumable;
-    while (left && usable() && !refused && !stopped()) {
+    const waited = left;
+    turn.waits = waited && turn.resumable;
+    // Once it waits it goes on only with its connection there: what it needs next may have to come over it.
+    while (waited && usable() && !refused && !stopped() && (left || !settled())) {
       await before.pause();
       left = before.left();
       // A look that comes late (this process was held up) starts nothing either.
@@ -1066,11 +1077,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
       if (!inner.isClosed) inner.close(turn.noSpawn ? 'control connection lost' : 'the connection is no longer usable');
       return;
     }
-    if (left) {
-      // Stopped while it waited. It is over here, with no folder made and no seal: what is left of the earlier turn may
-      // still write into the conversation.
+    if (stopped()) {
+      // It is over here, with no folder made and no seal: what is left of an earlier turn may still write into the
+      // conversation.
       waiting.length = 0;
-      inner.send({ type: 'error', message: 'the main side ended the turn while it waited for an earlier one' });
+      inner.send({ type: 'error', message: 'the main side ended the turn before its CLI started' });
       executorChannel.send({ type: 'exit', code: null, signal: null, cleared: true });
       inner.close('stopped');
       return;
@@ -1090,6 +1101,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
               runId,
               pid: event.pid,
               startedAt,
+              born: processStartTime(event.pid, 'UTC'),
               sessionKey: turn.ref.sessionKey,
               turnId: turn.ref.turnId,
               channelId: frame.channelId,
@@ -1233,11 +1245,13 @@ export function startAgent(options: AgentOptions): RunningAgent {
           ],
           ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
           read: (kind, id, offset, length) => profileRead(spawn.turnToken, kind, id, offset, length),
+          // No CLI starts while the connection is gone; a stop that comes meanwhile ends the turn.
+          connected: async () => {
+            while (!settled()) await new Promise((resolve) => setTimeout(resolve, 50));
+          },
           log: (line) => log(`channel ${frame.channelId}: ${line}`),
         });
         releaseProfile = made.release;
-        // The last step before the CLI starts: not while the connection is gone. A stop that comes ends the turn here.
-        while (inner.waiting === true) await new Promise((resolve) => setTimeout(resolve, 50));
         if (inner.isClosed) made.release();
         return made.args;
       },
@@ -1514,7 +1528,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const abandon = (why: string, silent = false) => {
       lastError = why;
       // Silence is no answer: the main host may be starting.
-      turnedAway = !isAccepted && !silent;
+      turnedAway ||= !isAccepted && !silent;
       log(`control: ${why}`);
       send({ type: 'bye', reason: why.slice(0, 200) });
       socket.terminate();

@@ -455,6 +455,12 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
       expect(main.count('hello')).toBe(2);
     });
 
+    it('one that says goodbye has refused, also when its connection does not close', async () => {
+      await lost({ ...TIMING, acceptWithinMs: 150 }, 'bye');
+      await waitFor(() => waits().length >= 4, 10_000, 'three waits after a refusal');
+      expect(waits().slice(0, 4)).toEqual([60, 100, 200, 400]);
+    });
+
     it('a host that refuses because it stops (503) and is gone then: the looks are quick again', async () => {
       await lost(TIMING, '503 Service Unavailable');
       await waitFor(() => waits().length >= 3, 5_000, 'two refusals');
