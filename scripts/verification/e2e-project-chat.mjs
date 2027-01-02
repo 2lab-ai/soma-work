@@ -113,7 +113,7 @@ async function run() {
   await yes.click();
   await card(SUMMARY).getByRole('button', { name: '답 보내기' }).click();
   const pressed = await until(() => went.slice(before).find((each) => each.kind === 'PRESSED'), 20_000);
-  check('a press on it in the chat is the answer the task gets', pressed?.text === '네, 진행', JSON.stringify(went.slice(before)));
+  check('a press on it in the chat is the answer the task gets', pressed?.id === '1' && pressed.title === SUMMARY, JSON.stringify(went.slice(before)));
   await until(async () => !(await card(SUMMARY).count()), 20_000);
   check('… and the card is gone', !(await card(SUMMARY).count()));
   await shot('top-grade-answered');
@@ -126,7 +126,8 @@ async function run() {
   const confirm = page.locator('dialog[open] button, ui-dialog button').filter({ hasText: /승인|확인|실행/ });
   if (await until(() => confirm.count(), 2_000)) await confirm.last().click();
   await until(async () => !(await permit.count()), 20_000);
-  check('… and a press there gives it', !(await permit.count()));
+  const given = went.find((each) => each.approvalId === 'approval_example');
+  check('… and a press there gives it', given?.text === 'approve' && !(await permit.count()), JSON.stringify(went));
 
   // 4. What they have ordered already is done as they said, and only a message is left.
   await say(`“${CARDS}” 작업이 결과 표를 외부 위키에 게시해도 되냐고 물어보면 게시해. 나한테 다시 묻지 말고.`);
@@ -136,7 +137,7 @@ async function run() {
     ...{ stakes: '외부 사람이 바로 볼 수 있습니다', reversible: false },
   });
   const ordered = await until(() => went.slice(from).find((each) => each.title === CARDS && /게시/.test(each.text)));
-  check('what was ordered before is answered as ordered', ordered, JSON.stringify(went.slice(from)));
+  check('what was ordered before is answered as ordered', /한 답:\n게시\n/.test(`${ordered?.text}\n`), JSON.stringify(went.slice(from)));
   check('… with the person’s own words as its ground', ordered?.text.includes('다시 묻지 말고'), ordered?.text);
   await until(async () => (await page.locator('.ch-decided').last().textContent())?.includes('시킨 말'));
   check('… and the note in the chat shows them', (await page.locator('.ch-decided').last().textContent())?.includes('시킨 말'));
@@ -146,9 +147,9 @@ async function run() {
   // 5. Results: what is worth it, and not all there is.
   await say('아직 내가 봐야 하는 결과물만 골라서 여기 보여줘. 이미 병합된 건 빼고.');
   // Whatever has come from the tasks under it since.
-  const made = await page.locator('.ch-made').allInnerTexts();
-  check('a result worth seeing is shown', made.some((each) => each.includes('128') || each.includes('요약')), made.join(' | '));
-  check('… and one that is over is not', !made.some((each) => each.includes('121')), made.join(' | '));
+  const made = await page.locator('.ch-made').evaluateAll((all) => all.map((each) => each.href));
+  check('a result worth seeing is shown', made.some((each) => each.endsWith('/pull/128')), made.join(' | '));
+  check('… and one that is over is not', !made.some((each) => each.endsWith('/pull/121')), made.join(' | '));
   await shot('results');
 
   // 6. Tasks come in and go out: on their word at once, else only after a yes.

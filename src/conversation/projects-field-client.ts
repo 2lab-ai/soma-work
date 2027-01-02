@@ -64,7 +64,8 @@ function pfMenus() {
 function pfSilence(id) {
   ntDictateStopIn(id);
   var box = pjEl(id + '-composer');
-  if (_recording.indexOf(box) >= 0 && box.cancelRecording) box.cancelRecording();
+  // Also one that waits for the browser's leave to record: it has not said yet that it does.
+  if (box.cancelRecording) box.cancelRecording();
 }
 
 // ── What the field has beside its words ──
@@ -236,6 +237,9 @@ function pfInitFields() {
     var body = {};
     body[changed] = value;
     return async function () {
+      // Another task may go on in its thread by now.
+      var now = t && ppTask(t.taskId);
+      if (!now || tsKey(now) !== key) return { ok: false, error: '그사이 이 스레드에서 다른 작업이 시작되어 바꾸지 않았습니다' };
       var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(key) + '/' + changed, body);
       if (r.ok) await tsRead();
       return r;

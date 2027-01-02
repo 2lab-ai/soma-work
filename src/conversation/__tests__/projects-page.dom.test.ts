@@ -821,6 +821,22 @@ describe('views that arrive while the person writes', () => {
     expect(shown('#pj-gone')).toBe(true);
     expect($('#pj-gone a').getAttribute('href')).toBe('/dashboard/projects');
   });
+
+  it('gone: no microphone goes on, and the card of the open task, which has one of its own, goes too', async () => {
+    await open(viewOf([task('t1', 'resting')]), memoryOf(), {
+      hash: '#task=t1',
+      talks: { t1: { posts: [], ask: { kind: 'card', what: 'plan' } } },
+      chat: { posts: [], more: false },
+    });
+    await flush();
+    $('#ts-ask [data-act="tsCard"]').click();
+    expect(all('#ts-body iframe')).toHaveLength(1);
+    const cancelled: string[] = [];
+    for (const id of ['ch', 'ts']) Object.assign($(`#${id}-composer`), { cancelRecording: () => cancelled.push(id) });
+    await push({ type: 'gone' });
+    expect(all('#ts-body iframe')).toEqual([]);
+    expect(new Set(cancelled)).toEqual(new Set(['ch', 'ts']));
+  });
 });
 
 describe('a save over something newer', () => {

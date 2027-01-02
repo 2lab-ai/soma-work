@@ -336,12 +336,11 @@ export class OrderDesk {
       if (made && !waits && out) order = this.chat.start(order.id) ?? this.current(order);
     }
     const { state } = order;
-    // Why it was turned down is kept: their new words may be answered by the time the thread says so.
+    // Once it was turned down for their new words it stays so: they may be answered by the time the thread says it.
     let newer = false;
     const mayGo = () => {
-      if (!stands()) return false;
-      newer = !fresh();
-      return !newer;
+      newer ||= !fresh();
+      return stands() && !newer;
     };
     let said: OrderGiven =
       made && state !== 'held'
@@ -411,12 +410,17 @@ export class OrderDesk {
   }
 
   /** Why an approval that was given a while ago is none any more. */
-  private lapsed(project: Project, { approval, grounded, userId }: ChatOrder, taskId: string): string | undefined {
+  private lapsed(
+    project: Project,
+    { approval, grounded, userId, at: given }: ChatOrder,
+    taskId: string,
+  ): string | undefined {
     if (!approval && !grounded) return undefined;
     if (!mayNow(project.id, userId, taskId)) return MAY_NOT;
     const now = projectVault().get(project.id);
     if (grounded?.rules && (!now || rulesOf(now) !== grounded.rules)) return OTHER_RULES;
-    const { at = this.chat.now() } = approval ?? grounded ?? {};
+    // Instructions have no end, but what was said since is not at hand for ever: a day later they are read anew.
+    const { at = given } = approval ?? grounded ?? {};
     return this.chat.now() - at > APPROVAL_LASTS_MS ? LAPSED : undefined;
   }
 
@@ -659,7 +663,7 @@ export class OrderDesk {
     }
     let newer = false;
     const mayGo = () => {
-      newer = !takenBack && (this.chat.hasNewWords() || !!this.chat.unreadSince(order).length);
+      newer ||= !takenBack && (this.chat.hasNewWords() || !!this.chat.unreadSince(order).length);
       return !newer;
     };
     // Not ahead of what someone has just written.
@@ -668,9 +672,7 @@ export class OrderDesk {
     if (!free) return undefined;
     const given = await this.send(project, free, mayGo);
     if (given.state !== 'refused') return given;
-    return this.knownWhy(free, () => !newer && mayGo())
-      ? undefined
-      : { state: 'refused', order: free, message: given.message };
+    return this.knownWhy(free, mayGo) ? undefined : { state: 'refused', order: free, message: given.message };
   }
 
   /** What goes into the task later than it was said, by what of it stands then. */

@@ -658,11 +658,12 @@ async function main() {
     }
     recordProjectTask(session, keyOf(record.taskId) as string);
   }
-  dashboard.setDashboardChoiceAnswerHandler(async (key, _id, label) => {
-    console.log(`PRESSED ${JSON.stringify({ title: registry.getSessionByKey(key)?.title, text: label })}`);
+  dashboard.setDashboardChoiceAnswerHandler(async (key, id, label) => {
+    console.log(`PRESSED ${JSON.stringify({ title: registry.getSessionByKey(key)?.title, id, text: label })}`);
     await works(key, label);
   });
-  dashboard.setDashboardPermissionAnswerHandler(async ({ approvalId }) => {
+  dashboard.setDashboardPermissionAnswerHandler(async ({ approvalId, decision }) => {
+    console.log(`PRESSED ${JSON.stringify({ approvalId, text: decision })}`);
     const { sharedStore } = await import('somalib/permission/shared-store');
     const pending = await sharedStore.getPendingApproval(approvalId);
     if (!pending) return { ok: false, reason: 'not_found' };

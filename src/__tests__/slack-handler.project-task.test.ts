@@ -827,6 +827,15 @@ describe('SlackHandler — a project’s task', () => {
         await handler.handleMessage(message({ ts: '9.1', text: 'Merge it', dashboardClientRef: 'o-1' }), say);
         await tick();
         expect(handler.queuedSend(KEY, 'o-1')).toBe(true);
+        expect(handler.waitingSend(KEY, 'o-1')).toBe(true);
+        // One that is about to go to a turn has not been read either.
+        const [row] = (handler as any).followupQueue.list(KEY);
+        const view = vi.spyOn(handler, 'getFollowupView');
+        for (const state of ['reserved', 'claimed', 'resolved']) {
+          view.mockReturnValue({ items: [{ ...row, state }] } as never);
+          expect([state, handler.waitingSend(KEY, 'o-1')]).toEqual([state, state !== 'resolved']);
+        }
+        view.mockRestore();
         await end();
         await tick();
       } finally {

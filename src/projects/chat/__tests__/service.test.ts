@@ -3900,7 +3900,10 @@ describe('a task’s request comes to the project first (O13)', () => {
     await hears({ answer: 'yes', their_words: '게시는 묻지 말고 해' });
     const { id } = arrived[0].order;
     expect(chats.passed(project.id, id)).toBeUndefined();
-    await settle(1);
+    vi.setSystemTime(Date.now() + APPROVAL_LASTS_MS + 1);
+    // What was said since is read with them, and not for ever at hand: a day later the request is looked at anew.
+    expect(chats.passed(project.id, id, true)).toContain('하루가 지났습니다');
+    vi.setSystemTime(Date.now() - APPROVAL_LASTS_MS);
     write('한국어로 써.');
     // The same words again are a new instruction: what was said before them does not go with it.
     write('게시는 묻지 말고 해');
@@ -5450,7 +5453,8 @@ describe('a permission a task waits for (O26)', () => {
     chats.say(project, { userId: OWNER, text: '진행해' });
     await settle(REMIND_AFTER_MS + 1);
     chats.say(project, { userId: OWNER, text: '로그도 봐줘' });
-    reader = () => ({ says: [1] });
+    // Also when the reading takes what they added later for a part of it.
+    reader = () => ({ says: [1, 2] });
     let answer: any;
     script = async ({ call }) => {
       answer = await call('pass_approval', yes);
@@ -5929,6 +5933,32 @@ describe('one after the other, across tasks (O27)', () => {
       ).toContain(waiting.id);
     });
 
+    it('put rightly under another name, it takes the place of the older one; what it does not change stays', async () => {
+      await approve('옛 릴리스 지우고 로그도 지워', { task: 'b', other: ['delete old release', 'delete the logs'] });
+      const [{ order }] = arrived;
+      inLine.add(order.id);
+      reader = ({ kind, what }) => (kind === 'withdraw' && what.includes('logs') ? 'not that' : undefined);
+      await approve('릴리스는 12 다음에 지워', { task: 'b', other: ['remove the May release'], after: [PR] });
+      const left = chats
+        .chat(project.id)
+        .read()
+        .orders.filter(({ approval }) => approval && !approval.over);
+      expect(left.flatMap(({ approval }) => approval?.other ?? [])).toEqual(
+        expect.arrayContaining(['delete the logs', 'remove the May release']),
+      );
+      expect(left.flatMap(({ approval }) => approval?.other ?? [])).not.toContain('delete old release');
+    });
+
+    it('holds the older one up also when the call itself is wrong', async () => {
+      await approve('옛 릴리스 지워', { task: 'b', other: ['delete old release'] });
+      const [{ order }] = arrived;
+      inLine.add(order.id);
+      wrong(true);
+      const bad = { other: ['delete old release'], merge: ['14'] };
+      expect((await approve('백업한 뒤에만 지워. 14도 병합해', { task: 'b', ...bad })).ok).toBe(false);
+      expect(chats.passed(project.id, order.id, true)).toContain('먼저 읽습니다');
+    });
+
     it('put right for another task that has the same merge, it holds nothing up', async () => {
       slack.set('a', { ...(slack.get('a') as ProjectTaskView), links: [pr(THIRD), pr(NEXT)] });
       slack.set('b', { ...(slack.get('b') as ProjectTaskView), links: [pr(NEXT), pr(THIRD)] });
@@ -6085,7 +6115,10 @@ describe('one after the other, across tasks (O27)', () => {
     reader = (_operation, { message }) => (message[2] ? 'they take it back' : { says: [1] });
     writes('잠깐 하지 마');
     await pass('13 병합해');
-    expect(answers.pop().why).toContain('they take it back');
+    const { why } = answers.pop();
+    expect(why).toContain('speaks against it');
+    // Nobody knows yet whom that message concerns: what the reader says of it is not repeated.
+    expect(why).not.toContain('they take it back');
     reader = (_operation, { message }) => (message[2] ? { says: [2] } : 'they only ask');
     writes('응 해');
     await pass('13은 어때?');
@@ -6097,6 +6130,45 @@ describe('one after the other, across tasks (O27)', () => {
     await pass('13 병합해');
     expect(answers.pop()).toMatchObject({ ok: true, permitted: ['Bash'] });
     expect(readings.pop()?.message).toEqual({ 1: '13 병합해', 2: '고마워' });
+  });
+
+  it('a condition that only their next message has goes nowhere, and takes no withdrawal back', async () => {
+    const queues = (text: string) => {
+      const read = reader;
+      reader = (operation, said) => {
+        if (!Object.values(said.message).includes(text)) chats.say(project, { userId: OWNER, text });
+        return read(operation, said);
+      };
+    };
+    let first = true;
+    let answer: any;
+    const once = async (words: string, name: string, args: object) => {
+      first = true;
+      script = async ({ call }) => {
+        if (first) answer = await call(name, args);
+        first = false;
+        return 'ok';
+      };
+      await say(words);
+    };
+    // The reader has it from the note that waits, which nobody has looked at yet.
+    const fromNote = () => {
+      reader = (_operation, { message }) => (message[2] ? { says: [1], if: 'Cedar is bought' } : { says: [1] });
+    };
+    fromNote();
+    queues('다른 일 메모: wait for Cedar');
+    await once('13 병합해', 'pass_approval', { task: 'b', merge: [NEXT] });
+    expect(JSON.stringify([answer, arrived])).not.toContain('Cedar is bought');
+    expect(answer.ok).toBe(false);
+    reader = () => undefined;
+    await approve('13은 12 다음에', args);
+    expect(chats.chat(project.id).heldOrders()).toHaveLength(1);
+    fromNote();
+    queues('또 다른 메모: wait for Cedar');
+    await once('13 취소해', 'withdraw_approval', { task: 'b' });
+    expect(answer.ok).toBe(true);
+    expect(JSON.stringify(answer)).not.toContain('Cedar');
+    expect(chats.chat(project.id).heldOrders()).toEqual([]);
   });
 
   it('a message that approves one merge and takes another back does just that', async () => {
@@ -7399,6 +7471,26 @@ describe('an approval that is cut short, overtaken or lost on its way (O24, O27)
       ['b', [NEXT]],
       ['b', 'not pull/13'],
     ]);
+  });
+
+  it('a slow hand-over that met newer words goes in once these are answered, also when that was before the no', async () => {
+    let end: (sent: Exclude<OrderSent, { state: 'unknown' }>) => void = () => {};
+    let takes = () => true;
+    onSend = (_order, stands) => {
+      takes = stands;
+      return { state: 'unknown', later: new Promise((resolve) => (end = resolve)) };
+    };
+    await approve('13 병합해', now);
+    onSend = () => undefined;
+    let answer: (text: string) => void = () => {};
+    script = () => new Promise((resolve) => (answer = resolve));
+    await say('고마워');
+    expect(takes()).toBe(false);
+    answer('ok');
+    await settle();
+    end({ state: 'refused', message: 'moved on' });
+    await settle(LOOK_AGAIN_MS);
+    expect(heard()).toEqual([['b', [NEXT]]]);
   });
 
   it('a slow hand-over does not go in while something newer of theirs is read, or could not be', async () => {
