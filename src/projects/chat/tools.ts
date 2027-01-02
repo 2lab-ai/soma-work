@@ -1689,7 +1689,8 @@ export class TurnTools {
         .join(' ');
     const since = (some: readonly Decision[]) => Math.min(...inOrder(some).map((sentence) => sentence.at));
     // The answer is the last of them (`wanted`). What else was said, and when, is not about the question.
-    if (answers && question?.at !== undefined && question.at > since(yeses.slice(-1))) return refuse(ASKED_AFTER);
+    const asksFrom = answers && question ? this.knownFrom(task, answers, question.at) : undefined;
+    if (asksFrom !== undefined && asksFrom > since(yeses.slice(-1))) return refuse(ASKED_AFTER);
     // A turn the bot died in is run again, however long it was down.
     if (inOrder(read).some((sentence) => chat.now() - sentence.at > APPROVAL_LASTS_MS)) return refuse(LONG_AGO);
 

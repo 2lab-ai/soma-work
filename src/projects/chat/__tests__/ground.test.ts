@@ -199,7 +199,7 @@ describe('words said before', () => {
     expect((await ground(posts, 'Ship what I name.', { says: [1, 2] })).found).toMatchObject({ at: NOW - 20 * HOUR });
     const rule = { instructions: 'Publish what I name.' };
     const mixed = await ground(posts, 'Publish what I name.', { ...rule, says: [1, 3] });
-    expect(mixed.found).toMatchObject({ postId: 'b', rule: true, since: NOW - HOUR });
+    expect(mixed.found).toMatchObject({ postId: 'b', rule: true, since: NOW - HOUR, words: 'Version 3.' });
     expect((await ground(posts, 'Publish what I name.', rule)).found).not.toHaveProperty('since');
   });
 

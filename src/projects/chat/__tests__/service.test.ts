@@ -3957,7 +3957,29 @@ describe('a task’s request comes to the project first (O13)', () => {
     over('ok');
     await settle(1);
     expect(answered.map(({ ok }: { ok: boolean }) => ok)).toEqual([false, false]);
+    expect(readings).toHaveLength(2);
     for (const { operations } of readings) expect(Object.values(operations)[0]).toMatchObject({ cameAfter: 1 });
+    expect(arrived).toEqual([]);
+  });
+
+  it('… and the host asks that too, should the reading take it for a yes', async () => {
+    let over = (_text: string) => {};
+    script = () => new Promise<string>((resolve) => (over = resolve));
+    await say('잠깐, 이것부터 봐줘');
+    asks('a', '오래된 릴리스를 삭제할까요?', { at: Date.now(), choices: ['네', '아니요'] });
+    chats.look();
+    await settle(1_000);
+    chats.say(project, { userId: OWNER, text: '진행해' });
+    await settle(REMIND_AFTER_MS + 1);
+    chats.say(project, { userId: OWNER, text: '로그도 봐줘' });
+    reader = () => ({ says: [1, 2] });
+    script = async ({ call }) => {
+      answered = await call('pass_approval', { task: 'a', choice: '네' });
+      return 'ok';
+    };
+    over('ok');
+    await settle(1);
+    expect(answered).toMatchObject({ ok: false, why: expect.stringContaining('after the person wrote') });
     expect(arrived).toEqual([]);
   });
 

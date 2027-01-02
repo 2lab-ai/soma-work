@@ -142,13 +142,16 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
     const oldest = posts.length ? Math.min(...posts) : undefined;
     // Under a rule it is the rule that allows it, also where the words that count are of a later post. Those are shown to
     // whoever may see that post.
-    const { postId, at: when } = says.find((each) => each.postId !== INSTRUCTIONS) ?? says[0];
+    // A rule is read by fewer people than a post: beside the words of one it is not quoted, only said to be there (`rule`).
+    const ofPosts = says.filter((each) => each.postId !== INSTRUCTIONS);
+    const shown = ofPosts.length ? ofPosts : says;
+    const [{ postId, at: when }] = shown;
     return {
       ...(at < 0 ? { rule: true as const, ...(oldest === undefined ? {} : { since: oldest }) } : {}),
       ...{
         postId,
         at: at < 0 ? when : (oldest ?? when),
-        words: says.map(({ words }) => words).join(' '),
+        words: shown.map(({ words }) => words).join(' '),
       },
       ...(one.onlyIf ? { onlyIf: one.onlyIf } : {}),
     };
