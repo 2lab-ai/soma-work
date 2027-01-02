@@ -5989,6 +5989,24 @@ describe('one after the other, across tasks (O27)', () => {
       expect(left.flatMap(({ approval }) => approval?.other ?? [])).not.toContain('delete old release');
     });
 
+    it('put right in the same reply, under another name, the first try holds nothing up', async () => {
+      await approve('12 다음에 옛 릴리스랑 로그 지워', {
+        task: 'b',
+        other: ['delete old release', 'delete the logs'],
+        after: [PR],
+      });
+      slack.set('a', { ...(slack.get('a') as ProjectTaskView), links: [pr(PR), pr(THIRD)] });
+      script = async ({ call }) => {
+        reader = ({ kind, what, onceMerged }) =>
+          kind === 'withdraw' ? (what.includes('logs') ? 'not that' : undefined) : onceMerged ? undefined : 'not now';
+        await call('pass_approval', { task: 'b', other: ['delete old release'] });
+        await call('pass_approval', { task: 'b', other: ['remove the May release'], after: [THIRD] });
+        return 'ok';
+      };
+      await say('릴리스는 14 다음에 지워');
+      expect(posts().filter(({ holdsUp }) => holdsUp)).toEqual([]);
+    });
+
     it('put rightly, what could not be read of another one holds that up, and takes it back from nobody', async () => {
       await approve('옛 릴리스는 12 다음에 지워', { task: 'b', other: ['delete old release'], after: [PR] });
       const [waiting] = chats.chat(project.id).heldOrders();
@@ -6261,6 +6279,16 @@ describe('one after the other, across tasks (O27)', () => {
     const answer = await approve('그럼 13 병합해', { task: 'b', merge: [NEXT] });
     expect(answer.ok).toBe(false);
     expect(JSON.stringify([answer, arrived])).not.toContain('Acme signs');
+    // What they approved before waits until that is clear.
+    reader = () => undefined;
+    await approve('13은 12 다음에 병합해', args);
+    expect(chats.chat(project.id).heldOrders()).toHaveLength(1);
+    reader = () => ({ if: 'Acme signs' });
+    await approve('13은 그것도 끝나야 해', { task: 'b', merge: [NEXT] });
+    setPr('a', PR, 'merged');
+    reader = () => undefined;
+    await look();
+    expect(chats.chat(project.id).heldOrders()).toHaveLength(1);
   });
 
   it('a message that approves one merge and takes another back does just that', async () => {

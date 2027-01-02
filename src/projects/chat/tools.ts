@@ -738,7 +738,12 @@ export class TurnTools {
         id: newChatId('x'),
         tasks: named(items),
         ...(ground
-          ? { said: { ...ground, words: ground.words.replace(/\s+/g, ' ').trim().slice(0, BECAUSE_MAX) } }
+          ? {
+              said: {
+                ...{ postId: ground.postId, at: ground.at },
+                words: ground.words.replace(/\s+/g, ' ').trim().slice(0, BECAUSE_MAX),
+              },
+            }
           : {}),
         at: chat.now(),
         state: 'doing',
@@ -1315,12 +1320,13 @@ export class TurnTools {
     // Nobody has looked yet whom their next message concerns: what the reader says of it is not repeated. A condition may
     // be of either, or of both, so it waits for that answer; to take something back needs none, and that is done at once.
     const read = decisions.map((one, n): Decision => {
-      if (isNext(one)) return { yes: false, why: SAID_NEXT, says: one.says };
+      // Nor is it quoted: what is turned down names no sentence.
+      if (isNext(one)) return { yes: false, why: SAID_NEXT, says: [] };
       if (!since.length) return one;
-      if (!one.yes) return { ...one, why: NOT_BY_THEIR_NEXT };
+      if (!one.yes) return { yes: false, why: NOT_BY_THEIR_NEXT, says: [] };
       if (!one.onlyIf) return one;
       const { onlyIf: _unsaid, ...rest } = one;
-      return operations[n].kind === 'withdraw' ? rest : { yes: false, why: SAID_NEXT, says: one.says };
+      return operations[n].kind === 'withdraw' ? rest : { yes: false, why: SAID_NEXT, says: [] };
     });
     const ids = [...said.postIds, ...since.map(({ id }) => id)];
     const asOf = this.scope.chat.read().posts.reduce((last, { id }) => (ids.includes(id) ? id : last), ids[0]);
@@ -1691,7 +1697,10 @@ export class TurnTools {
     const names = [...merge, ...deploy, ...others, ...(question ? [asked(question.text, choice)] : [])];
     const conditions = yeses.flatMap(({ onlyIf }, n) => (onlyIf ? [[names[n], onlyIf]] : []));
     // A condition may be from what was said before, and it goes into the task with the approval.
-    if (conditions.length && this.toldPrivately(said, task)) return refuse(SAYS_PRIVATE);
+    if (conditions.length && this.toldPrivately(said, task)) {
+      await this.holdChanged(task, said, earlier, about);
+      return refuse(SAYS_PRIVATE);
+    }
     const later = yeses.flatMap((one, n) => {
       const at = Math.max(...inOrder([one]).map((sentence) => sentence.at));
       return at > since(yeses) ? [[names[n], at] as const] : [];
@@ -1726,6 +1735,8 @@ export class TurnTools {
     });
     if (!stands()) return refuse(STOPPED);
     for (const each of open.length ? open : [taskId]) this.unsettled.delete(each);
+    // Nor does an earlier call that had them wrong hold up what is put right now.
+    for (const { key } of renamed.surely) this.unsettled.delete(key);
     for (const key of unsure) this.unsettled.add(key);
     // What they say now takes the place of what they said before, whatever becomes of it on its way.
     const keys = new Set(merge.map(prKey));
@@ -1938,7 +1949,7 @@ export class TurnTools {
       chat
         .read()
         .orders.filter((order) => order.grounded && order.state !== 'refused' && order.userId === this.scope.userId)
-        .filter((order) => isOrderOf(order, task) && host.inLine(project, order))
+        .filter((order) => isOrderOf(order, task) && host.isUnread(project, order))
         .map((order) => [`the answer “${order.words}” to its question`, order] as const),
     );
     const open = [

@@ -181,7 +181,7 @@ describe('words said before', () => {
     const says = [2];
     // It is the rule that allows it, and it is asked again whether that still stands; the post says for how long.
     expect((await ground(named(HOUR), instructions, { ...over, says })).found).toMatchObject({
-      postId: INSTRUCTIONS,
+      ...{ postId: 'a', rule: true },
       since: NOW - HOUR,
     });
     expect((await ground(named(2 * APPROVAL_LASTS_MS), instructions, { ...over, says })).found).toEqual({
@@ -199,7 +199,7 @@ describe('words said before', () => {
     expect((await ground(posts, 'Ship what I name.', { says: [1, 2] })).found).toMatchObject({ at: NOW - 20 * HOUR });
     const rule = { instructions: 'Publish what I name.' };
     const mixed = await ground(posts, 'Publish what I name.', { ...rule, says: [1, 3] });
-    expect(mixed.found).toMatchObject({ postId: INSTRUCTIONS, since: NOW - HOUR });
+    expect(mixed.found).toMatchObject({ postId: 'b', rule: true, since: NOW - HOUR });
     expect((await ground(posts, 'Publish what I name.', rule)).found).not.toHaveProperty('since');
   });
 

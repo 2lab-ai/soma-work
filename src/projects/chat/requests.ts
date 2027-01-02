@@ -172,7 +172,7 @@ export const questionReads = ({ text, all, weighs }: Pick<TaskWait, 'text' | 'al
     .join('\n');
 
 /** When the words an answer rests on were written; none: they stand in the instructions alone. */
-const writtenOf = ({ postId, at, since }: Said): number | undefined => (postId === INSTRUCTIONS ? since : at);
+const writtenOf = ({ rule, at, since }: Said): number | undefined => (rule ? since : at);
 
 /** What the second reading is asked: whether the person told to do this. */
 function operationOf({ wait, call }: Request, answer: string): AskedOf {
@@ -312,7 +312,7 @@ export async function answerRequest(
         ? {
             leave: found.words,
             ...(writtenOf(found) === undefined ? {} : { leaveAt: writtenOf(found) }),
-            ...(found.postId === INSTRUCTIONS ? { byRules: true as const } : {}),
+            ...(found.rule ? { byRules: true as const } : {}),
             ...(found.onlyIf ? { onlyIf: found.onlyIf } : {}),
           }
         : {}),

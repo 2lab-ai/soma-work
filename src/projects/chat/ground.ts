@@ -22,8 +22,8 @@ const STANDING_MAX = 600;
 const STANDING_CHARS = 150_000;
 const SENTENCES_MAX = 4_000;
 
-/** `since`: words in the instructions that need a post of theirs as well, and when the oldest of these was written. */
-export type Said = NonNullable<ChatDecision['said']> & { since?: number };
+/** `rule`: an instruction of the project allows it, whichever words say it. `since`: the oldest post that it takes besides. */
+export type Said = NonNullable<ChatDecision['said']> & { rule?: true; since?: number };
 /** Words of a person that tell to do a thing, or why there are none. */
 export type Ground = Said | { why: string };
 
@@ -140,13 +140,14 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
     // It holds no longer than the oldest post it needs.
     const posts = says.filter(({ postId }) => postId !== INSTRUCTIONS).map(({ at: when }) => when);
     const oldest = posts.length ? Math.min(...posts) : undefined;
-    // Under a rule it is the rule that allows it, also where the words that count are of a later post.
-    const postId = at < 0 ? INSTRUCTIONS : says[0].postId;
+    // Under a rule it is the rule that allows it, also where the words that count are of a later post. Those are shown to
+    // whoever may see that post.
+    const { postId, at: when } = says.find((each) => each.postId !== INSTRUCTIONS) ?? says[0];
     return {
-      ...(postId === INSTRUCTIONS && oldest !== undefined ? { since: oldest } : {}),
+      ...(at < 0 ? { rule: true as const, ...(oldest === undefined ? {} : { since: oldest }) } : {}),
       ...{
         postId,
-        at: at < 0 ? source.at : (oldest ?? says[0].at),
+        at: at < 0 ? when : (oldest ?? when),
         words: says.map(({ words }) => words).join(' '),
       },
       ...(one.onlyIf ? { onlyIf: one.onlyIf } : {}),
