@@ -588,8 +588,10 @@ export class ChatStore {
     const last = new Set(new Map(next.events.map((event) => [event.taskId, event.id])).values());
     next.events = settledCut(next.events, (event) => event.state !== 'pending' && !last.has(event.id));
     // An approval can be taken back as long as it lasts, however much was settled since.
-    const lasts = ({ approval }: ChatOrder) =>
-      !!approval && !approval.over && this.now() - approval.at <= ORDER_KEEPS_MS;
+    const lasts = ({ approval, grounded, at }: ChatOrder) =>
+      approval
+        ? !approval.over && this.now() - approval.at <= ORDER_KEEPS_MS
+        : !!grounded && this.now() - at <= ORDER_KEEPS_MS;
     next.orders = settledCut(next.orders, (order) => !isBegun(order) && !isHeld(order) && !lasts(order));
   }
 

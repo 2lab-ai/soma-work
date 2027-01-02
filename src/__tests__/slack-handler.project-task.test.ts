@@ -831,7 +831,7 @@ describe('SlackHandler — a project’s task', () => {
         // One that is about to go to a turn has not been read either.
         const [row] = (handler as any).followupQueue.list(KEY);
         const view = vi.spyOn(handler, 'getFollowupView');
-        for (const state of ['reserved', 'claimed', 'resolved']) {
+        for (const state of ['reserved', 'claimed', 'failed', 'uncertain', 'resolved']) {
           view.mockReturnValue({ items: [{ ...row, state }] } as never);
           expect([state, handler.waitingSend(KEY, 'o-1')]).toEqual([state, state !== 'resolved']);
         }

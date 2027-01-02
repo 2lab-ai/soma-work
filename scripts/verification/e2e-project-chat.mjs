@@ -95,7 +95,7 @@ async function run() {
   check('an ordinary question is answered without the person', coupon, JSON.stringify(went));
   check('… and the task reads whose answer it is', coupon?.text.includes('프로젝트가 사용자 대신 한 답'), coupon?.text);
   await until(() => page.locator('.ch-decided').count());
-  check('… with a note in the chat', await page.locator('.ch-decided').count());
+  check('… with a note in the chat', await page.locator('.ch-post.is-note .ch-decided').count());
   check('… and no card of it there', !(await card(COUPON).count()));
 
   // 2. What cannot be undone stands in the chat as the task's own card, whatever the task says of it, and is pressed there.
@@ -113,7 +113,7 @@ async function run() {
   await yes.click();
   await card(SUMMARY).getByRole('button', { name: '답 보내기' }).click();
   const pressed = await until(() => went.slice(before).find((each) => each.kind === 'PRESSED'), 20_000);
-  check('a press on it in the chat is the answer the task gets', pressed?.id === '1' && pressed.title === SUMMARY, JSON.stringify(went.slice(before)));
+  check('a press on it in the chat is the answer the task gets', pressed?.id === '1' && pressed.text === '네, 진행' && pressed.title === SUMMARY, JSON.stringify(went.slice(before)));
   await until(async () => !(await card(SUMMARY).count()), 20_000);
   check('… and the card is gone', !(await card(SUMMARY).count()));
   await shot('top-grade-answered');

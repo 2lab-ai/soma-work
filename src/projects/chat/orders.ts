@@ -418,7 +418,9 @@ export class OrderDesk {
     if (!approval && !grounded) return undefined;
     if (!mayNow(project.id, userId, taskId)) return MAY_NOT;
     const now = projectVault().get(project.id);
-    if (grounded?.rules && (!now || rulesOf(now) !== grounded.rules)) return OTHER_RULES;
+    // One from before the instructions were kept with it cannot be looked at either.
+    const byRules = !!grounded && !approval && (!!grounded.rules || grounded.at === undefined);
+    if (byRules && (!now || rulesOf(now) !== grounded.rules)) return OTHER_RULES;
     // Instructions have no end, but what was said since is not at hand for ever: a day later they are read anew.
     const { at = given } = approval ?? grounded ?? {};
     return this.chat.now() - at > APPROVAL_LASTS_MS ? LAPSED : undefined;

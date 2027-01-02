@@ -179,7 +179,11 @@ describe('words said before', () => {
     const over = { instructions, project: { createdAt: 1 } };
     const named = (ago: number) => [post('a', 'publish version 3', ago)];
     const says = [2];
-    expect((await ground(named(HOUR), instructions, { ...over, says })).found).toMatchObject({ postId: 'a' });
+    // It is the rule that allows it, and it is asked again whether that still stands; the post says for how long.
+    expect((await ground(named(HOUR), instructions, { ...over, says })).found).toMatchObject({
+      postId: INSTRUCTIONS,
+      since: NOW - HOUR,
+    });
     expect((await ground(named(2 * APPROVAL_LASTS_MS), instructions, { ...over, says })).found).toEqual({
       why: expect.stringContaining('a day ago'),
     });

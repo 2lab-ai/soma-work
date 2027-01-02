@@ -4603,12 +4603,15 @@ export class SlackHandler {
     return items.some((item) => item.state !== 'cancelled' && item.message.dashboardClientRef === clientRef);
   }
 
-  /** It is there and no turn has read it, or is surely about to: what a turn took stays in the queue as done. */
+  /**
+   * It is there, and no turn is known to have read it: what a turn took stays in the queue as done. One that failed, or
+   * whose end nobody knows, can be sent from there once more.
+   */
   waitingSend(sessionKey: string, clientRef: string): boolean {
     const items = this.getFollowupView(sessionKey)?.items ?? [];
     return items.some(
       ({ state, message }) =>
-        ['queued', 'paused', 'steered', 'reserved', 'claimed'].includes(state) &&
+        ['queued', 'paused', 'steered', 'reserved', 'claimed', 'failed', 'uncertain'].includes(state) &&
         message.dashboardClientRef === clientRef,
     );
   }

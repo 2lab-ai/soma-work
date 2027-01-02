@@ -140,12 +140,13 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
     // It holds no longer than the oldest post it needs.
     const posts = says.filter(({ postId }) => postId !== INSTRUCTIONS).map(({ at: when }) => when);
     const oldest = posts.length ? Math.min(...posts) : undefined;
-    const { postId } = says[0];
+    // Under a rule it is the rule that allows it, also where the words that count are of a later post.
+    const postId = at < 0 ? INSTRUCTIONS : says[0].postId;
     return {
       ...(postId === INSTRUCTIONS && oldest !== undefined ? { since: oldest } : {}),
       ...{
         postId,
-        at: postId === INSTRUCTIONS ? says[0].at : (oldest ?? says[0].at),
+        at: at < 0 ? source.at : (oldest ?? says[0].at),
         words: says.map(({ words }) => words).join(' '),
       },
       ...(one.onlyIf ? { onlyIf: one.onlyIf } : {}),

@@ -2049,7 +2049,7 @@ describe('a task beside the chat', () => {
     pick({ changed: 'model', model: 'haiku' });
     const first = last();
     pick({ changed: 'effort', effort: 'low' });
-    await newView(viewOf([{ ...task('t2', 'resting'), sessionKey: one.sessionKey }]));
+    await newView(viewOf([{ ...task('t2', 'resting'), sessionKey: one.sessionKey, earlier: ['t1'] }]));
     await first.answer(200, { ok: true, result: { status: 'ok' } });
     await flush();
     expect(last()).toBe(first);

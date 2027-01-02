@@ -135,7 +135,7 @@ const sameResult = (a: ChatResult, b: ChatResult): boolean =>
   a.taskId === b.taskId && a.url === b.url && a.artifact?.id === b.artifact?.id;
 
 const sameAct = (a: Pick<ChatAct, 'act' | 'value' | 'ref'>, b: Pick<ChatAct, 'act' | 'value' | 'ref'>): boolean =>
-  a.act === b.act && a.value === b.value && a.ref === b.ref;
+  a.act === b.act && (a.value?.trim() || '') === (b.value?.trim() || '') && a.ref === b.ref;
 interface ActCall {
   act: ActName;
   tasks: string[];
@@ -429,7 +429,12 @@ export class TurnTools {
       async (asked, copied, operation) => {
         const speaker = this.scope.said ? this.scope.userId : asked;
         const id = `${task.taskId} answer ${JSON.stringify(operation)}`;
-        const read = await this.personSaid(speaker, copied, [{ ...operation, id, task: called(task) }], task);
+        const read = await this.personSaid(
+          speaker,
+          copied,
+          [{ ...operation, id, task: called(task), ...this.datedFrom(task, operation) }],
+          task,
+        );
         return { found: read.found[0], stands: read.stands };
       },
     );
@@ -1231,6 +1236,22 @@ export class TurnTools {
     });
   }
 
+  /**
+   * From when they can have meant a request by a bare “go on”: since it is shown, when that was before their last words.
+   * Whoever reads them hears which were written before (`cameAfter`).
+   */
+  private knownFrom({ taskId }: ProjectTaskView, id: string, at?: number): number | undefined {
+    const { said } = this.scope;
+    const shown = said && this.cardsShown(said.at).find(({ task, wait }) => task.taskId === taskId && wait.id === id);
+    return shown ? Math.max(shown.from, at ?? shown.from) : at;
+  }
+
+  private datedFrom(task: ProjectTaskView, { at }: { at?: number }): { at?: number } {
+    const id = this.scope.host.waitsFor(task.taskId)?.id;
+    const from = id === undefined ? at : this.knownFrom(task, id, at);
+    return from === undefined ? {} : { at: from };
+  }
+
   /** What else the message could be about, and how that stands: of the tasks everyone reads, or this turn has met. */
   private open(said: string): string[] {
     const { host } = this.scope;
@@ -1291,32 +1312,19 @@ export class TurnTools {
     } while (this.since().length !== since.length);
     // What their next message has a part in is for the turn that answers it: it would pass the same on once more.
     const isNext = (one: Decision) => one.yes && one.says.some((n) => sentences[n].next);
-    // Nobody has looked yet whom their next message concerns: what the reader says of it is not repeated either. A
-    // condition counts as it is read without that one.
-    const asks = since.length ? operations.filter((_each, n) => decisions[n].onlyIf && !isNext(decisions[n])) : [];
-    const alone = asks.length ? await this.conditions(said, earlier, asks) : undefined;
+    // Nobody has looked yet whom their next message concerns: what the reader says of it is not repeated. A condition may
+    // be of either, or of both, so it waits for that answer; to take something back needs none, and that is done at once.
     const read = decisions.map((one, n): Decision => {
       if (isNext(one)) return { yes: false, why: SAID_NEXT, says: one.says };
       if (!since.length) return one;
       if (!one.yes) return { ...one, why: NOT_BY_THEIR_NEXT };
       if (!one.onlyIf) return one;
-      const { onlyIf, ...rest } = one;
-      const own = alone?.[asks.indexOf(operations[n])];
-      if (own?.yes && own.onlyIf) return { ...rest, onlyIf: own.onlyIf };
-      // To take something back needs no condition: it is taken back at once all the same.
+      const { onlyIf: _unsaid, ...rest } = one;
       return operations[n].kind === 'withdraw' ? rest : { yes: false, why: SAID_NEXT, says: one.says };
     });
     const ids = [...said.postIds, ...since.map(({ id }) => id)];
     const asOf = this.scope.chat.read().posts.reduce((last, { id }) => (ids.includes(id) ? id : last), ids[0]);
     return { read, sentences, asOf };
-  }
-
-  /** The conditions of these, as the message of this turn alone has them. */
-  private conditions(said: Spoken, earlier: Exchange['earlier'], operations: readonly Operation[]) {
-    const sentences = this.sentences(said, []);
-    const message = sentences.map(({ text }) => text);
-    const open = this.open([...message, ...earlier.map(({ text }) => text)].join('\n'));
-    return this.readings.of({ message, earlier, open }, dated(operations, sentences));
   }
 
   /** The pull requests as they may be passed on, or what is wrong with one. */
@@ -1442,24 +1450,28 @@ export class TurnTools {
     { merge, rest, answering }: About,
     postIds: readonly string[],
   ): { thing: string; key: string }[] {
-    const { chat, userId } = this.scope;
+    const { chat, userId, host, project } = this.scope;
     const given = chat
       .read()
       .orders.filter(
         ({ approval, state, userId: by, ...order }) =>
           approval && !approval.over && state !== 'refused' && by === userId && !isFromPosts(order, postIds),
       );
+    // The call may have it by its number alone, which is no address to approve by, and enough to doubt an older word.
+    const isNamed = (thing: string) =>
+      merge.some((url) => sameThing(url, thing) || url.replace(/^#/, '') === prKey(thing)?.split('#')[1]);
     const things = given.flatMap((order) => {
       const { approval = {} as ChatApproval } = order;
       const { deploy = [], other = [], answer } = approval;
       const here = isOrderOf(order, task);
       return [
-        ...approvedThings(approval).filter((thing) => prKey(thing) && merge.some((url) => sameThing(url, thing))),
+        ...approvedThings(approval).filter((thing) => prKey(thing) && isNamed(thing)),
         ...(rest && here ? [...deploy, ...other] : []),
       ]
         .map((thing) => ({ thing, key: openKey(task, thing) }))
         .concat(
-          answer && here && answering && order.answers === answering
+          // The task asks it no more once it has the answer in its line, and nobody has read that there.
+          answer && here && (order.answers === answering || host.isUnread(project, order as ChatOrder))
             ? [{ thing: answer, key: `${task.taskId} answer` }]
             : [],
         );
@@ -1477,19 +1489,20 @@ export class TurnTools {
     earlier: Exchange['earlier'],
     about: About,
   ): Promise<void> {
-    for (const { key } of await this.changedBy(task, said, earlier, about)) this.unsettled.add(key);
+    const { surely, maybe } = await this.changedBy(task, said, earlier, about);
+    for (const { key } of [...surely, ...maybe]) this.unsettled.add(key);
   }
 
-  /** Which of the older approvals these words change; also those of which that could not be read. */
+  /** Which of the older approvals these words change. `maybe`: it could not be read, or only their next message does. */
   private async changedBy(
     task: ProjectTaskView,
     said: Spoken,
     earlier: Exchange['earlier'],
     about: About,
     isNew = (_thing: string) => false,
-  ): Promise<{ thing: string; key: string }[]> {
+  ): Promise<Record<'surely' | 'maybe', { thing: string; key: string }[]>> {
     const older = this.stillApproved(task, about, said.postIds).filter(({ thing }) => !isNew(thing));
-    if (!older.length) return [];
+    if (!older.length) return { surely: [], maybe: [] };
     const changes = older.map(
       ({ thing, key }): Operation => ({
         id: `${task.taskId} withdraw change ${key}`,
@@ -1499,8 +1512,10 @@ export class TurnTools {
       }),
     );
     const now = await this.meaning(said, earlier, changes).catch(() => undefined);
-    // What is said only in their next message changes it too, as soon as that is answered.
-    return older.filter((_each, n) => !now || now.read[n].yes || now.read[n].why === SAID_NEXT);
+    return {
+      surely: older.filter((_each, n) => now?.read[n].yes),
+      maybe: older.filter((_each, n) => !now || (!now.read[n].yes && now.read[n].why === SAID_NEXT)),
+    };
   }
 
   private async passApproval(args: ApprovalArgs): Promise<Answer> {
@@ -1616,6 +1631,7 @@ export class TurnTools {
               'answer',
               questionReads(question, choice ?? '(the message itself, word for word)'),
               JSON.stringify([answers, choice]),
+              this.knownFrom(task, answers, question.at),
             ),
           ]
         : []),
@@ -1626,7 +1642,12 @@ export class TurnTools {
     let sentences: ReturnType<TurnTools['sentences']>;
     let asOf: string;
     try {
-      const all = [...wanted, ...asks.map(({ id, name, reads, at }) => operation('permission', reads ?? name, id, at))];
+      const all = [
+        ...wanted,
+        ...asks.map(({ id, name, reads, at, from = at }) =>
+          operation('permission', reads ?? name, id, from === undefined ? at : Math.max(from, at ?? from)),
+        ),
+      ];
       ({ read, sentences, asOf } = await this.meaning(said, earlier, all));
     } catch (error) {
       logger.warn('What a person approves could not be read', { projectId: project.id, taskId, error });
@@ -1647,7 +1668,9 @@ export class TurnTools {
       ? await this.changedBy(task, said, earlier, { merge: [], rest: true, answering: undefined }, (thing) =>
           named.some((each) => sameThing(each, thing)),
         )
-      : [];
+      : { surely: [], maybe: [] };
+    // What is not known to be changed is held up, and not taken back.
+    const unsure = renamed.maybe.map(({ key }) => key);
     const stands = () => !signal.aborted && chat.shuts === shuts && this.mayApprove(taskId);
     const { postIds } = said;
     const upToDate = () =>
@@ -1667,6 +1690,8 @@ export class TurnTools {
     // Both found it. From here on it is what was read, and no more, whatever else was in the call.
     const names = [...merge, ...deploy, ...others, ...(question ? [asked(question.text, choice)] : [])];
     const conditions = yeses.flatMap(({ onlyIf }, n) => (onlyIf ? [[names[n], onlyIf]] : []));
+    // A condition may be from what was said before, and it goes into the task with the approval.
+    if (conditions.length && this.toldPrivately(said, task)) return refuse(SAYS_PRIVATE);
     const later = yeses.flatMap((one, n) => {
       const at = Math.max(...inOrder([one]).map((sentence) => sentence.at));
       return at > since(yeses) ? [[names[n], at] as const] : [];
@@ -1701,6 +1726,7 @@ export class TurnTools {
     });
     if (!stands()) return refuse(STOPPED);
     for (const each of open.length ? open : [taskId]) this.unsettled.delete(each);
+    for (const key of unsure) this.unsettled.add(key);
     // What they say now takes the place of what they said before, whatever becomes of it on its way.
     const keys = new Set(merge.map(prKey));
     const approving = this.own(inOrder(yeses));
@@ -1709,7 +1735,7 @@ export class TurnTools {
         if (keys.has(prKey(thing)) && prKey(thing)) return true;
         if (!isOrderOf(order, task)) return false;
         if (thing === order.approval?.answer) return !!answers && order.answers === answers;
-        return [...named, ...renamed.map((each) => each.thing)].some((each) => sameThing(each, thing));
+        return [...named, ...renamed.surely.map((each) => each.thing)].some((each) => sameThing(each, thing));
       },
       task,
       before.open,
