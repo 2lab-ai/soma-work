@@ -38,6 +38,8 @@ const HANGUP_TAIL_MS = 600;
 const HANGUP_FLOOR_RECHECK_MS = 250;
 /** No audio from the other side for this long: a hang-up stops waiting for them. */
 const HANGUP_MEDIA_STALL_MS = 2_000;
+/** The voice host is gone while the other side talks: the notice waits for them to finish, but not longer than this. */
+const DEAF_LINE_MS = 5_000;
 /** After the time-up cue the agent gets this long to say goodbye before the line is cut. */
 const TIME_UP_GRACE_MS = 25_000;
 /**
@@ -137,7 +139,9 @@ export class CallRun {
   private openerBuf = '';
 
   private hangupRequested = false;
-  /** {@link CallRunPlan.notice} went out: the call only waits for it to be heard. */
+  /** All this call still says: {@link CallRunPlan.notice}, or the one {@link giveUp} was handed mid-call. */
+  private notice: CallRunPlan['notice'];
+  /** The notice went out: the call only waits for it to be heard. */
   private noticeSaid = false;
   private hangupTimer: unknown = null;
   /** The next words to the dialog carry HANGUP_CANCELLED_CUE: the model had called hang_up. */
@@ -158,11 +162,12 @@ export class CallRun {
     this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as NodeJS.Timeout));
     this.released = plan.direction === 'inbound';
+    this.notice = plan.notice;
   }
 
   /** Open the dialog. Outbound: ask for the opening line now, while the phone rings. */
   begin(): void {
-    if (this.plan.notice) return;
+    if (this.notice) return;
     this.dialog = this.deps.openDialog(this.tools());
     void this.pump(this.dialog);
     if (this.plan.direction === 'outbound') this.sendToDialog(OPENING_CUE);
@@ -181,7 +186,7 @@ export class CallRun {
     this.work({ kind: 'event', at, text: '상대가 전화를 받음' });
     // Also the backstop of a notice call whose hang-up did not go through.
     this.later(() => this.timeUp(), this.plan.maxMinutes * 60_000);
-    if (this.plan.notice) {
+    if (this.notice) {
       // Inbound: at once, as a greeting would be. Outbound: after the other side's "여보세요" ends (feedAudio), or after
       // a quiet start — never over a hello (or a recorded greeting) still going: its end says the notice.
       if (this.plan.direction === 'inbound') this.sayNotice();
@@ -211,7 +216,7 @@ export class CallRun {
     if (this.ended || !this.answered) return;
     this.lastAudioAt = this.now();
     const pcm = this.deps.ulawToPcm16(ulaw);
-    if (this.plan.notice) {
+    if (this.notice) {
       // Listened to only until the notice starts; after it the line is put down whatever is said.
       if (this.noticeSaid) return;
       for (const ev of this.vad.push(pcm, false)) if (ev.type !== 'speech_start') this.sayNotice();
@@ -236,20 +241,43 @@ export class CallRun {
   }
 
   feedDtmf(digits: string): void {
-    if (this.plan.notice) return;
+    if (this.notice) return;
     this.sendToDialog(dtmfCue(digits));
+  }
+
+  /**
+   * The voice host is lost mid-call (it went away, or another client has it): nothing more can be heard or said, and
+   * the caller must not be left with a silent line. The dialog is closed, what is being said is cut, and `notice` —
+   * made before — is said before the phone goes down. Without one the phone just goes down.
+   * False when a goodbye is already under way: it is left to finish (the caller can still cancel it).
+   */
+  giveUp(notice: CallRunPlan['notice']): boolean {
+    if (this.ended || this.notice) return true;
+    if (this.hangupRequested) return false;
+    this.notice = notice ?? { text: '', frames: [] };
+    this.work({ kind: 'event', at: this.now(), text: '음성 서버를 쓸 수 없게 됨 — 통화를 마침' });
+    this.dropAfterHangup = true;
+    this.clearSilence();
+    this.warmAbort.abort('voice host lost');
+    this.dialog?.close();
+    this.dialog = null;
+    if (this.replyPending()) this.cutSpeech('음성 서버를 쓸 수 없어 말하기 멈춤');
+    // Still ringing: said when they pick up (attach). Somebody talking: when they finish (feedAudio), or at the limit.
+    if (this.call && this.vad.speaking) this.later(() => this.sayNotice(), DEAF_LINE_MS);
+    else this.sayNotice();
+    return true;
   }
 
   /** Say the notice whole and put the phone down once it is heard. */
   private sayNotice(): void {
-    const notice = this.plan.notice;
+    const notice = this.notice;
     if (!notice || this.noticeSaid || this.ended || !this.call) return;
     this.noticeSaid = true;
     this.released = true;
     this.vad.reset(); // nothing the other side says holds the hang-up
     this.work({ kind: 'event', at: this.now(), text: '안내 음성을 하고 끊음' });
     this.enterHangup();
-    this.addAgentLine(notice.text);
+    if (notice.text) this.addAgentLine(notice.text);
     for (const f of notice.frames) this.sendFrame(f);
     this.finishWhenQuiet();
   }
@@ -505,12 +533,13 @@ export class CallRun {
     } catch (err) {
       this.transcribing--;
       this.fail('stt', err);
+      if (this.notice) return;
       this.yieldFloor();
       this.armSilenceIfIdle();
       return;
     }
     this.transcribing--;
-    if (this.ended) return;
+    if (this.ended || this.notice) return; // the call only says its notice now: these words change nothing
     if (!text || !this.released || this.hangupRequested) this.yieldFloor();
     this.work({ kind: 'stt', at, text, ms, audioMs });
     if (!text) {
@@ -748,7 +777,7 @@ export class CallRun {
       // while the caller was still saying "잠깐만, 내가 물어본 거 대답해 줘".
       // A stream that stopped mid-word (VAD still "in speech", no audio coming) does not hold the line open.
       const talking = this.vad.speaking && this.now() - this.lastAudioAt < HANGUP_MEDIA_STALL_MS;
-      if (talking || this.transcribing > 0) {
+      if (!this.noticeSaid && (talking || this.transcribing > 0)) {
         this.hangupTimer = this.later(attempt, HANGUP_FLOOR_RECHECK_MS);
         return;
       }
@@ -778,7 +807,7 @@ export class CallRun {
    */
   private armSilence(): void {
     this.clearSilence();
-    if (!this.released || this.hangupRequested || this.ended) return;
+    if (!this.released || this.hangupRequested || this.notice || this.ended) return;
     const wait = Math.max(0, this.playEndAt - this.now()) + SILENCE_NUDGE_MS * (this.silenceNudged ? 2 : 1);
     this.silenceTimer = this.later(() => {
       // Still talking (either side) or thinking: not a quiet line. The end of that speech arms the timer again.

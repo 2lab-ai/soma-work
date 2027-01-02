@@ -6,7 +6,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VoiceDialog, VoiceDialogEvent } from '../../agent-runtime/voice-dialog';
 import { PhoneCallStore } from '../call-store';
 import type { AgentLike, AgentOptions, CallSessionLike, IncomingCallLike, KoreaAiTelSdk } from '../koreaaitel';
@@ -1077,8 +1077,8 @@ describe('PhoneService', () => {
       await svc.start();
       await settleAll();
       expect(await svc.dial(request() as never)).toMatchObject({ ok: true });
-      for (let i = 0; i < 3; i++) {
-        timers.advance(10_000);
+      for (const ms of [10_000, 3_000, 10_000]) {
+        timers.advance(ms); // the first fails: tried again after 3 s, then back to every 10 s
         await settleAll();
       }
       expect(host.log.filter((l) => l === 'renew')).toHaveLength(3); // false, then on
@@ -1122,6 +1122,81 @@ describe('PhoneService', () => {
         error: expect.stringContaining('no notice'),
       });
       expect(agents[0].dialed).toHaveLength(0);
+      await svc.stop();
+    });
+
+    it('the host is lost mid-call: the caller hears the notice and the phone goes down, not silence', async () => {
+      let ok = true;
+      const host = voiceHost(() => 'held', { renewOk: () => ok });
+      const { svc, agents, store, timers, dialogs } = make(serverTools(), undefined, {
+        voiceClientFor: () => host.voice,
+      });
+      await svc.start();
+      await settleAll();
+      await agents[0].incoming?.(incoming('IN1', []));
+      const call = liveCall('IN1', 'inbound');
+      await agents[0].start(call);
+      const greeted = call.frames;
+      timers.advance(10_000);
+      await settleAll();
+      ok = false; // it restarted and another client took it, or it is gone
+      timers.advance(10_000);
+      await settleAll();
+      expect(call.frames).toBe(greeted); // one missed renewal is not a lost host
+      timers.advance(3_000);
+      await settleAll();
+      timers.advance(3_000);
+      await settleAll();
+      expect(call.frames).toBeGreaterThan(greeted); // the third in a row, 3 s apart: the notice
+      expect(store.get('IN1')?.transcript.slice(-1)[0]).toMatchObject({ role: 'agent', text: BUSY_NOTICE.outbound });
+      expect(dialogs[0].closed).toBe(true); // nothing it writes could be spoken
+      const renewals = host.log.filter((l) => l === 'renew').length;
+      timers.advance(60_000);
+      await settleAll();
+      expect(host.log.filter((l) => l === 'renew')).toHaveLength(renewals); // the call is ending: no more renewals
+      await vi.waitFor(() => expect(call.hungUp).toBe(1), 5_000); // the run's own clock is real: the notice, then down
+      await agents[0].handlers.call_end(fakeCall('IN1', 'inbound', 'completed'));
+      expect(host.log.filter((l) => l === 'release')).toHaveLength(1);
+      await svc.stop();
+    });
+
+    it('lost while the phone still rings: the other side hears the notice when they pick up', async () => {
+      const host = voiceHost(() => 'held', { renewOk: () => false });
+      const { svc, agents, timers, store } = make(serverTools(), undefined, { voiceClientFor: () => host.voice });
+      await svc.start();
+      await settleAll();
+      const call = liveCall('CA1', 'outbound');
+      agents[0].call = async () => call;
+      expect(await svc.dial(request() as never)).toMatchObject({ ok: true, callId: 'CA1' });
+      for (const ms of [10_000, 3_000, 3_000, 30_000]) {
+        timers.advance(ms);
+        await settleAll();
+      }
+      expect(host.log.filter((l) => l === 'renew')).toHaveLength(3); // told once, then left alone
+      expect(call.frames).toBe(0);
+      await agents[0].start(call);
+      await vi.waitFor(() => expect(call.hungUp).toBe(1), 6_000);
+      expect(store.get('CA1')?.transcript.map((l) => l.text)).toEqual([BUSY_NOTICE.outbound]);
+      await svc.stop();
+    }, 10_000);
+
+    it('a host that comes back within the retries keeps the call', async () => {
+      const answers = [false, false, true];
+      const host = voiceHost(() => 'held', { renewOk: () => answers.shift() ?? true });
+      const { svc, agents, timers, dialogs, store } = make(serverTools(), undefined, {
+        voiceClientFor: () => host.voice,
+      });
+      await svc.start();
+      await settleAll();
+      await agents[0].incoming?.(incoming('IN1', []));
+      await agents[0].start(liveCall('IN1', 'inbound'));
+      for (const ms of [10_000, 3_000, 3_000, 10_000, 10_000]) {
+        timers.advance(ms);
+        await settleAll();
+      }
+      expect(host.log.filter((l) => l === 'renew')).toHaveLength(5);
+      expect(dialogs[0].closed).toBe(false);
+      expect(store.get('IN1')?.transcript.some((l) => l.text === BUSY_NOTICE.outbound)).toBe(false);
       await svc.stop();
     });
 
