@@ -9,6 +9,7 @@ import type { PendingApproval } from 'somalib/permission/shared-store';
 import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
 import type { SessionArtifact } from '../../conversation/artifacts';
 import type { DashboardNewTaskProvider, KanbanSession } from '../../conversation/dashboard';
+import { unfinishedRunOf } from '../../conversation/instruction-history';
 import { type NewTaskContext, NewTaskError } from '../../conversation/new-task';
 import type { DashboardPermissionRequest } from '../../conversation/permission-prompts';
 import { isPrivateTask } from '../../conversation/task-visibility';
@@ -289,6 +290,8 @@ const sendOf = (order: ChatOrder): ProjectOrderSend => ({
   id: order.id,
   title: order.title,
   ...(order.letInBy ? { letInBy: order.letInBy } : {}),
+  // Nor does the count of automatic runs start again with what the project decided by itself.
+  ...(order.own || order.decided ? { own: true as const } : {}),
   ...(order.answers ? { answers: true as const } : {}),
 });
 
@@ -397,7 +400,13 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     lastSaid: async (taskId) => {
       const conversationId = conversationOf(taskId);
       if (!conversationId) return [];
-      const turns = (await deps.readTurns(conversationId)).filter((turn) => turn.role === 'user' && !turn.compact);
+      const turns = (await deps.readTurns(conversationId)).filter(
+        // A person may quote such a run: their own words stay.
+        (turn) =>
+          turn.role === 'user' &&
+          !turn.compact &&
+          (turn.origin?.by === 'user' || unfinishedRunOf(turn.rawContent) === undefined),
+      );
       return turns.slice(-SAID_SHOWN).map((turn) => ({
         at: turn.timestamp,
         by: turn.origin?.by === 'system' ? 'the bot' : turn.userId ? deps.nameOf(turn.userId) : 'someone',

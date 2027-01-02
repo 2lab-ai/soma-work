@@ -87,13 +87,13 @@ describe('goal state boundary (.prd/40 §6)', () => {
       'src/slack-handler.ts#releaseReadSteers': 'drops read receipts of an earlier run generation',
       'src/slack-handler.ts#onFollowupInputReopened': 'reads the run generation whose input reopened',
       'src/slack-handler.ts#sweepSteerBucketsIfIdle': 'steer buckets are swept only with no slot on either key',
-      // Outside the goal state: status, safeguard, follow-up question, rollback, user-task release.
+      // Outside the goal state: status, safeguard, unfinished work, rollback, user-task release.
       'src/slack-handler.ts#processMessage': 'assistant status epoch is bumped only when no request owns the thread',
       'src/slack-handler.ts#markIdleIfWaiting': 'a refused turn puts back a stale working with no request',
-      'src/slack-handler.ts#noteChainSettled': 'user-task release and the follow-up question wait for the slot',
+      'src/slack-handler.ts#noteChainSettled': 'user-task release and unfinished work wait for the slot',
       'src/slack-handler.ts#resumeAfterAutoCompactStop':
         'a non-goal auto-compact resume yields to a run holding the slot',
-      'src/slack-handler.ts#askFollowUpQuestion': 'the follow-up question port (request, loop acting, host wait)',
+      'src/slack-handler.ts#hostActsOn': 'unfinished work waits for whatever acts (request, loop acting, host wait)',
       'src/slack-handler.ts#getContextRollbackPoints': 'rollback reads whether a request runs',
       'src/slack-handler.ts#handleContextRollback': 'rollback refuses while a request runs',
       'src/slack-handler.ts#releaseStoppedPreparation':
@@ -282,7 +282,7 @@ describe('goal state boundary (.prd/40 §6)', () => {
   it('rule 4: capDmPendingAt is read only by goal/read and the listed transitions', () => {
     const files = [
       ...goalScopeFiles(),
-      'src/slack/follow-up-question.ts',
+      'src/slack/follow-up-continue.ts',
       'src/index.ts',
       'src/slack/commands/goal-handler.ts',
       'packages/slack/src/session-goal.ts',
@@ -295,7 +295,7 @@ describe('goal state boundary (.prd/40 §6)', () => {
         "the answer's snapshot and its undo on a failed save — PR5",
       'src/slack/goal-cap-decision.ts#endDecision': 'the retire transition — PR5 (goal-commit takes the cap answer)',
       'src/slack/goal-cap-decision.ts#retireGoalCapDecision': 'the retire transition — PR5',
-      'src/slack/follow-up-question.ts#FollowUpQuestionSession': 'the structural session type the surface accepts',
+      'src/slack/follow-up-continue.ts#UnfinishedGoal': 'the structural session type the surface accepts',
       'src/conversation/dashboard.ts#goalDecisionToKanban':
         'the board card shows when it was asked — PR10 (goal/board)',
     };
@@ -316,6 +316,8 @@ describe('goal state boundary (.prd/40 §6)', () => {
         "the recovery record's own disk value, for a record from before shouldAutoResume",
       'src/slack-handler.ts#notifyCrashRecovery':
         "the recovery record's disk value: the legacy auto-resume fallback and the notice text",
+      'src/slack-handler.ts#cutTurns':
+        "the recovery record's disk value: whether the boot tells the end of that turn — not goal state",
       'src/slack-handler.ts#markIdleIfWaiting': 'a refused turn puts back the working it set — not goal state',
       'src/slack-handler.ts#releaseRecovered': 'writes the display idle — reads it only to report a change',
       'src/slack-handler.ts#releaseStoppedPreparation':

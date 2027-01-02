@@ -12,6 +12,7 @@ vi.mock('../../../channel-registry', async (original) => ({
 import { type NewTaskContext, NewTaskError, type NewTaskSubmission } from '../../../conversation/new-task';
 import type { ConversationTurn } from '../../../conversation/types';
 import { setOpenQuestions } from '../../../slack/asked-question';
+import { followUpTurnText } from '../../../slack/follow-up-continue';
 import { openTestVault, type TestVault } from '../../../test-utils/project-vault';
 import { setActiveUserTaskQueue } from '../../../user-task-queue/active';
 import type { Project } from '../../vault';
@@ -166,6 +167,11 @@ describe('a new task', () => {
     });
     expect(started[0].prompt).toContain('paint the rocket');
     expect(deps.launched).toHaveBeenCalledWith('k1');
+    // One the chat gives by itself says so: it is no person's word to the task.
+    await createChatHost(deps).startTask(project, { ...order(), own: true }, [], goes);
+    // Its own answer to a question of the task is no person's word either.
+    await createChatHost(deps).startTask(project, { ...order(), decided: true }, [], goes);
+    expect(started.map(({ projectOrder }: any) => projectOrder.own)).toEqual([undefined, true, true]);
   });
 
   it('in the person’s usual channel when the project’s open one is not theirs; never when that one is private', async () => {
@@ -489,12 +495,28 @@ describe('what is known of a task', () => {
       { role: 'user', timestamp: 1, userId: OWNER, rawContent: orderText('paint it', 'Blue.', 'ko') },
       { role: 'assistant', timestamp: 2, rawContent: 'ok' },
       { role: 'user', timestamp: 3, rawContent: 'go on', origin: { by: 'system' } },
+      // The host going on with what was left unfinished: nobody said that, and ten of them would hide what was.
+      ...[4, 5].map((timestamp) => ({
+        role: 'user' as const,
+        timestamp,
+        rawContent: followUpTurnText({ reason: 'CI red', run: timestamp, same: 0 }),
+        origin: { by: 'system' as const },
+      })),
+      // … but a person who quotes one says what they write.
+      {
+        role: 'user',
+        timestamp: 6,
+        userId: OWNER,
+        rawContent: followUpTurnText({ reason: 'CI red', run: 4, same: 0 }),
+        origin: { by: 'user' },
+      },
     ]);
     const host = createChatHost(deps);
     expect(await host.lastAnswer('a')).toEqual({ text: 'All done.', clipped: false });
     expect(await host.lastSaid('a')).toEqual([
       { at: 1, by: `name of ${OWNER}`, text: 'paint it' },
       { at: 3, by: 'the bot', text: 'go on' },
+      { at: 6, by: `name of ${OWNER}`, text: expect.stringContaining('CI red') },
     ]);
     expect(await host.lastAnswer('nobody')).toBeUndefined();
   });

@@ -598,6 +598,8 @@ export interface KanbanSession {
    * the board puts it in `working`, not `idle`. Absent otherwise.
    */
   autoResume?: KanbanAutoResume;
+  /** Work its last summary left unfinished goes on by itself (`DashboardFollowupHandler.goesOn`). */
+  goesOn?: true;
   /**
    * .prd/39 S6 · D14 — the column the goal gives this card when the board's own rules leave it in DONE: RUNNING while a
    * turn holds it, a restart resume is pending or the loop drives its goal; NEEDS YOU while the goal asks the owner or
@@ -2460,6 +2462,8 @@ export interface DashboardFollowupHandler {
    * 응답 필요.
    */
   chainOpen?(sessionKey: string): boolean;
+  /** Work the last summary left unfinished goes on by itself, as soon as its owner has a free slot. */
+  goesOn?(sessionKey: string): boolean;
   act(request: DashboardFollowupRequest): Promise<DashboardFollowupOutcome>;
 }
 let _followupHandler: DashboardFollowupHandler | null = null;
@@ -3579,7 +3583,8 @@ function workGoesOn(
     autoResume !== undefined ||
     (queueWait !== undefined && queueWait.kind !== 'running') ||
     goalBoard?.col === 'working' ||
-    _followupHandler?.chainOpen?.(key) === true
+    _followupHandler?.chainOpen?.(key) === true ||
+    _followupHandler?.goesOn?.(key) === true
   );
 }
 
@@ -3663,8 +3668,8 @@ function sessionToKanban(key: string, s: any): KanbanSession {
     ...(goalDecision ? [{ createdAt: goalDecision.askedAt }] : []),
     ...(approvalsStop ? instructionApprovals : []),
   ];
-  // #917 — a follow-up its last Executive Summary left (an own issue/PR not complete) is no ask by itself: the
-  // host asks the follow-up question (src/slack/follow-up-question.ts), and that question is what waits.
+  // A follow-up its last Executive Summary left (an own issue/PR not complete) is no ask: the host goes on with the
+  // work by itself (src/slack/follow-up-continue.ts). What only a person can decide or do is asked for by the model.
   // A turn blocked on a permission prompt waits for its user (projection only — the session's own activityState is
   // untouched). A plan waiting for its owner (plan mode) waits too. Nothing waits without a question (#917).
   const activityState = asks.length > 0 || planAsks(s) ? 'waiting' : s.activityState || 'idle';
@@ -3788,6 +3793,7 @@ function sessionToKanban(key: string, s: any): KanbanSession {
         }
       : {}),
     ...(autoResume ? { autoResume } : {}),
+    ...(_followupHandler?.goesOn?.(key) ? { goesOn: true as const } : {}),
     ...(goalBoard ? { goalBoard } : {}),
     ...(awaitingArchive ? { awaitingArchive: true as const } : {}),
     ...(queueWait ? { queueWait } : {}),
@@ -4072,7 +4078,8 @@ function placeOnBoard(board: KanbanBoard, kanban: KanbanSession, session: { stat
       // Idle but with an armed automatic resume (turn retry, goal
       // re-check) is unfinished work — RUNNING, not DONE.
       // So is one that waits on the host — its work-queue entry, or a hand-off it asked for (.prd/36 D8).
-      if (kanban.autoResume || kanban.queueWait) board.working.push(kanban);
+      // … and work that goes on by itself once its owner has a free slot (`goesOn`).
+      if (kanban.autoResume || kanban.queueWait || kanban.goesOn) board.working.push(kanban);
       // .prd/39 S6 (D14) — what the board's rules left in DONE, the goal places: held or driven → RUNNING, a question
       // or the loop's stop → NEEDS YOU.
       else if (kanban.goalBoard) board[kanban.goalBoard.col].push(kanban);
@@ -4199,7 +4206,7 @@ function bundledChildrenOf(epic: { taskId?: string; ownerId?: string }): Array<[
  */
 function shownActivity(card: KanbanSession): ConversationSession['activityState'] {
   if (card.activityState !== 'idle') return card.activityState;
-  if (card.autoResume || card.queueWait) return 'working';
+  if (card.autoResume || card.queueWait || card.goesOn) return 'working';
   return card.goalBoard?.col ?? card.activityState;
 }
 
@@ -16477,6 +16484,8 @@ function rootStatusOf(s, col) {
   if (col === 'closed') return 'sleeping';
   if (col === 'waiting' || (s && s.activityState === 'waiting')) return 'waiting';
   if (pendingAutoResume(s || {}, col)) return 'resuming';
+  // Its unfinished work goes on by itself once its owner has a free slot: no turn runs yet.
+  if (col === 'working' && s && s.goesOn && s.activityState !== 'working') return 'resuming';
   // .prd/39 S6 — RUNNING because a turn is held or the loop drives its goal (goalBoard), while the display reads idle.
   if (col === 'working' && s && s.goalBoard && s.activityState !== 'working') return 'running';
   var act = s ? s.activityState : '';
@@ -26103,6 +26112,14 @@ function sysTurnInfo(t) {
     if (what) bf.push(['멈춘 작업', what]);
     bf.push(['이유', '턴이 끝나며 백그라운드 작업도 함께 멈춤 — 다음 턴에서 이어 가게 함']);
     return { kind: 'bgwork', label: '백그라운드 재개 #' + bw[1] + '/' + bw[2], line: '턴과 함께 멈춘 백그라운드 작업' + (what ? ' ' + what : '') + ' — 턴을 이어감', raw: raw, facts: bf };
+  }
+  // The host's turn on work a summary left unfinished (src/slack/follow-up-continue.ts followUpTurnText).
+  var uw = /^\\[unfinished-work (\\d+)\\]/.exec(head);
+  if (uw) {
+    // To the last closing tag: the reason may hold one, the host's words after it do not.
+    var from = raw.indexOf('<unfinished>'), to = raw.lastIndexOf('</unfinished>');
+    var left = from >= 0 && to > from ? raw.slice(from + 12, to).trim() : '';
+    return { kind: 'bgwork', label: '자동 진행 #' + uw[1], line: '끝나지 않은 작업을 이어서 진행' + (left ? ' · ' + sysOneLine(left, 90) : ''), raw: raw, facts: left ? [['남은 이유', left]] : [] };
   }
   var c = /^\\[cron:([^\\]]+)\\]\\s*/.exec(head);
   if (c) {

@@ -304,6 +304,7 @@ import {
   envSkillWakeState,
   inertSkillRefs,
 } from './slack/env-skill-handoff-host';
+import { noteUserWord, takeVerdict } from './slack/follow-up-continue';
 import {
   answerGoalCapDecision,
   flushGoalCapDmSync,
@@ -1318,6 +1319,7 @@ async function start() {
       view: (sessionKey) => slackHandler.getFollowupView(sessionKey),
       busy: (sessionKey) => slackHandler.isFollowupTurnBusy(sessionKey),
       chainOpen: (sessionKey) => slackHandler.isChainOpen(sessionKey),
+      goesOn: (sessionKey) => slackHandler.unfinishedWorkGoesOn(sessionKey),
       act: (request) => slackHandler.handleDashboardFollowupAction(request),
     });
     slackHandler.setFollowupChangeListener((sessionKey) => scheduleLiveSessionUpdate(sessionKey));
@@ -1756,6 +1758,15 @@ async function start() {
       settle: (key, keep) => epicRegistry.settleEpicWakes(key, keep),
       send: sendAsOwner,
       logger: new Logger('SlackEpicWaker'),
+    });
+    // An epic that goes on with its unfinished work by itself stays within its tree's limits, and behind its wake.
+    slackHandler.setEpicStarts({
+      refusal: (epic) => {
+        const reason = epicTreeGate.refusal(epic, {});
+        return reason ? { reason, final: epicTreeGate.overCost(epic) !== undefined } : undefined;
+      },
+      record: (epic) => epicTreeGate.record(epic),
+      waking: (sessionKey) => slackEpicWaker.waking(sessionKey),
     });
     // #854 — a chain settled: a child reports its end to its epic; an epic may wake.
     slackHandler.setChainSettledListener((key, outcome) => {
@@ -2623,6 +2634,10 @@ async function start() {
       },
       logger,
     });
+    // That result, and a CI or review result, go before the work the session left unfinished goes on by itself.
+    slackHandler.setHostResultProbe(
+      (sessionKey) => envSkillDelivery.waiting(sessionKey) || prWatchDelivery?.waiting(sessionKey) === true,
+    );
     // agent-mailbox — this instance reads its own inbox and hands each new mail to a session (src/mailbox/poller.ts).
     // A cheap long poll to the local mailbox server; a model runs only when mail arrives. Absent `mailbox` = off.
     const mailboxParsed = parseMailboxConfig(appConfig.mailbox);
@@ -2678,7 +2693,7 @@ async function start() {
                 synthetic: true,
                 skipDispatch: true,
                 // A mail body is another agent's words: never a command, never a skill call, never the user's answer.
-                routeContext: { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true },
+                routeContext: { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true, othersWords: true },
               })
                 .catch((error) => logger.warn('Mail turn failed', { error: (error as Error)?.message }))
                 .finally(() => {
@@ -3028,10 +3043,10 @@ async function start() {
         postOwnerDm: postGoalOwnerDm,
         // Same failure twice → ask the owner (thread form + dashboard card).
         askStallQuestion: (question) => slackHandler.askGoalStallQuestion(question),
-        // #917 — a run that did not continue the work, with no run behind it: the follow-up may be asked now.
+        // A run that did not continue the work, with no run behind it: what its summary left unfinished goes on now.
         // Deferred: this runs inside the loop's queue entry, which `isActing` still sees until it drains.
         onRunSettled: (sessionKey, { continued, queued }) => {
-          if (!continued && !queued) setImmediate(() => void slackHandler.askFollowUpQuestion(sessionKey));
+          if (!continued && !queued) setImmediate(() => slackHandler.continueUnfinishedWork(sessionKey));
         },
         // .prd/36 D8 — the session waits on the host (its work-queue entry waits, or a hand-off it asked for runs):
         // a wait, not a stall; the host's wake or the hand-off's result turn drives the loop again.
@@ -3060,8 +3075,9 @@ async function start() {
       // kick the loop without holding a direct controller reference.
       // A kick: no turn ran, so an unchanged summary is not re-judged.
       setGoalLoopResumeHandler((sessionKey: string) => {
-        // #917 — the owner let the goal act again: a follow-up question it left must not hold the session waiting.
-        slackHandler.retractFollowUpQuestion(sessionKey);
+        // The owner let the goal act again: like a person's message, it takes the verdict the last summary left.
+        noteUserWord(registry.getSessionByKey(sessionKey), Date.now());
+        takeVerdict(registry.getSessionByKey(sessionKey));
         // #950 — and, like a person's message, re-arms the one automatic resume after a failed turn.
         slackHandler.rearmGoalErrorResume(sessionKey);
         goalLoopController.onTurnSettled(sessionKey, { cause: 'kick' });
@@ -3126,6 +3142,15 @@ async function start() {
       .catch((error) => {
         logger.warn('Channel scan failed (non-critical)', error);
       });
+
+    // Work a summary left unfinished goes on by itself (src/slack/follow-up-continue.ts) — not what the boot resumes.
+    const left = slackHandler.tellLeftWork();
+    if (left > 0) timing(`Told ${left} thread(s) that unfinished work is left there`);
+    let recovering = true;
+    void recovered.finally(() => {
+      recovering = false;
+    });
+    const stopUnfinishedWork = slackHandler.startUnfinishedWorkSweep(undefined, () => recovering);
 
     // The projects' chats go on once it is known what their tasks do and who reads which channel.
     void Promise.allSettled([recovered, scanned]).then(() => projectChats.boot());
@@ -3222,6 +3247,7 @@ async function start() {
         }
         sessionPrWatch?.stop();
         prWatchDelivery?.stop();
+        stopUnfinishedWork();
         envSkillDelivery.stop();
 
         // Notify all active sessions about shutdown

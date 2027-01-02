@@ -658,6 +658,16 @@ export class UserTaskQueue {
     return this.holdingElsewhere(userId, sessionKey) < limit;
   }
 
+  /**
+   * Work that just ran in this thread may go on in the slot it held, ahead of what waits: the person's other threads are
+   * under their limit. False when it ran beside the limit (a host's wake passes the gate without a slot).
+   */
+  mayGoOn(userId: string, sessionKey: string): boolean {
+    this.expireAdmissions();
+    const limit = this.deps.limitFor(userId);
+    return limit === UNLIMITED || this.holdingElsewhere(userId, sessionKey) < limit;
+  }
+
   /** Give back a reservation whose event never reached the gate (its send failed). */
   releaseHostTurn(sessionKey: string): void {
     const held = this.hostReservations.get(sessionKey);

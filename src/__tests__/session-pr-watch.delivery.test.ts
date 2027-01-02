@@ -48,6 +48,17 @@ describe('createSettledDelivery (#929)', () => {
     expect(h.injected).toHaveLength(1);
   });
 
+  it('says whether a message waits for a session, until it went in', async () => {
+    const h = harness('busy');
+    expect(h.d.waiting('s1')).toBe(false);
+    await h.d.deliver('s1', 'the result');
+    expect(h.d.waiting('s1')).toBe(true);
+    expect(h.d.waiting('s2')).toBe(false);
+    h.state.now = 'ready';
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.d.waiting('s1')).toBe(false);
+  });
+
   it('two messages: one per settle, in order', async () => {
     const h = harness('busy');
     await h.d.deliver('s1', 'first');

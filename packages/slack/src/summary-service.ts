@@ -234,10 +234,26 @@ export function steerAfterEs(session: object, pushedAt: ReadonlyArray<number | u
  * covers the turn. Drops the marker only; the TL;DR stays until the turn-end summary decides again.
  */
 export function releaseEsCard(session: object): void {
-  const s = session as { executiveSummary?: { tldr: string[]; at: number; source?: string } };
+  const s = session as {
+    executiveSummary?: { tldr: string[]; at: number; source?: string };
+    followUp?: SessionFollowUp;
+  };
   if (s.executiveSummary?.source !== 'es') return;
   const { tldr, at } = s.executiveSummary;
   s.executiveSummary = { tldr, at };
+  // Its verdict does not know the newer input either: nothing goes on for it, the next summary judges.
+  voidFollowUp(session);
+}
+
+/**
+ * The verdict is handled, and nothing goes on for it by itself: a turn starts and judges the work anew, or the turn that
+ * left it did not end well, or read newer input than it knows of. True when it was open.
+ */
+export function voidFollowUp(session: object): boolean {
+  const { followUp } = session as { followUp?: SessionFollowUp };
+  if (!followUp || followUp.handledAt !== undefined) return false;
+  followUp.handledAt = Date.now();
+  return true;
 }
 
 /** A TL;DR line that starts with ⚠️ (after any emphasis markers) — the unfinished-own-artifact signal (#829). */
@@ -265,26 +281,15 @@ export function followUpFromTldr(tldr: readonly string[]): { reason: string } | 
 }
 
 /**
- * #829 / #917 — the follow-up the last Executive Summary left: its ⚠️ reason and when it started (`at`, the idle clock
- * it floors). `askedAt` / `questionTurnId` — the host asked the follow-up question for this verdict
- * (`src/slack/follow-up-question.ts`); each new verdict drops them, so the next stop asks again.
+ * #829 — the follow-up the last Executive Summary left: its ⚠️ reason and when it started (`at`, the idle clock it
+ * floors). `by` — the user of the turn that left it. `handledAt` — nothing is to go on for it any more
+ * (`src/slack/follow-up-continue.ts`); each new verdict drops it, so the next stop goes on again.
  */
 export interface SessionFollowUp {
   reason: string;
   at: number;
-  askedAt?: number;
-  questionTurnId?: string;
-}
-
-type FollowUpListener = (session: { followUp?: SessionFollowUp }, previous: SessionFollowUp | undefined) => void;
-let followUpListener: FollowUpListener | undefined;
-
-/**
- * #917 — the host hears every verdict on a session's follow-up (set, kept, cleared), with what it was before: a new
- * verdict may ask the follow-up question, a cleared or changed one retracts the question it asked. One slot.
- */
-export function setFollowUpListener(fn: FollowUpListener | undefined): void {
-  followUpListener = fn;
+  by?: string;
+  handledAt?: number;
 }
 
 /**
@@ -292,40 +297,30 @@ export function setFollowUpListener(fn: FollowUpListener | undefined): void {
  * keeps its time (the idle clock it floors and the panel's announcement do not restart, so re-running es on an
  * unfinished artifact cannot push sleep out forever); a new reason starts at `at` and clears the sleep warnings sent on
  * the old clock (they named the old expiry, and a sent warning is not sent again until cleared). No ⚠️ line clears it.
- * #917 — every call is a new verdict: the same reason keeps its time but not its asked mark, so the host asks again.
+ * Every call is a new verdict: the same reason keeps its time but not its handled mark, so the host goes on again.
+ * `by` — the user of the turn the summary is of, from its writer: the session's own fields may name the next one already.
  */
-export function applyFollowUp(session: object, tldr: readonly string[], at: number): string | undefined {
+export function applyFollowUp(session: object, tldr: readonly string[], at: number, by?: string): string | undefined {
   const s = session as {
     followUp?: SessionFollowUp;
     lastWarningSentAt?: number;
     warningMessageTs?: string;
   };
-  const previous = s.followUp ? { ...s.followUp } : undefined;
+  const previous = s.followUp;
   const next = followUpFromTldr(tldr);
+  const speaker = by ? { by } : {};
   let posted: string | undefined;
   if (!next) {
     s.followUp = undefined;
   } else if (previous?.reason === next.reason) {
-    // A new verdict on the same follow-up: same clock, may be asked again. The question already asked for it stays
-    // bound (`questionTurnId`) — while it is open no second one is asked, and a later clear still takes it back.
-    s.followUp = {
-      reason: next.reason,
-      at: previous.at,
-      ...(previous.questionTurnId ? { questionTurnId: previous.questionTurnId } : {}),
-    };
+    // A new verdict on the same follow-up: same clock, not handled yet.
+    s.followUp = { reason: next.reason, at: previous.at, ...speaker };
   } else {
-    s.followUp = { reason: next.reason, at };
+    s.followUp = { reason: next.reason, at, ...speaker };
     // #881 D1 — the warning already posted named the old expiry: hand it back so the caller edits it.
     posted = s.warningMessageTs;
     s.lastWarningSentAt = undefined;
     s.warningMessageTs = undefined;
-  }
-  if (previous || s.followUp) {
-    try {
-      followUpListener?.(s, previous);
-    } catch (error) {
-      logger.warn('Follow-up listener failed', { error: (error as Error)?.message ?? String(error) });
-    }
   }
   return posted;
 }
@@ -551,7 +546,7 @@ export interface SummarySessionInfo {
   /**
    * #829 — the latest Executive Summary left an own issue/PR unfinished (its ⚠️ TL;DR line). Set and cleared only by
    * an Executive Summary (`displayOnThread`, or the model-run es through UPDATE_SESSION) — the next user input does
-   * not clear it. #917 — it waits on the user through the host's follow-up question, never on its own.
+   * not clear it. An open one goes on by itself (`src/slack/follow-up-continue.ts`); it never asks.
    */
   followUp?: SessionFollowUp;
   actionPanel?: {
@@ -831,7 +826,7 @@ export class SummaryService {
    *
    * Trace: S3, Section 3c
    */
-  displayOnThread(session: SummarySessionInfo, summaryText: string): void {
+  displayOnThread(session: SummarySessionInfo, summaryText: string, by?: string): void {
     // The surface is the channel-visible thread root, so it carries only the
     // TL;DR. The full ES goes inside the thread via `postInThread`.
     const { tldr, tldrSource } = parseExecutiveSummary(summaryText);
@@ -847,7 +842,7 @@ export class SummaryService {
       // #829 — a well-formed TL;DR decides whether the card waits on its user; a reply with none keeps the
       // previous verdict (a malformed summary is no evidence the work got finished).
       if (tldr.length > 0) {
-        const staleWarning = applyFollowUp(session, tldr, at);
+        const staleWarning = applyFollowUp(session, tldr, at, by);
         // #881 D1 — the host edits it, behind the same live-root gate as every lifecycle notice.
         if (staleWarning) {
           try {

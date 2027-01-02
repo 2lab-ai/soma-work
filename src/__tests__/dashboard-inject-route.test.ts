@@ -36,10 +36,18 @@ describe('injectedRouteContext', () => {
 
   it('an order of a project’s chat: started whatever else the person has open, with who let it in', () => {
     const order = { id: 'o-1', title: 'Paint it' };
-    expect(injectedRouteContext({ projectOrder: order }, 'U1', PLAIN_CARD)).toEqual({ userTaskSameWorkOk: true });
+    expect(injectedRouteContext({ projectOrder: order }, 'U1', PLAIN_CARD)).toEqual({
+      userTaskSameWorkOk: true,
+      personsOrder: true,
+    });
     expect(injectedRouteContext({ projectOrder: { ...order, letInBy: 'U2' } }, 'U1', PLAIN_CARD)).toEqual({
       userTaskSameWorkOk: true,
+      personsOrder: true,
       projectLetInBy: 'U2',
+    });
+    // One the chat gave by itself has no person's words in it.
+    expect(injectedRouteContext({ projectOrder: { ...order, own: true } }, 'U1', PLAIN_CARD)).toEqual({
+      userTaskSameWorkOk: true,
     });
   });
 

@@ -1041,8 +1041,9 @@ export class ClaudeHandler implements TurnSteeringPort {
     threadTs: string | undefined,
     tldr: readonly string[],
     receiptId?: string,
+    by?: string,
   ): boolean {
-    return this.sessionRegistry.setExecutiveSummary(channelId, threadTs, tldr, receiptId);
+    return this.sessionRegistry.setExecutiveSummary(channelId, threadTs, tldr, receiptId, by);
   }
 
   /** #846 — the host receipt the model-command server answers GET_SESSION with (`host`). */

@@ -253,6 +253,9 @@ describe('what does a cron job’s work stays apart from what does none', () => 
     const own = { cronJobId: 'j1', saidBy: 'U1' };
     expect(replayedOrigin({ saidBy: 'U1', routeContext: { cronJobId: 'j1' } })).toEqual(own);
     expect(replayedOrigin({ saidBy: 'U1' })).toEqual({ saidBy: 'U1' });
+    // … and which task it was meant for; a question it answered was closed as it came in.
+    expect(replayedOrigin({ meantFor: { task: 't1', question: 'q1' } } as object)).toEqual({ meantTask: 't1' });
+    expect(replayedOrigin({ routeContext: { othersWords: true } })).toEqual({ othersWords: true });
     expect(replayedOrigin({})).toEqual({});
   });
 
@@ -263,6 +266,15 @@ describe('what does a cron job’s work stays apart from what does none', () => 
     stashUserMessageDuringCompaction(s, { ...signed, ts: '1.5' }, '둘');
     stashUserMessageDuringCompaction(s, nobodys, '셋');
     expect(s.compactPendingDispatches?.map(({ text }) => text)).toEqual(['하나\n둘', '셋']);
+  });
+
+  it('nor are words meant for two tasks: the thread’s task may have changed in between', () => {
+    const s: CompactStateSession = {};
+    stashUserMessageDuringCompaction(s, { ...nobodys, meantTask: 't1' }, '하나');
+    stashUserMessageDuringCompaction(s, { ...nobodys, meantTask: 't2' }, '둘');
+    // … nor somebody else's words with the owner's.
+    stashUserMessageDuringCompaction(s, { ...nobodys, meantTask: 't2', othersWords: true }, '셋');
+    expect(s.compactPendingDispatches?.map(({ text }) => text)).toEqual(['하나', '둘', '셋']);
   });
 
   it('in the queue, and against the intercepted message', () => {

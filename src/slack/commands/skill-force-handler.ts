@@ -86,7 +86,8 @@ const CROSS_USER_MENTION_PATTERN = /\$<@([A-Z0-9]+)(?:\|[^>]*)?>:([\w-]+)/g;
  *
  * Token forms: `<@UID>` mention markup, a `@name` / bare display name, or a uid.
  */
-const SOFT_CROSS_USER_PATTERN = /(?:^|\s)(<@[A-Z0-9]+(?:\|[^>]*)?>|@?[\w.-]+):([a-z0-9][a-z0-9-]*)(?=\s|$|[.,!?)])/g;
+export const SOFT_CROSS_USER_PATTERN =
+  /(?:^|\s)(<@[A-Z0-9]+(?:\|[^>]*)?>|@?[\w.-]+):([a-z0-9][a-z0-9-]*)(?=\s|$|[.,!?)])/g;
 
 /** Slack id shape used to short-circuit a bare uid token to itself. */
 const UID_SHAPE = /^[UWB][A-Z0-9]{6,}$/;

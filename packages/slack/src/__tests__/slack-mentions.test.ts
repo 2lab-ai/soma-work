@@ -3,8 +3,8 @@
  * its todos, the Executive Summary's TL;DR on the thread head, the summary document posted in the thread, and the
  * thread head's title, current-task line, link titles and message text re-render that text, and every ping from
  * them notifies the same people again. The mirrors break each notifying sequence with a zero-width space and keep
- * every visible character; text without one is posted exactly as before. (The follow-up question card is covered
- * in src/slack/__tests__/follow-up-question.test.ts: it lives outside this package.)
+ * every visible character; text without one is posted exactly as before. (The notices of the automatic
+ * runs are covered in src/slack/__tests__/follow-up-continue.test.ts: they live outside this package.)
  */
 import { describe, expect, it, vi } from 'vitest';
 import { neutralizeSlackMentions as fromReleaseNotesPoster } from '../release-notes-poster';

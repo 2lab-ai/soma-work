@@ -44,6 +44,21 @@ export function userTaskSlotFree(userId: string | undefined, sessionKey: string)
   }
 }
 
+/** Whether work that just ran in this thread may go on in the slot it held (`UserTaskQueue.mayGoOn`); fails open. */
+export function userTaskMayGoOn(userId: string | undefined, sessionKey: string): boolean {
+  if (!active || !userId) return true;
+  try {
+    return active.queue.mayGoOn(userId, sessionKey);
+  } catch (error) {
+    logger.warn('User task queue: own-slot check failed — the work goes on', {
+      userId,
+      sessionKey,
+      error: (error as Error)?.message ?? String(error),
+    });
+    return true;
+  }
+}
+
 /** Reserve that slot as the host event is sent (`UserTaskQueue.reserveHostTurn`); fails open like the check. */
 export function reserveUserTaskHostTurn(userId: string | undefined, sessionKey: string): boolean {
   if (!active || !userId) return true;

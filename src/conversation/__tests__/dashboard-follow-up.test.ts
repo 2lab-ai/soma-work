@@ -11,9 +11,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * SSOT_2 (Z, 2026-11-04): "유저 입력대기는 반드시 최소한 질문 하나에 해당 질문에 1번은 추천 행동 2번 3번은
  * 대안행동 그리고 맨 마지막에는 직접입력하는 유저에게 질문이 있어야함."
  *
- * Server: a follow-up (`session.followUp`, from the summary's ⚠️ TL;DR line) no longer projects a card to `waiting`
- * on its own. The host asks the follow-up question (`src/slack/follow-up-question.ts`); that question is what puts
- * the card in NEEDS YOU, like any other question. A running session stays RUNNING.
+ * SSOT_3 (Z, 2026-12-31), on the question the host asked here: "이 조건은 그냥 자동으로 막힌 부분을 직접 해결해서 끝까지
+ * 진행하도록 항상 해줘 물어보지 말고".
+ *
+ * Server: a follow-up (`session.followUp`, from the summary's ⚠️ TL;DR line) does not project a card to `waiting` on
+ * its own: the host goes on with the work (`src/slack/follow-up-continue.ts`). A question the model asks for what only
+ * a person can decide puts the card in NEEDS YOU, like any other question. A running session stays RUNNING.
  * Client: a follow-up is no ask by itself — no summary line, no read-only row in 입력 필요.
  */
 
@@ -99,14 +102,26 @@ describe('server — the follow-up projects an idle card to NEEDS YOU', () => {
     expect(b.idle[0].waitingSince).toBeUndefined();
   });
 
-  it('the follow-up with its question open → waiting, and the card carries the question (#917)', async () => {
+  it('goes on by itself as soon as its owner has a free slot → RUNNING meanwhile, not done', async () => {
+    dashboard.setDashboardFollowupHandler({ view: () => undefined, act: vi.fn(), goesOn: () => true });
+    try {
+      const b = await board(new Map([['C1:t1', session({ followUp: FOLLOW_UP })]]));
+      expect(b.working).toHaveLength(1);
+      expect(b.idle).toHaveLength(0);
+      expect(dashboard.cardGoesOn('C1:t1')).toBe(true);
+    } finally {
+      dashboard.setDashboardFollowupHandler(null);
+    }
+  });
+
+  it('a follow-up with the model’s own question open → waiting, and the card carries the question (#917)', async () => {
     const question = {
       type: 'user_choices',
-      title: '⚠️ 후속 작업 필요 — 다음에 할 일을 골라 주세요',
+      title: '정책 결정',
       questions: [
         {
-          id: 'follow-up-next',
-          question: '후속 작업을 어떻게 할까요',
+          id: 'q1',
+          question: '환불 기한을 며칠로 할까요',
           choices: [
             { id: '1', label: 'a' },
             { id: '2', label: 'b' },
@@ -117,7 +132,7 @@ describe('server — the follow-up projects an idle card to NEEDS YOU', () => {
       ],
     };
     const live = session({
-      followUp: { ...FOLLOW_UP, askedAt: FOLLOW_UP.at + 1, questionTurnId: 'host:k:1' },
+      followUp: FOLLOW_UP,
       activityState: 'waiting',
       actionPanel: { pendingQuestion: question, waitingForChoice: true },
     });

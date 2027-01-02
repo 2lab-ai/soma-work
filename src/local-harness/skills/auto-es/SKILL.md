@@ -57,7 +57,7 @@ An **own artifact** is an issue, PR or document this session created (not one it
 Two things are never unfinished, so they never get a ⚠️ line or a follow-up block:
 
 - **A hand-off issue.** This is an issue the session filed to carry work outside the request it was asked to do, and the report names it as such ("follow-up", "후속"). For this session it is complete once it is filed and linked: its job here was to be recorded. List it in Status with the state you last saw (Open while it waits). There is no ⚠️ line and no follow-up block. If the user wants it done, they say so ("873 진행"), and that is a new request.
-- **What the user ended or declined.** The user may say "여기까지해", "stop here", "skip that" or "그건 생략". The step they declined, and anything that waits only on it, is not a blocker. Say it was skipped by the user's decision, on a plain line that quotes their words (skipped — user: "여기까지해"), so a reader can tell a real stop from a misread reply. Without this rule a finished session stays waiting (NEEDS YOU, 입력 대기) for work the user already let go.
+- **What the user ended or declined.** The user may say "여기까지해", "stop here", "skip that" or "그건 생략". The step they declined, and anything that waits only on it, is not a blocker. Say it was skipped by the user's decision, on a plain line that quotes their words (skipped — user: "여기까지해"), so a reader can tell a real stop from a misread reply. Without this rule the host goes on with work the user already let go.
 
 A hand-off issue is not a way out. The request's own deliverable stays unfinished until it is done, unless the user ended that very work: the PR that fixes what was asked, the issue it closes, the deploy it needs. An issue filed for the request's own remaining work is not a hand-off issue. It stays Open, it is unfinished, and it gets the ⚠️ line. Calling that work a follow-up does not complete it.
 
@@ -70,16 +70,23 @@ When **any** own artifact is unfinished, three things are mandatory — in Path 
    TL;DR stays 3 lines: outcome · ⚠️ blocker · next step. A line that starts with `⚠️` is reserved for this signal
    only — never use it for a risk, a flaky test or a note.
 2. **`⚠️ User follow-up required` as the very last section** — §Harness additions.
-3. **The user is asked — never left waiting without a question (#917).** A card is in **NEEDS YOU** (입력 대기)
-   only while a question is open; the ⚠️ line alone does not put it there. When the one who must act is an admin
-   (an approval, a privileged step), ask with `audience: 'admins'`, so the question is also a card on the
-   dashboard's 관리자 승인 screen, not only a Slack message (#1070). Path A: after §Card sync, end the turn
-   with `ASK_USER_QUESTION` about the unfinished artifact — choice 1 = the recommended next action, choices 2–3 =
-   alternatives (who acts, a workaround, stopping here). Do not add a "직접 입력" choice: the host adds direct input
-   as the last option itself. Path B (no tools), or a Path A turn that asked nothing: the host asks the follow-up
-   question itself (three next actions, 1 recommended, then direct input). Either question moves the card to NEEDS
-   YOU with the blocker in its description. The follow-up clears when the next Executive Summary's TL;DR has no ⚠️
-   line (the work got finished), or on `/new`; a question asked for it is then taken back.
+3. **Never ask whether or how to go on.** The answer is always the same: resolve the blocker and finish. After a turn
+   that ends with a ⚠️ line the host starts the next turn by itself and tells you to go on
+   (`[unfinished-work n]`); it asks the user nothing. So before you write the ⚠️ line, finish everything that does not
+   wait on a person, and for the part that does, ask for exactly that part:
+   - **A decision only a person can make** (a policy, a price, which of two designs) — `ASK_USER_QUESTION` with the
+     decision itself: choice 1 = your recommendation, the others = the real alternatives. "How should I proceed?",
+     "do it / skip it / stop here" and "shall I continue?" are not decisions. When an admin decides (an approval, a
+     privileged step), use `audience: 'admins'`, so it is also a card on the dashboard's 관리자 승인 screen (#1070).
+   - **An approval the action needs** (a merge, a deploy, a deletion) — ask for that approval by name. The host's
+     next turn approves nothing, and "go on by yourself" is not an approval either.
+   - **A step or an access only a person can give** — `instruct_user`.
+   While a question is open, or a required user task you handed over since the user last wrote, the host waits for the
+   person. Otherwise it goes on up to 2 times for the same ⚠️ reason (once while an older required user task is open)
+   and 10 times in all since the user last wrote; then it stops and says so in the thread. It goes on with the session
+   owner's own work only: when someone else wrote last, or the session is an environment user's, the thread is told that
+   work is left, and an epic's child reports it to its epic. A card is in **NEEDS YOU** (입력 대기) only while a question is open (#917). The follow-up
+   clears when the next Executive Summary's TL;DR has no ⚠️ line (the work got finished), or on `/new`.
 
 No unfinished own artifact → no ⚠️ line, no follow-up section. Never invent a blocker to look diligent, and never
 hide one to look done.
@@ -100,7 +107,7 @@ same turn:
      place. Then `{ action: "set_active", resourceType, url }` for the artifact the session is about now.
    - `title` — when the session still has a stand-in title or the work's subject changed (≤ 100 chars).
    - `executiveSummary: { tldr: [line1, line2, line3] }` — the same TL;DR lines the document opens with, ⚠️ line
-     included. This is what puts the TL;DR on the card and what keeps the card in NEEDS YOU.
+     included. This is what puts the TL;DR on the card, and the ⚠️ line is what makes the host go on with the work.
 3. `GET_SESSION` again with `{ waitForAckMs: 30000 }` — the server waits (up to 30 s) for the host to handle your
    write; the host can apply it ~20 s late (#881). Verify against `payload.host`, the host's receipt (#846): every own artifact is in
    `host.session` with the state you wrote, `host.tldr` is your TL;DR, and `host.followUp` is your ⚠️ reason when
@@ -136,7 +143,7 @@ same turn:
 
 The host's turn-end Executive Summary (Path B, `packages/slack/src/summary-service.ts`) is this skill run without tools: soma-work reads `reference/turn-end.md` at startup (`src/plugin/harness-skills.ts`) and appends it to the
 summary fork's prompt after the es mode template. The fork writes the document with the TL;DR envelope; the host does
-the card side itself — it puts the TL;DR on the card and derives the NEEDS YOU follow-up from the ⚠️ line. Links reach
+the card side itself — it puts the TL;DR on the card and goes on with the work the ⚠️ line names. Links reach
 the card from the session's own capture, so the document must still carry full URLs.
 
 In a turn where Path A already wrote the card (§Card sync), the host does not run its summary for that turn (#846):

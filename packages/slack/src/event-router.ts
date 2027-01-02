@@ -380,9 +380,10 @@ export const HOST_ONLY_EVENT_FIELDS = [
  * first turn onto — its owner's own, checked at the gate) and `mainFallback` (the line handing back a node card's request
  * when the card fell back to main, review round 2 of #1571) and (#1665) `cronRunsOnNode` (a cron job opted into the
  * node: its fire's new card follows the owner's default run location), `cronLetInBy` (who let a cron job work in a
- * project that is not its owner's), `projectLetInBy` (the same for what someone wrote in a project's chat) and (#1584)
- * `cronJobId` (the cron job whose work a turn does) and `cardWake` (the host's word that a card's own work goes on). A
- * Slack event never carries them; one that did is not trusted (review R1).
+ * project that is not its owner's), `projectLetInBy` (the same for what someone wrote in a project's chat),
+ * `personsOrder` (an order of that chat with a person's words in it) and (#1584) `cronJobId` (the cron job whose work a
+ * turn does) and `cardWake` (the host's word that a card's own work goes on). A Slack event never carries them; one that
+ * did is not trusted (review R1).
  */
 export const HOST_ONLY_ROUTE_FIELDS = [
   'adminModeInstruction',
@@ -392,6 +393,8 @@ export const HOST_ONLY_ROUTE_FIELDS = [
   'cronRunsOnNode',
   'cronLetInBy',
   'projectLetInBy',
+  'personsOrder',
+  'othersWords',
   'cronJobId',
   'cardWake',
 ] as const;
@@ -495,6 +498,10 @@ export class EventRouter {
       /** #1584 — the cron job whose work the parked turn does, and whose own words it has (`replayedOrigin`). */
       cronJobId?: string;
       saidBy?: string;
+      /** The task it was meant for, as it was parked. */
+      meantTask?: string;
+      /** Somebody else's words, as they were parked (`routeContext.othersWords`). */
+      othersWords?: boolean;
     },
     text: string,
     opts?: { compactRedispatch?: boolean },
@@ -512,6 +519,7 @@ export class EventRouter {
       // overflowed turn — a turn the gate already let through; the stash's admission binds it to those very words.
       ...(ctx.admittedReplay ? { admittedReplay: ctx.admittedReplay } : {}),
       ...(ctx.cronJobId ? { cronJobId: ctx.cronJobId } : {}),
+      ...(ctx.othersWords ? { othersWords: true } : {}),
     };
     const syntheticEvent = {
       type: 'message',
@@ -522,6 +530,7 @@ export class EventRouter {
       text,
       ...(Object.keys(routeContext).length > 0 ? { routeContext } : {}),
       ...(ctx.saidBy ? { saidBy: ctx.saidBy } : {}),
+      ...(ctx.meantTask ? { meantFor: { task: ctx.meantTask } } : {}),
       // #785: the dashboard send it was — its turn records the ref the panel replaces its copy by.
       ...(ctx.dashboardClientRef ? { dashboardClientRef: ctx.dashboardClientRef } : {}),
     } as unknown as MessageEvent;

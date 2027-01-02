@@ -55,6 +55,12 @@ describe('epic tree gate (#854)', () => {
     expect(two.g.refusal(epic, { child: kid('c3', false) as any })).toBeUndefined();
   });
 
+  it('G6 — over its cost limit an epic says so by itself: waiting changes nothing there', () => {
+    expect(gate().g.overCost(epic)).toBeUndefined();
+    expect(gate({ treeCostUsd: () => 50 }).g.overCost(epic)).toMatch(/cost limit/);
+    expect(gate({ treeCostUsd: () => 50 }).g.refusal(epic, {})).toMatch(/cost limit/);
+  });
+
   it('G2 — at most 30 starts per tree in 10 minutes; the window moves on', () => {
     const { g, advance } = gate({}, []);
     for (let i = 0; i < 30; i++) {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { App } from '@slack/bolt';
 import { showAside } from '@soma/common/display-lane';
+import { type DisplayLang, displayLangOf, runWithDisplayLang } from '@soma/common/i18n';
 import type { SafeguardHalt } from '@soma/common/safeguard';
 import {
   type AuthDecision,
@@ -33,7 +34,7 @@ import { OutputFlag } from '@soma/slack/output-flags';
 import { isLocalSlashCommand, shouldForwardAsLocalSlashCommand } from '@soma/slack/pipeline/local-slash-command';
 import { isAdmittedReplay } from '@soma/slack/replay-admission';
 import { buildSafeguardRefusalBlocks, decideSafeguardGate, safeguardRefusalNotice } from '@soma/slack/safeguard';
-import { markPersonStop, type ShutdownStamping } from '@soma/slack/session-manager';
+import { markPersonStop, type ShutdownStamping, stoppedByPersonSinceTurnStart } from '@soma/slack/session-manager';
 import { sayPostSwitches } from '@soma/slack/stream-processor';
 import { createThreadOutput } from '@soma/slack/thread-output';
 import { TurnTiming } from '@soma/slack/turn-timing';
@@ -89,6 +90,7 @@ import { routeReleaseNotes } from './release-notes-routes';
 import {
   cardNodeState,
   clearPendingCheckout,
+  hostTurnPlace,
   type NodeRunPlanner,
   pinNodePlacement,
   setNodeRunLine,
@@ -172,7 +174,25 @@ import { createForkExecutor } from './slack/create-fork-executor';
 import { DispatchAbortError, formatDispatchAbortMessage } from './slack/dispatch-abort';
 import { requestEnvSkillPermission } from './slack/env-skill-permission-request';
 import { mintEventTs } from './slack/event-ts';
-import { askFollowUpQuestion, consumeFollowUpVerdict, takeFollowUpQuestion } from './slack/follow-up-question';
+import {
+  FOLLOW_UP_TURN_ROUTE,
+  FOLLOW_UP_TURN_TEXT_PREFIX,
+  followUpTurnText,
+  goalSetAsideSince,
+  hasOpenVerdict,
+  isWord,
+  leftNotice,
+  nextStep,
+  noteRunStarted,
+  noteRunsEnded,
+  noteTurnFor,
+  noteUserWord,
+  type RunStep,
+  runNotice,
+  stopNotice,
+  stuckNotice,
+  takeVerdict,
+} from './slack/follow-up-continue';
 import { type FollowupReactionRole, FollowupReactionSurface, rolesForFollowupState } from './slack/followup-reactions';
 import {
   type FollowupReadRecordRow,
@@ -231,7 +251,7 @@ import {
 import { announceSessionNotice, recordSessionNotice } from './slack/session-notice';
 import { SessionOccupancy } from './slack/session-occupancy';
 import { SourceThreadNewTask } from './slack/source-thread-new-task';
-import { type SessionFollowUp, SummaryService, setFollowUpListener } from './slack/summary-service';
+import { releaseEsCard, SummaryService } from './slack/summary-service';
 import { SummaryTimer } from './slack/summary-timer';
 import { ToolFormatter } from './slack/tool-formatter';
 import { normalizeZInvocation, stripZPrefix } from './slack/z/normalize';
@@ -239,10 +259,18 @@ import { DmZRespond } from './slack/z/respond';
 import { isDmAllowedForNonAdmin } from './slack/z/whitelist';
 import { wakeableEpicEvents } from './task-turn/epic-plan';
 import { applySessionPlanTurn, isPlanPending } from './task-turn/task-plan';
+import { chainEndOf } from './task-turn/thread-handover';
 import { TodoManager } from './todo-manager';
 import { TurnNotifier } from './turn-notifier';
 import type { ConversationSession, SessionGoal, SessionGoalStall, SessionIncidentRequest } from './types';
 import { userSettingsStore } from './user-settings-store';
+import {
+  getActiveUserTaskQueue,
+  releaseUserTaskHostTurn,
+  reserveUserTaskHostTurn,
+  userTaskMayGoOn,
+  userTaskSlotFree,
+} from './user-task-queue/active';
 import type { UserTaskEntry } from './user-task-queue/ledger';
 import type { GateInput, RunningTask, UserTaskGatePort } from './user-task-queue/user-task-queue';
 import { getActiveWorkQueueHost } from './work-queue/host';
@@ -450,6 +478,16 @@ function ownerOriginatedTurn(event: MessageEvent): boolean {
   return route.cronFire === true || route.goalContinuation === true || route.autoResume === true;
 }
 
+/** Words pushed into a running turn, until the model read them or they came back. */
+interface SteeredInstruction {
+  text: string;
+  user?: string;
+  sentAt?: number;
+  clientRef?: string;
+  /** The message they came with: whose words they are ({@link SlackHandler.noteReadWords}). */
+  event?: MessageEvent;
+}
+
 /**
  * A queued follow-up waiting for a run to open its input (#956, #962): pushed
  * into that run when it reaches the model. `turnEpoch` is the generation of the
@@ -495,6 +533,16 @@ const NOT_RUN_KEEP_MS = 30 * 60_000;
  */
 interface NodeRequestHold {
   id?: string;
+}
+
+/** What an epic's tree says of a turn the host starts in the epic. */
+export interface EpicStarts {
+  /** Why none may start now, `final` when waiting does not change it. */
+  refusal(epic: ConversationSession): { reason: string; final: boolean } | undefined;
+  /** Count a start in the tree's window. */
+  record(epic: ConversationSession): void;
+  /** A wake is on its way to this epic, or comes for what its children reported: their results are in it. */
+  waking(sessionKey: string): boolean;
 }
 
 /**
@@ -647,7 +695,7 @@ export class SlackHandler {
    * a user turn (text + files, user media) once the SDK confirms the model read
    * it. Cleared with the files ({@link takeSteerFiles}) on every settlement path.
    */
-  private followupSteerInstructions?: Map<string, { text: string; user?: string; sentAt?: number; clientRef?: string }>;
+  private followupSteerInstructions?: Map<string, SteeredInstruction>;
   /** Seam for the user-turn record of a steered message (tests swap it). */
   private userMediaRecorder = { capture: captureUserMedia, record: recordUserTurn };
   /**
@@ -1267,8 +1315,6 @@ export class SlackHandler {
     this.claudeHandler.setHoldReleaseGate?.((sessionKey) => this.holdReleaseWanted(sessionKey));
     // Goal stall: a question whose round ended without an answer is retracted.
     setGoalStallRetiredListener((goal, stall, cause) => this.onGoalStallRetired(goal, stall, cause));
-    // #917 — every Executive Summary verdict on a follow-up: a new one may ask its question, a gone one retracts it.
-    setFollowUpListener((session, previous) => this.onFollowUpVerdict(session, previous));
 
     // The DM's buttons are answered by the action handler's instance (src/slack/actions); this one only sends it.
     const sourceThreadNewTask = new SourceThreadNewTask({
@@ -1316,6 +1362,8 @@ export class SlackHandler {
         admittedReplay?: string;
         cronJobId?: string;
         saidBy?: string;
+        meantTask?: string;
+        othersWords?: boolean;
       },
       text: string,
       opts?: { compactRedispatch?: boolean },
@@ -1623,7 +1671,8 @@ export class SlackHandler {
       runDrain: (sessionKey, settled) => {
         // A click's run that an auto-compact stop ended: the drain below carries it on.
         this.noteAutoCompactCut(sessionKey, settled);
-        return this.runFollowupDrainLoop(sessionKey).then((last) => {
+        const chain = settled && SlackHandler.didRun(settled.outcome) ? { ended: settled } : {};
+        return this.runFollowupDrainLoop(sessionKey, chain).then((last) => {
           // The other boundary a dispatcher run settles into (`Send now`,
           // Resume, Retry): an auto-compact stop — the click's own run, or the
           // drain's last — hands its work on here exactly as in `drainFollowups`.
@@ -1640,7 +1689,8 @@ export class SlackHandler {
           const final = last ?? settled;
           if (final) this.releaseDeferredGoalDriver(sessionKey, final);
           // #854 — and a chain end: a child whose queue a click drained tells its epic (review #872).
-          this.noteChainSettled(sessionKey, final?.outcome);
+          const end = chain.ended ?? final;
+          this.noteChainSettled(sessionKey, end?.outcome, end?.turnEpoch);
         });
       },
       handToLiveTurn: (sessionKey) => this.handQueuedFollowupsToLiveTurn(sessionKey),
@@ -1649,7 +1699,7 @@ export class SlackHandler {
         // #1305 — the click's run ended without a drain (not healthy): a stop
         // inside it is that run's own end, never a later run's.
         this.takeNestedAutoCompactStop(sessionKey, settled);
-        this.noteChainSettled(sessionKey, settled.outcome);
+        this.noteChainSettled(sessionKey, settled.outcome, settled.turnEpoch);
         // #891 — the click's run is over, so a driver it held for its slot (a
         // turn that left no text) is released here too: an error or a stall
         // opens no drain, but it must not leave the goal held (astra R2 on #892).
@@ -2084,13 +2134,19 @@ export class SlackHandler {
         continue;
       }
       started++;
-      void this.runFollowupDrainLoop(sessionKey)
+      const chain: { ended?: RunReport } = {};
+      void this.runFollowupDrainLoop(sessionKey, chain)
         .then((last) => {
           // #1305 — the last drained run's boundary: an auto-compact stop of it (or inside it) carries on.
           this.resumeIfAutoCompactStop(sessionKey, last, this.takeNestedAutoCompactStop(sessionKey, last));
           if (last) this.releaseDeferredGoalDriver(sessionKey, last);
           // Z 2026-12-18 — this drain's chain ended too (it reaches no `noteChainSettled`).
           this.closeChain(sessionKey);
+          if (!last || dispatcher.isBusy(sessionKey) || this.isOutrun(sessionKey, last.turnEpoch)) return;
+          const end = this.settleUnfinishedWork(sessionKey, (chain.ended ?? last).outcome);
+          // Who waits hears of this chain what they are owed, or what came of its work.
+          const owed = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey))?.endOwed === true;
+          if (owed || end !== last.outcome) this.tellChainEnd(sessionKey, end);
         })
         .catch((error) =>
           this.logger.error('Restart-cut follow-ups could not be drained', {
@@ -3628,10 +3684,8 @@ export class SlackHandler {
       // post-compaction replay of one — `routeContext.hostTurn`) and a maintenance turn
       // (`/compact`, forwarded to the SDK as a local slash command) are not. Only the user's word
       // answers an open question (below) or revises a waiting plan.
-      const userWord =
-        !event.synthetic &&
-        event.routeContext?.hostTurn !== true &&
-        !shouldForwardAsLocalSlashCommand(effectiveText.trim(), literalPrompt);
+      const maintenance = shouldForwardAsLocalSlashCommand(effectiveText.trim(), literalPrompt);
+      const userWord = !event.synthetic && event.routeContext?.hostTurn !== true && !maintenance;
 
       // #853 — plan mode on a Slack session: a new task opened with the plan switch starts a
       // drafting plan, and while the plan is not started every turn plans (the notice below; the
@@ -3824,8 +3878,15 @@ export class SlackHandler {
         // #948 — the person wrote: the goal's automatic resume is theirs to spend again.
         this.goalErrorResumeSpent?.delete(sessionResult.sessionKey);
       }
-      // #917 — the user acts now: the follow-up the last summary left is the next summary's to judge, not asked again.
-      if (userWord) consumeFollowUpVerdict(sessionResult.session, Date.now());
+      // An automatic run that was on its way here is over: this message's turn is the next one.
+      if (this.unfinishedRuns.get(sessionResult.sessionKey) !== event.ts) {
+        this.unfinishedRuns.delete(sessionResult.sessionKey);
+      }
+      // Whose work it is from here, and a person's word starts the count of automatic runs again
+      // (`follow-up-continue.ts`) — not an SDK command they typed (`compact --yes` becomes one).
+      const typed = (event.text ?? '').trim();
+      const command = CommandParser.isCompactCommand(typed) || shouldForwardAsLocalSlashCommand(typed);
+      if (literalPrompt || !command) noteTurnFor(sessionResult.session, event, Date.now());
 
       this.show('header', () => this.threadPanel?.create(sessionResult.session, sessionResult.sessionKey));
 
@@ -3855,7 +3916,14 @@ export class SlackHandler {
       // was being prepared — before its controller existed, so the stop had nothing to abort (the customer dev host, 2026-11-23:
       // three dashboard stops during a restart resume, the turns ran minutes later anyway). The stop wins.
       const preparedSession = sessionResult.session as ConversationSession;
-      if (this.stoppedWhilePreparing(preparedSession, preparingSinceStop)) {
+      // Nor does an automatic run that was parked behind a compaction when they stopped it.
+      // A stop is known to the millisecond, the run's own number beyond it. A goal they paused meanwhile is one too.
+      const sentAt = Math.floor(Number(event.ts) * 1000);
+      const stoppedRun =
+        event.routeContext?.hostTurn === true &&
+        !!event.text?.startsWith(FOLLOW_UP_TURN_TEXT_PREFIX) &&
+        ((preparedSession.lastPersonStopAtMs ?? 0) >= sentAt || goalSetAsideSince(preparedSession, sentAt));
+      if (stoppedRun || this.stoppedWhilePreparing(preparedSession, preparingSinceStop)) {
         this.requestCoordinator.removeController(sessionResult.sessionKey, sessionResult.abortController);
         this.releaseStoppedPreparation(sessionResult.sessionKey, preparedSession);
         this.mark(channel, ts, { off: 'brain' });
@@ -5153,6 +5221,8 @@ export class SlackHandler {
     const sessionKey = this.resolveFollowupSessionKey(event);
     this.logger.info('A message whose task, answer or question has passed was not taken', { sessionKey, ts: event.ts });
     noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
+    // Nobody said the host's own words: there is nobody to tell.
+    if (event.routeContext?.hostTurn) return;
     await this.slackApi
       .postSystemMessage(event.channel, '_이 작업이 그사이 다른 것을 기다리게 되어 위의 지시는 전하지 않았습니다._', {
         threadTs: event.thread_ts,
@@ -7146,6 +7216,7 @@ export class SlackHandler {
         sentAt: slackTsMs(event.ts),
         // #785: a dashboard send steered into the running turn is still that send.
         ...(isClientRef(event.dashboardClientRef) ? { clientRef: event.dashboardClientRef } : {}),
+        event,
       });
       (this.followupSteerUuids ??= new Map()).set(item.id, steered.uuid);
       // The run this push went into — the one whose read it will be (06 §6.12), whichever run holds the slot later.
@@ -8262,6 +8333,15 @@ export class SlackHandler {
   }
 
   /**
+   * The model read words that were typed into its turn: whose work it is from here, and, for a person's word, the automatic
+   * runs count anew (`follow-up-continue.ts`). Not as they are sent: they may be withdrawn unread.
+   */
+  private noteReadWords(sessionKey: string, instruction: SteeredInstruction | undefined): void {
+    const session = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
+    if (session && instruction?.event) noteTurnFor(session, instruction.event, Date.now());
+  }
+
+  /**
    * The model read a steered message while its turn still works (`read`):
    * record it as the user turn it is — its files copied — and keep the temp
    * files, which that turn opens from the paths its prompt carries. Noted as
@@ -8273,6 +8353,10 @@ export class SlackHandler {
   private async recordReadSteer(sessionKey: string, queueKey: string, uuid: string, turnEpoch?: number): Promise<void> {
     const instruction = this.followupSteerInstructions?.get(uuid);
     this.followupSteerInstructions?.delete(uuid);
+    this.noteReadWords(sessionKey, instruction);
+    // A card the turn wrote before this does not know of these words, whenever they were sent: the turn's end judges anew.
+    const reading = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
+    if (reading && instruction) releaseEsCard(reading);
     // Whose read it is: the run that reported it. The slot is only the fallback —
     // a `Send now` puts the next run there while the reading one is still ending.
     const slotKey = this.boundFollowupSlot(sessionKey) ?? sessionKey;
@@ -8333,6 +8417,7 @@ export class SlackHandler {
     // Recorded at its read already ({@link recordReadSteer}): that write may still be copying the files.
     const recording = this.followupReadSteers?.get(uuid)?.recording;
     const files = this.takeSteerFiles(uuid);
+    this.noteReadWords(sessionKey, instruction);
     await recording;
     if (instruction) await this.recordSteeredInstruction(sessionKey, instruction, files);
     // Not confirmed yet (06 §6.12): the executor can still turn this result into a retry that opens them.
@@ -8352,7 +8437,7 @@ export class SlackHandler {
    */
   private recordSteeredInstruction(
     sessionKey: string,
-    instruction: { text: string; user?: string; sentAt?: number; clientRef?: string },
+    instruction: SteeredInstruction,
     files: ProcessedFile[],
   ): Promise<void> {
     const before = this.steerRecordingTails.get(sessionKey) ?? Promise.resolve();
@@ -8369,7 +8454,7 @@ export class SlackHandler {
 
   private async writeSteeredInstruction(
     sessionKey: string,
-    instruction: { text: string; user?: string; sentAt?: number; clientRef?: string },
+    instruction: SteeredInstruction,
     files: ProcessedFile[],
     before: Promise<void>,
   ): Promise<void> {
@@ -8854,6 +8939,7 @@ export class SlackHandler {
    * the loop; none of them is retried here (A16).
    */
   private async drainFollowups(sessionKey: string, report: RunReport): Promise<void> {
+    this.noteRan(sessionKey, report.outcome, report.turnEpoch);
     // Before anything else can dispatch: the run after an auto-compact stop carries it on.
     this.noteAutoCompactCut(sessionKey, report);
     // BEFORE the boundary check, not inside it: a turn that ends unhealthy is
@@ -8870,20 +8956,23 @@ export class SlackHandler {
     // request handed back so, and only with the planner (review round 3, fable P2: with a switch off, golden).
     const handedWaits =
       !!this.nodeRunPlanner && this.userTaskQueue?.handedToMain?.(this.nodeRunKeys(sessionKey)) === true;
-    const last = report.canDrain && !handedWaits ? await this.runFollowupDrainLoop(sessionKey) : undefined;
+    // What the chain came to: its last run, not a message that was refused behind it.
+    const chain = SlackHandler.didRun(report.outcome) ? { ended: report } : {};
+    const last = report.canDrain && !handedWaits ? await this.runFollowupDrainLoop(sessionKey, chain) : undefined;
     const final = last ?? report;
+    const end = chain.ended ?? final;
     // Read AFTER the drain: a stop inside a run the drain started belongs to
     // that run, and only the boundary of the run that held the slot takes it.
     this.resumeIfAutoCompactStop(sessionKey, final, this.takeNestedAutoCompactStop(sessionKey, final));
     this.releaseDeferredGoalDriver(sessionKey, final);
-    this.noteChainSettled(sessionKey, final.outcome);
+    this.noteChainSettled(sessionKey, end.outcome, end.turnEpoch);
   }
 
   /**
    * #854 — a chain end, at either boundary a run settles into (`drainFollowups`, and the drain a
    * `Send now` / Resume / Retry click runs): heard only when nothing of the chain is in flight.
    */
-  private noteChainSettled(sessionKey: string, settled: RunReport['outcome'] | undefined): void {
+  private noteChainSettled(sessionKey: string, settled: RunReport['outcome'] | undefined, turnEpoch?: number): void {
     this.ranChains.delete(sessionKey);
     const outcome = this.idleChains.delete(sessionKey) ? undefined : settled;
     this.closeChain(sessionKey);
@@ -8895,14 +8984,57 @@ export class SlackHandler {
         this.logger.warn('User task queue release hook raised', { error: (error as Error)?.message ?? String(error) });
       }
     }
-    // #917 — the chain is over: a follow-up its Executive Summary left is asked now. A session with an active goal
-    // waits for its loop instead (it continues, or asks; `onRunSettled` hands the rest back here).
-    if (outcome && !this.followupDispatcher?.isBusy(sessionKey)) {
-      void this.askFollowUpQuestion(sessionKey, { notWithActiveGoal: true });
+    this.noteRan(sessionKey, settled, turnEpoch);
+    if (!outcome || this.followupDispatcher?.isBusy(sessionKey) || this.isOutrun(sessionKey, turnEpoch)) return;
+    // The chain is over: work its Executive Summary left unfinished goes on at once, in the slot it just held — then this
+    // is no end for whoever waits for the work, but they hear that the chain is over: an epic's wake is done with it, and
+    // a project's chat has nothing to catch up on after a restart.
+    this.tellChainEnd(sessionKey, this.settleUnfinishedWork(sessionKey, outcome));
+  }
+
+  /** The newest run of each slot that ended, by its number ({@link isOutrun}). */
+  private readonly newestRun = new Map<string, number>();
+
+  /** Whether anything ran for this report: a message that was refused is given a number too. */
+  private static didRun(outcome: RunReport['outcome'] | undefined): boolean {
+    return !!outcome && (outcome.result !== 'blocked' || chainEndOf(outcome) !== undefined);
+  }
+
+  /** A run ended: it came after the ones before it. */
+  private noteRan(slotKey: string, outcome: RunReport['outcome'] | undefined, turnEpoch: number | undefined): void {
+    if (turnEpoch === undefined || !SlackHandler.didRun(outcome)) return;
+    const key = this.canonicalFollowupKey(slotKey);
+    this.newestRun.set(key, Math.max(turnEpoch, this.newestRun.get(key) ?? 0));
+  }
+
+  /** A newer run came after this one while its end was written up: what it says is not of the work as it is now. */
+  private isOutrun(slotKey: string, turnEpoch: number | undefined): boolean {
+    return turnEpoch !== undefined && turnEpoch < (this.newestRun.get(this.canonicalFollowupKey(slotKey)) ?? 0);
+  }
+
+  /** A chain that is over while its work goes on: `chainEndOf` reads no end in it. */
+  private static readonly WORK_GOES_ON: RunReport['outcome'] = { result: 'blocked', reason: 'unfinished work goes on' };
+
+  /**
+   * The sessions whose last chain was told so, until their work has an end ({@link tellOwedEnds}). Saved
+   * (`session.endOwed`): a restart does not change that the end is still to come.
+   */
+  private readonly endsOwed = new Set<string>();
+
+  private tellChainEnd(sessionKey: string, outcome: RunReport['outcome']): void {
+    const key = this.canonicalFollowupKey(sessionKey);
+    const goesOn = outcome === SlackHandler.WORK_GOES_ON;
+    if (goesOn || chainEndOf(outcome)) {
+      if (goesOn) this.endsOwed.add(key);
+      else this.endsOwed.delete(key);
+      const session = this.claudeHandler.getSessionByKey?.(key);
+      if (session && goesOn !== (session.endOwed === true)) {
+        session.endOwed = goesOn || undefined;
+        this.claudeHandler.saveSessions?.();
+      }
     }
-    if (!outcome || !this.chainSettledListener || this.followupDispatcher?.isBusy(sessionKey)) return;
     try {
-      this.chainSettledListener(sessionKey, outcome);
+      this.chainSettledListener?.(sessionKey, outcome);
     } catch (error) {
       this.logger.warn('Chain-settled listener raised', {
         sessionKey,
@@ -9041,10 +9173,13 @@ export class SlackHandler {
     // A person's stop (dashboard 중지, `!`) — not a shutdown, not a close — is the one a restart and a turn still
     // being prepared must honour (Z 2026-11-23).
     if (reason === 'user-stop') {
+      const key = this.canonicalFollowupKey(sessionKey);
       // When, and which work it stopped — a restart does not resume it until new work begins
       // (`stoppedByPersonSinceTurnStart`).
       markPersonStop(session, now);
       this.personStopOrder.set(session, ++this.personStopCount);
+      // … and on the work its last summary left: nothing goes on for it, also when the bot dies before the next save.
+      this.closeVerdict(session);
       // The stop is the last word on an armed error auto-retry too (one may wait a day for its node) — dropped now, not
       // when it comes due: a turn the person starts meanwhile clears the mark above. The goal it carried stops with it.
       if (session.pendingRetryAt !== undefined) {
@@ -9250,7 +9385,10 @@ export class SlackHandler {
    * the action handlers use after a `Send now` / `Resume` — they never re-enter
    * the dispatcher themselves.
    */
-  private async runFollowupDrainLoop(sessionKey: string): Promise<RunReport | undefined> {
+  private async runFollowupDrainLoop(
+    sessionKey: string,
+    chain: { ended?: RunReport } = {},
+  ): Promise<RunReport | undefined> {
     // The other admission point: a drain is exactly the thing that would run a
     // restored item nobody reconciled.
     this.warnIfReconcileSkipped();
@@ -9279,6 +9417,8 @@ export class SlackHandler {
       this.retireNestedAutoCompactStopsBefore(sessionKey, drained.run.turnEpoch);
       const drainedItemId = drained.run.itemId;
       last = await drained.run.settled;
+      this.noteRan(sessionKey, last.outcome, last.turnEpoch);
+      if (SlackHandler.didRun(last.outcome)) chain.ended = last;
       // An auto-compact stop opens the boundary (`canDrain`): the next item this
       // loop drains carries the cut conversation on.
       this.noteAutoCompactCut(sessionKey, last);
@@ -11615,35 +11755,407 @@ export class SlackHandler {
   }
 
   /**
-   * #917 — the session waits on its user only through a question: when its last Executive Summary left a ⚠️
-   * follow-up and nothing else will act or ask, the host asks the follow-up question (three next actions, 1
-   * recommended, then 직접 입력) through the same surface as the goal stall's. Once per verdict; never throws.
+   * A chain ended: unfinished work of it goes on, or — after a turn that failed or was stopped, an automatic run too — is
+   * left alone: such a turn has its own retry, or its person. Where no turn ran (a refused message), or one asks, the
+   * verdict stays as it is, and the next look tries again within the limits.
+   *
+   * Returns the chain's end as whoever waits for the work is to hear it: none while the work goes on
+   * ({@link WORK_GOES_ON}), and where it was left unfinished no success.
    */
-  async askFollowUpQuestion(sessionKey: string, opts: { notWithActiveGoal?: boolean } = {}): Promise<void> {
-    if (this.isShuttingDown()) return;
+  private settleUnfinishedWork(slotKey: string, reported: RunReport['outcome']): RunReport['outcome'] {
+    const sessionKey = this.canonicalFollowupKey(slotKey);
+    const run = this.unfinishedRuns.delete(sessionKey);
+    // Until now its card stood in RUNNING.
+    if (run) this.claudeHandler.broadcastSessionUpdate?.();
+    const session = this.claudeHandler.getSessionByKey?.(sessionKey);
+    if (!session) return reported;
+    const outcome = SlackHandler.outcomeOfWork(session, reported, run);
+    const end = chainEndOf(outcome)?.outcome;
+    if (SlackHandler.isGoalResumeFailure(outcome) || end === 'failed' || end === 'cancelled')
+      this.closeVerdict(session);
+    if (end !== 'completed' || !hasOpenVerdict(session)) return outcome;
+    const next = this.goOnUnfinished(sessionKey, { ownSlot: true });
+    // Its card stands in RUNNING from here, also while it waits for a slot: a change of column needs the whole board.
+    if (next === 'goes-on') this.claudeHandler.broadcastSessionUpdate?.();
+    return next === 'held' ? outcome : next === 'goes-on' ? SlackHandler.WORK_GOES_ON : next;
+  }
+
+  /**
+   * What came of the work of a run that is reported `safe`: that also names a turn that ended on an SDK error which did
+   * not throw (max turns), and a compaction whose replay, run from its teardown, was stopped by a person. `run`: an
+   * automatic run, which did not do the work when its answer was cut off, or when all that came after it was a compaction.
+   */
+  private static outcomeOfWork(
+    session: ConversationSession,
+    reported: RunReport['outcome'],
+    run: boolean,
+  ): RunReport['outcome'] {
+    if (reported.result !== 'safe') return reported;
+    if (session.lastTurnError) return { result: 'error', reason: session.lastTurnError.text };
+    if (run && session.turnEndedWell === false) return { result: 'error', reason: 'its answer was cut off' };
+    return stoppedByPersonSinceTurnStart(session) ? { result: 'interrupted', reason: 'user-stop' } : reported;
+  }
+
+  /** Nothing goes on for what the last summary left unfinished: saved, and drawn on the board. */
+  private closeVerdict(session: ConversationSession): void {
+    if (!takeVerdict(session)) return;
+    this.claudeHandler.saveSessions?.();
+    this.claudeHandler.broadcastSessionUpdate?.();
+  }
+
+  /**
+   * The last Executive Summary left work of this session unfinished (a ⚠️ line) and nothing else will act or ask: the
+   * host starts the next turn itself — resolve the blocker and finish — instead of asking the user what to do next
+   * (`src/slack/follow-up-continue.ts`: what the turn says, what holds it, and when the runs end).
+   *
+   * `ownSlot` — right at the end of the work's own chain: it goes on in the slot it held, as a goal's next turn does.
+   * Without it (the host's summary comes minutes later, a goal ended), or when that chain ran beside its owner's limit (a
+   * host's wake), the run takes a free slot of theirs, and while there is none the verdict just stays open for the next
+   * look ({@link startUnfinishedWorkSweep}). Never throws.
+   */
+  continueUnfinishedWork(sessionKey: string): void {
+    const next = this.goOnUnfinished(sessionKey);
+    if (next !== 'held' && next !== 'goes-on') this.tellChainEnd(sessionKey, next);
+  }
+
+  /**
+   * {@link continueUnfinishedWork}, and what came of it: the work goes on — now, once there is room for it, or with what
+   * else acts next; it is left unfinished, to a person too (how whoever waits for it hears that, from the chain's end);
+   * or it is `held` — nothing is unfinished, or the card is out of play.
+   */
+  private goOnUnfinished(
+    sessionKey: string,
+    opts: { ownSlot?: boolean } = {},
+  ): 'goes-on' | 'held' | RunReport['outcome'] {
     try {
-      // A session with an active goal is asked by its loop's run end (`onRunSettled`), never beside the loop.
-      if (opts.notWithActiveGoal && this.claudeHandler.getSessionByKey(sessionKey)?.goal?.status === 'active') return;
-      await askFollowUpQuestion(sessionKey, {
-        getSession: (key) => this.claudeHandler.getSessionByKey(key),
-        // A running turn, or the goal loop about to act (a queued run, a continuation not yet holding the slot), or
-        // the session waits on the host — its work-queue entry waits, or an environment hand-off it asked for runs
-        // (.prd/36 D8): the next actor is the host, not the user — no follow-up question.
-        isRequestActive: (key) =>
-          this.requestCoordinator.isRequestActive(key) ||
-          this.goalLoopActing?.(key) === true ||
-          this.sessionWaitsOnHost(key),
-        ask: (key, question, opts) => this.streamExecutor.askUserQuestionFromHost(key, question, opts),
-        retract: (key, turnId) => this.streamExecutor.retractHostQuestion(key, turnId),
-        save: () => this.claudeHandler.saveSessions(),
-        now: () => Date.now(),
+      const session = this.claudeHandler.getSessionByKey(sessionKey);
+      if (!session?.channelId || !session.threadTs || !hasOpenVerdict(session)) return 'held';
+      const step = this.nextStepOf(sessionKey, session);
+      if (!step) return 'held';
+      if ('wait' in step) return 'goes-on';
+      const unfinished = (reason: string): RunReport['outcome'] => ({
+        result: 'error',
+        reason: `left unfinished: ${reason}`,
       });
+      const left = (reason: string): RunReport['outcome'] => {
+        this.closeVerdict(session);
+        return unfinished(reason);
+      };
+      if ('leave' in step) {
+        // The verdict stays open: once the person's part is settled without a turn, the work goes on.
+        if (step.leave === 'person') {
+          return opts.ownSlot || this.endsOwed.has(sessionKey) ? unfinished(step.reason) : 'held';
+        }
+      }
+      // A session with an active goal goes on by its loop, which starts once the chain end is over.
+      if (opts.ownSlot && session.goal?.status === 'active') return 'goes-on';
+      // The next start finds the verdict open.
+      if (this.isShuttingDown()) return 'goes-on';
+      if ('leave' in step) {
+        // An epic hears it from the chain's end.
+        if (step.leave === 'other') this.tellUnfinishedWork(sessionKey, (lang) => leftNotice(lang, step.reason));
+        return left(step.reason);
+      }
+      if ('stop' in step) {
+        if (noteRunsEnded(session, step)) this.tellUnfinishedWork(sessionKey, (lang) => stopNotice(lang, step));
+        this.claudeHandler.saveSessions();
+        this.claudeHandler.broadcastSessionUpdate?.();
+        return { result: 'error', reason: `left unfinished after ${step.runs} automatic runs: ${step.reason}` };
+      }
+      const place = hostTurnPlace(session);
+      const refused = session.kind === 'epic' ? this.epicStarts?.refusal(session) : undefined;
+      if (refused?.final) {
+        const reason = `${step.reason} (${refused.reason})`;
+        this.tellUnfinishedWork(sessionKey, (lang) => leftNotice(lang, reason));
+        return left(reason);
+      }
+      if (place === 'wait' && cardNodeState(session) === 'removed') {
+        this.tellUnfinishedWork(sessionKey, (lang) => stuckNotice(lang, step.reason));
+        return left(`${step.reason} (its owner removed the card's node)`);
+      }
+      if (refused || place === 'wait' || !this.isHostTurnFree(session.channelId, session.threadTs)) return 'goes-on';
+      const ownSlot = opts.ownSlot === true && userTaskMayGoOn(session.ownerId, sessionKey);
+      const needsSlot = place === 'main' && !ownSlot;
+      if (needsSlot && !userTaskSlotFree(session.ownerId, sessionKey)) return 'goes-on';
+      void this.startUnfinishedWork(sessionKey, session, step, needsSlot);
     } catch (error) {
-      this.logger.warn('Asking the follow-up question failed', {
+      this.logger.warn('Going on with unfinished work failed — the next look tries again', {
         sessionKey,
         error: (error as Error)?.message ?? String(error),
       });
     }
+    return 'goes-on';
+  }
+
+  /** An epic's limits on the turns the host starts in it, and a wake on its way to it (`src/task-turn/epic-slack.ts`). */
+  setEpicStarts(port: EpicStarts | undefined): void {
+    this.epicStarts = port;
+  }
+  private epicStarts?: EpicStarts;
+
+  /** The automatic runs whose chain has not ended, by session: the message's ts. */
+  private readonly unfinishedRuns = new Map<string, string>();
+
+  /** Send the run, and say so. What comes of it is settled at the end of its chain ({@link settleUnfinishedWork}). */
+  private async startUnfinishedWork(
+    sessionKey: string,
+    session: ConversationSession,
+    step: RunStep,
+    needsSlot: boolean,
+  ): Promise<void> {
+    const { channelId: channel, threadTs = '' } = session;
+    const ts = mintEventTs();
+    this.unfinishedRuns.set(sessionKey, ts);
+    try {
+      // In the tick that found the slot free: nothing took it in between.
+      if (needsSlot) reserveUserTaskHostTurn(session.ownerId, sessionKey);
+      if (session.kind === 'epic') this.epicStarts?.record(session);
+      noteRunStarted(session, step);
+      this.claudeHandler.saveSessions();
+      this.tellUnfinishedWork(sessionKey, (lang) => runNotice(lang, step), { progress: true });
+      const event = {
+        type: 'message',
+        user: session.ownerId,
+        channel,
+        thread_ts: threadTs,
+        ts,
+        text: followUpTurnText(step),
+        synthetic: true,
+        skipDispatch: true,
+        // Closed meanwhile, its thread gets no new task for it.
+        ...(session.taskId ? { meantFor: { task: session.taskId } } : {}),
+        routeContext: { ...FOLLOW_UP_TURN_ROUTE, ...(needsSlot ? { userTaskReady: true } : {}) },
+      };
+      await this.handleMessage(event as unknown as MessageEvent, this.threadSay(channel, threadTs));
+    } catch (error) {
+      this.logger.warn('Going on with unfinished work: the turn failed', {
+        sessionKey,
+        error: (error as Error)?.message ?? String(error),
+      });
+    } finally {
+      // No chain of it ended: it was dropped on its way. Its verdict is still open, and so the next look tries again.
+      if (this.unfinishedRuns.get(sessionKey) === ts) {
+        this.unfinishedRuns.delete(sessionKey);
+        if (needsSlot) releaseUserTaskHostTurn(sessionKey);
+      }
+    }
+  }
+
+  /**
+   * Look every few seconds for verdicts nothing started a run for: the host's own summary (it comes minutes after the
+   * turn), a session whose owner had no free slot, a run that never began, a clean restart. `recovering`: the boot still
+   * resumes what the restart cut (it posts in many threads, one after the other) — what it is about to resume is left to
+   * it, the rest need not wait. Returns its stop.
+   */
+  startUnfinishedWorkSweep(everyMs = 5_000, recovering: () => boolean = () => false): () => void {
+    const cut = this.resumedByBoot();
+    const cutTurns = this.cutTurns();
+    for (const [key, session] of this.claudeHandler.getSessionRegistry().getAllSessions()) {
+      // Of a turn that was cut the boot itself tells the end, or the turn that resumes it.
+      if (session.endOwed && !cutTurns.has(key)) this.endsOwed.add(key);
+    }
+    const look = () => {
+      this.sweepUnfinishedWork(recovering() ? cut : undefined);
+      this.tellOwedEnds();
+    };
+    const timer = setInterval(look, everyMs);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }
+
+  /** The sessions whose turn the last stop of the bot cut. A clean stop leaves a record of every session, idle ones too. */
+  private cutTurns(): ReadonlySet<string> {
+    const records = this.claudeHandler.getCrashRecoveredSessions?.() ?? [];
+    const cut = records.filter((r) => r.shouldAutoResume || r.resumeHeld || (r.activityState || 'idle') !== 'idle');
+    return new Set(cut.map((each) => each.sessionKey));
+  }
+
+  /** … and those whose turn the boot resumes. */
+  private resumedByBoot(): ReadonlySet<string> {
+    const cut = this.claudeHandler.getCrashRecoveredSessions?.() ?? [];
+    return new Set(cut.filter((each) => each.shouldAutoResume).map((each) => each.sessionKey));
+  }
+
+  private sweepUnfinishedWork(cut: ReadonlySet<string> | undefined): void {
+    for (const [key, session] of this.claudeHandler.getSessionRegistry().getAllSessions()) {
+      if (!hasOpenVerdict(session)) continue;
+      if (cut && (cut.has(key) || session.goal?.status === 'active' || session.pendingRetryAt !== undefined)) continue;
+      // Between two runs of a chain nothing holds the slot for a moment; its end looks itself.
+      if (!this.isChainOpen(key)) this.continueUnfinishedWork(key);
+    }
+  }
+
+  /** The ends of work that was to go on and no longer is: a person stopped it, or began the conversation anew. */
+  private tellOwedEnds(): void {
+    for (const key of this.endsOwed) {
+      try {
+        const session = this.claudeHandler.getSessionByKey(key);
+        if (this.isChainOpen(key) || (session && (this.hostActsOn(key) || this.nextStepOf(key, session)))) continue;
+        this.tellChainEnd(key, { result: 'interrupted', reason: 'user-stop' });
+      } catch (error) {
+        this.logger.warn('The end of unfinished work was not told — the next look tries again', {
+          sessionKey: key,
+          error: (error as Error)?.message ?? String(error),
+        });
+      }
+    }
+  }
+
+  /** The work goes on without anyone, now or as soon as its owner has a free slot: the board shows it as running. */
+  unfinishedWorkGoesOn(sessionKey: string): boolean {
+    if (this.unfinishedRuns.has(sessionKey)) return true;
+    const session = this.claudeHandler.getSessionByKey?.(sessionKey);
+    if (!session || !hasOpenVerdict(session)) return false;
+    try {
+      const step = this.nextStepOf(sessionKey, session);
+      // A CI or hand-off result on its way in waits for a slot as a run does, and nothing else on the card says so.
+      return !!step && ('run' in step || ('wait' in step && this.hostResultWaits?.(sessionKey) === true));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * A running turn, or a message that waits to run here (a person's goes first, and takes the verdict), or the goal loop
+   * about to act (a queued run, a continuation not yet holding the slot), or the session waits on the host — its
+   * work-queue entry waits or its turn there is being announced, an environment hand-off it asked for runs (.prd/36 D8)
+   * or its result is on its way here, or its epic work: a child still works, asks or waits for its turn, or its end
+   * waits to wake the epic. Something else is the next actor already.
+   */
+  private hostActsOn(sessionKey: string): boolean {
+    return (
+      this.requestCoordinator.isRequestActive(sessionKey) ||
+      this.isFollowupTurnBusy(sessionKey) ||
+      this.unfinishedRuns.has(sessionKey) ||
+      this.messageWaits(sessionKey) ||
+      this.goalLoopActing?.(sessionKey) === true ||
+      this.sessionWaitsOnHost(sessionKey) ||
+      this.hostResultWaits?.(sessionKey) === true ||
+      this.workQueueWakes(sessionKey) ||
+      this.epicChildrenAct(sessionKey)
+    );
+  }
+
+  /** Whether the result of a hand-off waits to go into the session (wired in index.ts: `envSkillDelivery`). */
+  setHostResultProbe(fn: ((sessionKey: string) => boolean) | undefined): void {
+    this.hostResultWaits = fn;
+  }
+  private hostResultWaits?: (sessionKey: string) => boolean;
+
+  private workQueueWakes(sessionKey: string): boolean {
+    const s = this.claudeHandler.getSessionByKey(sessionKey);
+    return getActiveWorkQueueHost()?.statusFor(s?.channelId, s?.threadTs)?.waking === true;
+  }
+
+  private epicChildrenAct(sessionKey: string): boolean {
+    const epic = this.claudeHandler.getSessionByKey(sessionKey);
+    if (epic?.kind !== 'epic' || !epic.taskId) return false;
+    if (this.epicStarts?.waking(sessionKey)) return true;
+    for (const [key, s] of this.claudeHandler.getSessionRegistry().getAllSessions()) {
+      if (s.parentTaskId !== epic.taskId || s.terminated) continue;
+      if (this.isTaskRunning(key) || SessionOccupancy.ownerQuestionOpen(s)) return true;
+      // … or its turn in the work queue, a hand-off, or a result of one is still to come.
+      if (this.messageWaits(key) || this.sessionWaitsOnHost(key)) return true;
+      if (this.workQueueWakes(key) || this.hostResultWaits?.(key) === true) return true;
+    }
+    return false;
+  }
+
+  /** A message waits to run in this session: in its sender's line for a slot, or in the thread's own queue. */
+  private messageWaits(sessionKey: string): boolean {
+    if (getActiveUserTaskQueue()?.queue.waitingEntryFor(sessionKey)) return true;
+    return this.followupWaits(sessionKey) && !this.followupHeld(sessionKey);
+  }
+
+  private followupWaits(sessionKey: string): boolean {
+    return this.shouldDeferGoalDriver(this.followupMigration?.byCanonical.get(sessionKey) ?? sessionKey);
+  }
+
+  /** A message of the thread's queue was refused, and waits for a person: still in line, or with its Retry. */
+  private followupHeld(sessionKey: string): boolean {
+    const slotKey = this.followupMigration?.byCanonical.get(sessionKey) ?? sessionKey;
+    if (this.followupDispatcher?.steerBlockingHalt?.(slotKey) === undefined) return false;
+    return (
+      this.followupWaits(sessionKey) ||
+      this.followupQueue?.list(slotKey).some((item) => item.state === 'uncertain') === true
+    );
+  }
+
+  /** What comes next for the work a session left unfinished ({@link nextStep}), with what the host knows of it. */
+  private nextStepOf(sessionKey: string, session: ConversationSession): ReturnType<typeof nextStep> {
+    const held = this.followupHeld(sessionKey);
+    return nextStep(session, { hostActs: this.hostActsOn(sessionKey), held, now: Date.now() });
+  }
+
+  /**
+   * At boot, once: say where work is left that the host does not go on with. That is a question an older version left
+   * open ("멈춘 작업을 어떻게 할까요"), which is withdrawn, and what the bot was to go on with when it did not stop
+   * cleanly. Nothing starts for either until someone writes. Returns how many there were.
+   */
+  tellLeftWork(): number {
+    let found = 0;
+    const resumed = this.resumedByBoot();
+    const cutTurns = this.cutTurns();
+    for (const [key, session] of this.claudeHandler.getSessionRegistry().getAllSessions()) {
+      const { followUp, actionPanel } = session;
+      // As saved: a damaged panel is no old question, and stops nothing.
+      const isOld = (asked: unknown): boolean => {
+        const items = (asked as { questions?: unknown } | null | undefined)?.questions;
+        return Array.isArray(items) && items.some((item) => item?.id === 'follow-up-next');
+      };
+      const question = actionPanel?.pendingQuestion as { hostTurnId?: string } | undefined;
+      const choice = actionPanel?.pendingChoice;
+      const ofHost = (turnId: unknown): turnId is string => typeof turnId === 'string' && turnId.startsWith('host:');
+      // Its form was saved piece by piece: a bot that died in between left only the first of these.
+      const asked =
+        ofHost(choice?.turnId) && isOld(choice?.question)
+          ? choice?.turnId
+          : ofHost(question?.hostTurnId) && isOld(question)
+            ? question?.hostTurnId
+            : undefined;
+      const cut = followUp?.cut === true && !resumed.has(key);
+      if (followUp) delete followUp.cut;
+      if (asked) this.show('withdrawn question', () => this.streamExecutor.retractHostQuestion(key, asked));
+      if (!asked && !cut) continue;
+      found++;
+      const reason = followUp?.reason ?? '?';
+      this.tellUnfinishedWork(key, (lang) => leftNotice(lang, reason));
+      // Its project's chat had no end of it: it was to go on. The end of a turn that was cut, and of an epic's child, is
+      // told by the boot itself.
+      if (cut && followUp?.by && !session.parentTaskId && !cutTurns.has(key)) {
+        this.tellChainEnd(key, { result: 'error', reason: `left unfinished: ${reason}` });
+      }
+    }
+    if (found > 0) this.claudeHandler.saveSessions();
+    return found;
+  }
+
+  /**
+   * A notice about the automatic runs, in its owner's language: in the card's conversation, and in the thread — of
+   * `progress` only where the thread's verbosity shows any.
+   */
+  private tellUnfinishedWork(
+    sessionKey: string,
+    notice: (lang: DisplayLang) => string,
+    { progress = false }: { progress?: boolean } = {},
+  ): void {
+    const session = this.claudeHandler.getSessionByKey(sessionKey);
+    if (!session) return;
+    const text = notice(displayLangOf(userSettingsStore.getUserSettings(session.ownerId)?.displayLanguage));
+    const threadTs = session.threadRootTs || session.threadTs;
+    // In its reader's language already, around someone's own words: the Slack boundary translates nothing more in it.
+    const post = async () => {
+      if (!session.channelId || !threadTs) return;
+      await runWithDisplayLang('ko', () => this.slackApi.postSystemMessage(session.channelId, text, { threadTs }));
+    };
+    if (progress) {
+      this.show('unfinished work notice', () =>
+        announceSessionNotice(session, OutputFlag.STATUS_MESSAGE, text, post, { sessionKey }),
+      );
+      return;
+    }
+    recordSessionNotice(session, text, { sessionKey });
+    this.show('unfinished work notice', post);
   }
 
   /** .prd/36 D8 — the session waits on the host: its work-queue entry waits, or a hand-off it asked for runs. */
@@ -12212,53 +12724,6 @@ export class SlackHandler {
   }
 
   /**
-   * #917 (trinity R2 fable P2) — the host lets the agent act again on its own (goal resume, an objective update, a
-   * resumed goal): the follow-up question it asked no longer applies, and while open it keeps the session `waiting`,
-   * which the kicked loop refuses. Retracted synchronously (the session is idle before the kick's run starts).
-   */
-  retractFollowUpQuestion(sessionKey: string): void {
-    const turnId = takeFollowUpQuestion(this.claudeHandler.getSessionByKey(sessionKey), Date.now());
-    if (!turnId) return;
-    void this.streamExecutor.retractHostQuestion(sessionKey, turnId).catch((error: unknown) =>
-      this.logger.warn('Retracting a follow-up question failed', {
-        sessionKey,
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
-  }
-
-  /**
-   * #917 — an Executive Summary judged the follow-up again. A follow-up that is gone or names another reason takes
-   * back the question asked for the old one; then the new verdict may be asked — after the write that judged it
-   * (a model-run es writes mid-turn: the chain end asks then). An active goal does not skip it: the summary lands
-   * after the loop's run (the guard and the commit check refuse while an eval, backoff, stall, cap or turn is on).
-   */
-  private onFollowUpVerdict(
-    session: { followUp?: SessionFollowUp; goal?: { status?: string } },
-    previous: SessionFollowUp | undefined,
-  ): void {
-    let sessionKey: string | undefined;
-    for (const [key, s] of this.claudeHandler.getSessionRegistry().getAllSessions()) {
-      if (s === session) {
-        sessionKey = key;
-        break;
-      }
-    }
-    if (!sessionKey) return;
-    const key = sessionKey;
-    const asked = previous?.questionTurnId;
-    if (asked && (!session.followUp || session.followUp.reason !== previous?.reason)) {
-      void this.streamExecutor.retractHostQuestion(key, asked).catch((error: unknown) =>
-        this.logger.warn('Retracting a follow-up question failed', {
-          sessionKey: key,
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    }
-    if (session.followUp) setImmediate(() => void this.askFollowUpQuestion(key));
-  }
-
-  /**
    * A stall round ended without an answer (pause, done, delete, resume, an
    * objective update, a goal added): its question stops accepting answers.
    * A round the owner ended by writing needs nothing — that turn clears it.
@@ -12543,8 +13008,10 @@ export class SlackHandler {
         if (result.resumedCurrent) {
           // The current goal was stopped at its budget; the add gave it the
           // budget back. No turn ends from a dashboard add, so drive the loop.
-          this.retractFollowUpQuestion(sessionKey);
           // #950 — the owner's go-ahead, as through the resume hook.
+          // What the project's chat adds by itself is not the person's word: the count goes on.
+          if (!request.unsigned) noteUserWord(live, Date.now());
+          takeVerdict(live);
           this.rearmGoalErrorResume(sessionKey);
           this.goalTurnSettledHandler?.(sessionKey, { cause: 'kick' });
         }

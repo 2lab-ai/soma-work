@@ -13,7 +13,7 @@
  * card's (`offLimit`). A card that ran on its node waits for the node while it is offline (never run on main).
  */
 import type { SyntheticMessageEvent } from '../cron-scheduler';
-import { hostTurnPlace } from '../remote-node-placement';
+import { cardNodeState, hostTurnPlace } from '../remote-node-placement';
 import type { DeliveryState } from '../session-pr-watch';
 import { releaseUserTaskHostTurn, reserveUserTaskHostTurn, userTaskSlotFree } from './active';
 
@@ -42,7 +42,8 @@ export function prWatchDeliveryPorts(deps: PrWatchPortsDeps): {
   return {
     state: (sessionKey) => {
       const s = deps.getSession(sessionKey);
-      if (!s?.channelId || s.terminated) return 'gone';
+      // A card whose node its owner removed runs nothing any more: what waits for it would hold its end up for hours.
+      if (!s?.channelId || s.terminated || cardNodeState(s) === 'removed') return 'gone';
       if (s.activityState && s.activityState !== 'idle') return 'busy';
       const place = hostTurnPlace(s);
       if (place === 'wait') return 'busy';

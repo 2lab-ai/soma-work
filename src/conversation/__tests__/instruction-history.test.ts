@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { buildBackgroundWaitPrompt } from '@soma/slack/pipeline/background-wait';
 import { describe, expect, it } from 'vitest';
 import { buildGoalContinuationPrompt } from '../../prompt/session-goal-block';
+import { followUpTurnText } from '../../slack/follow-up-continue';
 import { GOAL_CONTINUATION_TEXT_PREFIX } from '../../slack/goal-continuation';
 import type { SessionGoal } from '../../types';
 import {
@@ -105,6 +106,7 @@ const FIXTURES: Array<[string, ConversationTurn]> = [
   ['renew save, no origin', user('Follow this exact sequence:\n1. Use skill="local:save" …')],
   ['goal continuation', user(goalPrompt(2, 5), SYSTEM)],
   ['goal continuation without origin', user(goalPrompt(3, 5))],
+  ['unfinished work without origin', user(followUpTurnText({ reason: 'PR #1', run: 1, same: 0 }))],
   [
     'background-work resume',
     user(buildBackgroundWaitPrompt({ count: 2, labels: ['local_bash', 'local_agent'] } as never, 1, 6), SYSTEM),

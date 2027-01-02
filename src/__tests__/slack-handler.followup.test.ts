@@ -9947,6 +9947,19 @@ describe('SlackHandler — follow-up queue host', () => {
       );
     });
 
+    it('… which is the person’s word for the automatic runs, unless the project’s chat added it by itself', async () => {
+      for (const [who, runs] of [
+        [{}, 0],
+        [{ unsigned: true as const }, 3],
+      ] as const) {
+        registrySession.goalQueue = undefined;
+        registrySession.goal = goalOf({ continuationCount: 10, capDmPendingAt: 5 });
+        registrySession.autoContinue = { since: 1, runs: 3, by: 'U1' };
+        await handler.handleHostGoalAction(SESSION_KEY, { action: 'add', objective: '다음 목표', ...who });
+        expect(registrySession.autoContinue.runs).toBe(runs);
+      }
+    });
+
     it('add that would have started but finds a goal in flight after the anchor is queued — and says so', async () => {
       postSystemMessage.mockImplementationOnce(async () => {
         registrySession.goal = goalOf({ goalId: 'g9', objective: '방금 시작된 goal' });

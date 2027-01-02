@@ -6,13 +6,16 @@ export interface ProjectOrderSend {
   title: string;
   /** Who let its person's words into the project, when they may not instruct it. */
   letInBy?: string;
+  /** The chat gave it by itself: no person's words are in it. */
+  own?: true;
   /** It answers the question the task asks: that closes as it goes in, and a second answer finds none open. */
   answers?: true;
 }
 
 /** The chat chose the task itself, so that the person has the same pull request open elsewhere is no reason to ask. */
-export const projectOrderRoute = ({ letInBy }: ProjectOrderSend) => ({
+export const projectOrderRoute = ({ letInBy, own }: ProjectOrderSend) => ({
   userTaskSameWorkOk: true as const,
+  ...(own ? {} : { personsOrder: true as const }),
   ...(letInBy ? { projectLetInBy: letInBy } : {}),
 });
 

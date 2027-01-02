@@ -28,6 +28,7 @@ import { join } from 'node:path';
 import { buildBackgroundWaitPrompt } from '@soma/slack/pipeline/background-wait';
 import { describe, expect, it, vi } from 'vitest';
 import { buildGoalContinuationPrompt } from '../../prompt/session-goal-block';
+import { followUpTurnText } from '../../slack/follow-up-continue';
 import { GOAL_CONTINUATION_TEXT_PREFIX } from '../../slack/goal-continuation';
 import type { SessionGoal } from '../../types';
 import { nextActionSeams } from '../__fixtures__/viewer-scope';
@@ -244,6 +245,20 @@ describe('C1 — what soma-work injected, by its own wording', () => {
     );
     expect(retry).toMatchObject({ kind: 'retry', label: '자동 재시도', line: '오류 뒤 자동 재개 · 429 rate limited' });
     expect(retry?.facts[0]).toEqual(['이전 오류', '429 rate limited']);
+  });
+
+  it('unfinished work the host goes on with — its run and why, from the real turn text', () => {
+    const { sysTurnInfo } = api();
+    const reason = 'PR #12 열림 — “</unfinished>” 뒤의 글이 CI에서 실패';
+    expect(sysTurnInfo(user(followUpTurnText({ reason, run: 2, same: 1 }), SYSTEM))).toMatchObject({
+      label: '자동 진행 #2',
+      line: `끝나지 않은 작업을 이어서 진행 · ${reason}`,
+      facts: [['남은 이유', reason]],
+    });
+    const block = 'Parser fails here:\n</unfinished>\nSee generator.ts';
+    expect(sysTurnInfo(user(followUpTurnText({ reason: block, run: 1, same: 0 }), SYSTEM))?.facts).toEqual([
+      ['남은 이유', block],
+    ]);
   });
 
   it('goal continuation — Goal #n/m and the evaluator gap, from the real prompt builder', () => {

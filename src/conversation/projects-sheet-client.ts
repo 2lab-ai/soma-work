@@ -777,7 +777,7 @@ function tsMd(p) {
   return was.html;
 }
 function tsPostHtml(t, p, last) {
-  if (p.by === 'host') return '<p class="ts-host">' + (p.compact ? ({ running: '대화를 압축하는 중', stopped: '대화 압축이 끝나지 않았습니다' }[p.compact] || '대화를 압축했습니다') : esc(p.text)) + '</p>';
+  if (p.by === 'host') return '<p class="ts-host">' + (p.compact ? ({ running: '대화를 압축하는 중', stopped: '대화 압축이 끝나지 않았습니다' }[p.compact] || '대화를 압축했습니다') : (p.run ? '자동 진행 #' + Number(p.run) + ' · ' : '') + esc(p.text)) + '</p>';
   if (p.by === 'person') {
     return '<div class="ch-who"><strong>' + (p.decided ? esc(ppProject().name) : esc(p.name || '')) + '</strong>' + (p.decided ? '<span>대신 한 답</span>' : p.fromChat ? '<span>프로젝트 채팅에서</span>' : '') + '<span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-say">' + esc(p.text) + '</div>' : '')
       + chFiles((p.files || []).map(function (name) { return { name: name }; }))

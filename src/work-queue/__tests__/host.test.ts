@@ -78,6 +78,8 @@ describe('WorkQueueHost — reading a thread', () => {
     });
     expect(h.host.awaitsHost('C1', '2.2')).toBe(true);
     expect(h.host.statusFor('C1', '1.1')).toMatchObject({ state: 'running', position: 0 });
+    // It got its place by its own call: nobody has to tell it.
+    expect(h.host.statusFor('C1', '1.1')?.waking).toBeUndefined();
     expect(h.host.awaitsHost('C1', '1.1')).toBe(false);
     expect(h.host.statusFor('C1', '9.9')).toBeUndefined();
   });
@@ -98,6 +100,8 @@ describe('WorkQueueHost — waking', () => {
     h.enter(B, ['ABC-2']);
     h.done(A, 'wq-1');
     h.host.tick();
+    // Until it has been told, that message is the next to come there.
+    expect(h.host.statusFor('C1', '2.2')?.waking).toBe(true);
     h.host.tick();
     expect(h.delivered).toHaveLength(1);
     expect(h.delivered[0].holder).toEqual(B);
@@ -108,6 +112,7 @@ describe('WorkQueueHost — waking', () => {
     expect(h.delivered[0].text).toMatch(/host/i);
     h.delivered[0].done('injected');
     expect(store.read().entries[0].notifiedAt).toBe(h.clock.now);
+    expect(h.host.statusFor('C1', '2.2')?.waking).toBeUndefined();
     h.host.tick();
     expect(h.delivered).toHaveLength(1);
   });

@@ -31,6 +31,7 @@ import {
   questionSeen,
   turnOf,
 } from './dashboard';
+import { unfinishedRunOf } from './instruction-history';
 import { instructionStagesOf, undeliveredRefs } from './instruction-progress';
 import { type NextAction, nextActionsOfTurn } from './next-actions';
 import type { OnProject, RunOnProject } from './projects-routes';
@@ -52,6 +53,8 @@ export interface TaskPost {
   /** `host`: the bot put it there itself (it goes on after a restart, a goal's next step, a compaction). */
   by: 'person' | 'task' | 'host';
   text: string;
+  /** The host's own turn on work that was left unfinished: its number; `text` is the reason. */
+  run?: number;
   /** The conversation is, or was, compacted here: the page says so in its own words. */
   compact?: 'running' | 'stopped' | 'done';
   name?: string;
@@ -193,7 +196,11 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean,
     const compact = turn.compact.endedAt !== undefined ? 'done' : runs ? 'running' : 'stopped';
     return { id, at, by: 'host', text: '', compact, ...refOf(turn, viewer) };
   }
-  if (turn.origin?.by === 'system') return { id, at, by: 'host', text: firstLineOf(turn.rawContent, HOST_LINE_MAX) };
+  if (turn.origin?.by === 'system') {
+    const work = unfinishedRunOf(turn.rawContent);
+    const text = firstLineOf(work?.reason || turn.rawContent, HOST_LINE_MAX);
+    return { id, at, by: 'host', text, ...(work ? { run: work.run } : {}) };
+  }
   const order = orderOf(turn.rawContent, turn.clientRef);
   return {
     id,

@@ -382,6 +382,17 @@ export interface MessageEvent {
      * project's chat that they come from. Host-only (`HOST_ONLY_ROUTE_FIELDS`).
      */
     projectLetInBy?: string;
+    /**
+     * An order of a project's chat that passes a person's words on, not one the chat gave by itself: the automatic runs
+     * on unfinished work count from it (`src/slack/follow-up-continue.ts` `isWord`). Host-only (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    personsOrder?: boolean;
+    /**
+     * Somebody else's words: another agent's mail, or a cron prompt that not its owner worded. They are not the work of
+     * who the turn runs as: nothing goes on by itself with what it leaves unfinished. Host-only
+     * (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    othersWords?: boolean;
   };
   files?: Array<{
     id: string;

@@ -138,12 +138,25 @@ describe('EventRouter', () => {
 
     it('#1584: replays a turn that does a cron job’s work as one, and as nobody’s own words', async () => {
       await router.dispatchPendingUserMessage(
-        { channel: 'C123', threadTs: '111.222', user: 'U123', ts: '111.334', hostTurn: true, cronJobId: 'j1' },
+        {
+          channel: 'C123',
+          threadTs: '111.222',
+          user: 'U123',
+          ts: '111.334',
+          hostTurn: true,
+          cronJobId: 'j1',
+          othersWords: true,
+        },
         '예약 작업',
         { compactRedispatch: true },
       );
       const [replayed] = vi.mocked(mockMessageHandler).mock.calls[0];
-      expect(replayed).toHaveProperty('routeContext', { compactRedispatch: true, hostTurn: true, cronJobId: 'j1' });
+      expect(replayed).toHaveProperty('routeContext', {
+        compactRedispatch: true,
+        hostTurn: true,
+        cronJobId: 'j1',
+        othersWords: true,
+      });
       expect(replayed).not.toHaveProperty('saidBy');
       const own = {
         channel: 'C123',
@@ -152,9 +165,11 @@ describe('EventRouter', () => {
         ts: '111.335',
         cronJobId: 'j1',
         saidBy: 'U123',
+        meantTask: 't1',
       };
       await router.dispatchPendingUserMessage(own, '올려줘', { compactRedispatch: true });
       expect(vi.mocked(mockMessageHandler).mock.calls[1][0]).toHaveProperty('saidBy', 'U123');
+      expect(vi.mocked(mockMessageHandler).mock.calls[1][0]).toHaveProperty('meantFor', { task: 't1' });
     });
 
     it('#1533 (review R1 of #1553): replays a turn with no known speaker as one — routeContext.actorUnknown', async () => {

@@ -40,6 +40,8 @@ export interface CompactDispatchPayload {
     /** #1584: the cron job whose work it does, and whose own words it has — so does, and has, its replay. */
     cronJobId?: string;
     saidBy?: string;
+    meantTask?: string;
+    othersWords?: boolean;
   };
   text: string;
 }
@@ -79,6 +81,8 @@ export interface CompactStateSession {
     /** #1584: the cron job whose work it does, and whose own words it has — so does, and has, its replay. */
     cronJobId?: string;
     saidBy?: string;
+    meantTask?: string;
+    othersWords?: boolean;
   } | null;
   /**
    * Deferred post-compact re-dispatch queue, in arrival order. Multiple
@@ -125,19 +129,39 @@ export function isCompactionInProgress(session: CompactStateSession, nowMs: numb
   return nowMs - startedAt <= COMPACTION_IN_PROGRESS_MAX_MS;
 }
 
-const sameOrigin = (a: { cronJobId?: string; saidBy?: string }, b: { cronJobId?: string; saidBy?: string }): boolean =>
-  a.cronJobId === b.cronJobId && a.saidBy === b.saidBy;
+/** What a parked turn keeps of who started it ({@link replayedOrigin}). */
+export interface ReplayedOrigin {
+  cronJobId?: string;
+  saidBy?: string;
+  /** The task it was meant for (`MessageEvent.meantFor`): closed meanwhile, its thread gets no new one. */
+  meantTask?: string;
+  /** Somebody else's words (`routeContext.othersWords`): no work of who it runs as. */
+  othersWords?: boolean;
+}
+
+const sameOrigin = (a: ReplayedOrigin, b: ReplayedOrigin): boolean =>
+  a.cronJobId === b.cronJobId &&
+  a.saidBy === b.saidBy &&
+  a.meantTask === b.meantTask &&
+  a.othersWords === b.othersWords;
 
 /**
  * #1584 — what a parked turn keeps of who started it: whose own words it has (a command that asks for a signed-in person,
- * a goal set from them) and which cron job's work it does.
+ * a goal set from them), which cron job's work it does, and which task it was meant for.
  */
-export function replayedOrigin(event: { saidBy?: string; routeContext?: { cronJobId?: string } }): {
-  cronJobId?: string;
+export function replayedOrigin(event: {
   saidBy?: string;
-} {
+  routeContext?: { cronJobId?: string; othersWords?: boolean };
+  meantFor?: { task?: string };
+}): ReplayedOrigin {
   const cronJobId = event.routeContext?.cronJobId;
-  return { ...(cronJobId ? { cronJobId } : {}), ...(event.saidBy ? { saidBy: event.saidBy } : {}) };
+  const meantTask = event.meantFor?.task;
+  return {
+    ...(cronJobId ? { cronJobId } : {}),
+    ...(event.saidBy ? { saidBy: event.saidBy } : {}),
+    ...(meantTask ? { meantTask } : {}),
+    ...(event.routeContext?.othersWords ? { othersWords: true } : {}),
+  };
 }
 
 /**

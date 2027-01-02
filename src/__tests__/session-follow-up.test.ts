@@ -75,12 +75,20 @@ describe('setExecutiveSummary — the TL;DR and the follow-up on the card', () =
 });
 
 describe('the follow-up survives a restart', () => {
-  function restoreWith(followUp: unknown) {
+  /** `clean`: the bot stopped gracefully (`notifyShutdown` stamps every session). */
+  function restoreWith(
+    followUp: unknown,
+    autoContinue?: unknown,
+    clean = true,
+    onDisk: (rows: unknown[]) => unknown[] = (rows) => rows,
+  ) {
     const writer = new SessionRegistry();
     const session = writer.createSession('U1', 'Tester', 'C1', '171.001');
     session.sessionId = 'sess-1';
-    (session as any).followUp = followUp;
+    Object.assign(session, { followUp, autoContinue, ...(clean ? { shutdownNotificationSent: true } : {}) });
     writer.saveSessions();
+    const file = `${TEST_DIR}/sessions.json`;
+    fs.writeFileSync(file, JSON.stringify(onDisk(JSON.parse(fs.readFileSync(file, 'utf8')))));
     const reader = new SessionRegistry();
     reader.loadSessions();
     return reader.getSession('C1', '171.001');
@@ -90,6 +98,7 @@ describe('the follow-up survives a restart', () => {
     const writer = new SessionRegistry();
     const session = writer.createSession('U1', 'Tester', 'C1', '171.002');
     session.sessionId = 'sess-2';
+    session.shutdownNotificationSent = true;
     writer.setExecutiveSummary('C1', '171.002', BLOCKED);
     const reader = new SessionRegistry();
     reader.loadSessions();
@@ -106,6 +115,74 @@ describe('the follow-up survives a restart', () => {
     expect(restoreWith({ reason: 'PR #12 not merged', at: 1_793_600_000_000 })?.followUp).toEqual({
       reason: 'PR #12 not merged',
       at: 1_793_600_000_000,
+    });
+  });
+
+  it('a verdict stays handled across a restart — also one an older version asked about', () => {
+    expect(restoreWith({ reason: 'r', at: 5, handledAt: 9 })?.followUp).toEqual({ reason: 'r', at: 5, handledAt: 9 });
+    expect(restoreWith({ reason: 'r', at: 5, askedAt: 7, questionTurnId: 'host:k:1' })?.followUp).toEqual({
+      reason: 'r',
+      at: 5,
+      handledAt: 7,
+    });
+  });
+
+  it('an open one stays open, for whoever’s turn left it', () => {
+    const open = { reason: 'r', at: 5, by: 'U2' };
+    expect(restoreWith(open)?.followUp).toEqual(open);
+    expect(restoreWith({ reason: 'r', at: 5, by: 7, cut: 'x' })?.followUp).toEqual({ reason: 'r', at: 5 });
+  });
+
+  it('that whoever waits is still to hear its end is kept apart from it: a new conversation has no warning, but owes it', () => {
+    const writer = new SessionRegistry();
+    const session = writer.createSession('U1', 'Tester', 'C1', '171.003');
+    session.sessionId = 'sess-3';
+    session.shutdownNotificationSent = true;
+    writer.setExecutiveSummary('C1', '171.003', BLOCKED);
+    session.endOwed = true;
+    writer.resetSessionContext('C1', '171.003');
+    session.sessionId = 'sess-4';
+    writer.saveSessions();
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    const back = reader.getSession('C1', '171.003');
+    expect([back?.endOwed, back?.followUp]).toEqual([true, undefined]);
+  });
+
+  it('… after a clean stop only: any other end may have cut the turn that left it. It is marked to be told, and saved so', () => {
+    const open = { reason: 'r', at: 5, by: 'U2' };
+    const cut = { ...open, handledAt: expect.any(Number), cut: true };
+    expect(restoreWith(open, undefined, false)?.followUp).toEqual(cut);
+    // A boot that dies before the thread is told leaves it to the next, which finds a clean stop or none.
+    for (const clean of [true, false]) {
+      expect(restoreWith({ ...open, handledAt: 9, cut: true }, undefined, clean)?.followUp).toEqual(cut);
+    }
+    // … nor from a file that lost a record: what it says of the others may be old.
+    expect(restoreWith(open, undefined, true, (rows) => [...rows, 'junk'])?.followUp).toEqual(cut);
+    // One that was handled already is nobody's news.
+    expect(restoreWith({ ...open, handledAt: 9 }, undefined, false)?.followUp).toEqual({ ...open, handledAt: 9 });
+  });
+
+  it('names the turn’s user its writer gives, never the session’s current one', () => {
+    const reg = new SessionRegistry();
+    const s = reg.createSession('U1', 'Tester', 'C1', '171.001');
+    s.currentInitiatorId = 'U1';
+    reg.setExecutiveSummary('C1', '171.001', BLOCKED, undefined, 'U_GUEST');
+    expect(s.followUp?.by).toBe('U_GUEST');
+    reg.setExecutiveSummary('C1', '171.001', BLOCKED);
+    expect(s.followUp?.by).toBeUndefined();
+  });
+
+  it('the automatic runs keep their count, so a blocked task does not start over with every deploy', () => {
+    const runs = { since: 3, runs: 2, reasons: ['r', 'r'], by: 'U2', goal: 'g1' };
+    expect(restoreWith(undefined, runs)?.autoContinue).toEqual(runs);
+    expect(restoreWith(undefined, { ...runs, told: ['r'] })?.autoContinue).toEqual({ ...runs, told: ['r'] });
+    for (const junk of [undefined, 'x', {}, { since: 1 }, { since: 'a', runs: 1 }, { since: 1, runs: -1 }]) {
+      expect(restoreWith(undefined, junk)?.autoContinue).toBeUndefined();
+    }
+    expect(restoreWith(undefined, { since: 1, runs: 1, reasons: 'x', by: 7, goal: 7, told: 7 })?.autoContinue).toEqual({
+      since: 1,
+      runs: 1,
     });
   });
 
@@ -126,5 +203,13 @@ describe('/new clears it', () => {
     expect(reg.resetSessionContext('C1', '171.001')).toBe(true);
     expect(s.followUp).toBeUndefined();
     expect(s.executiveSummary).toBeUndefined();
+  });
+
+  it('but not the count of automatic runs: the model resets its context too, and that is no person’s word', () => {
+    const reg = new SessionRegistry();
+    const s = reg.createSession('U1', 'Tester', 'C1', '171.001');
+    s.autoContinue = { since: 1, runs: 4 };
+    reg.resetSessionContext('C1', '171.001');
+    expect(s.autoContinue).toEqual({ since: 1, runs: 4 });
   });
 });

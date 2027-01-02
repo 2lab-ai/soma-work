@@ -293,6 +293,22 @@ export interface NodePlacement {
   readonly checkout?: { readonly root: string; readonly path: string };
 }
 
+/** The runs the host started by itself on work a summary left unfinished (`src/slack/follow-up-continue.ts`). */
+export interface AutoContinue {
+  /** When the person last wrote. A stop, a goal set aside or a task handed to them after it holds the next run. */
+  since: number;
+  /** Automatic runs since then. */
+  runs: number;
+  /** The reasons these were given, in order (whitespace folded). */
+  reasons?: string[];
+  /** Who wrote last, signed or not: the runs are for the owner's own work only. */
+  by?: string;
+  /** The goal whose start was last counted as its signer's word. */
+  goal?: string;
+  /** The reasons the thread was told that they ended for. */
+  told?: string[];
+}
+
 /** One message of a page that a command answered: its number, and who sent it. */
 export interface AnsweredSend {
   ref: string;
@@ -319,10 +335,24 @@ export interface ConversationSession {
   /**
    * #829 — the latest Executive Summary left an issue/PR this session created unfinished (its ⚠️ TL;DR
    * line). Set and cleared by an Executive Summary only (SummaryService, or UPDATE_SESSION `executiveSummary` from
-   * the model-run es) and by `/new`. #917 — the user is asked about it through the host's follow-up question
-   * (`src/slack/follow-up-question.ts`): `askedAt` / `questionTurnId` mark that this verdict was asked.
+   * the model-run es) and by `/new`. The host goes on with the work by itself (`src/slack/follow-up-continue.ts`):
+   * `by` is whose turn left it (the automatic run takes no more rights than that), `handledAt` marks that nothing is to
+   * go on for it any more. `cut`: the bot did not stop cleanly while it was open; the thread is told at boot
+   * (`SlackHandler.tellLeftWork`).
    */
-  followUp?: { reason: string; at: number; askedAt?: number; questionTurnId?: string };
+  followUp?: {
+    reason: string;
+    at: number;
+    by?: string;
+    handledAt?: number;
+    cut?: true;
+  };
+  /** Whoever waits for this session's work was told that it goes on, and is still to hear its end. Saved. */
+  endOwed?: true;
+  /** Whether the last turn came to a healthy end (an answer that was cut off did not). In memory only. */
+  turnEndedWell?: boolean;
+  /** The automatic runs on unfinished work since the person last wrote (`src/slack/follow-up-continue.ts`). Saved. */
+  autoContinue?: AutoContinue;
   ownerId: string; // User who started the session
   ownerName?: string; // Display name of owner
   currentInitiatorId?: string; // User who triggered the current response
@@ -1051,9 +1081,11 @@ export interface ConversationSession {
     dashboardClientRef?: string;
     /** #1533 — nobody known said it (`routeContext.actorUnknown`): the replay says so too. */
     actorUnknown?: boolean;
-    /** #1584 — the cron job whose work the turn does, and whose own words it has. */
+    /** #1584 — the cron job whose work the turn does, whose own words it has, and the task it was meant for. */
     cronJobId?: string;
     saidBy?: string;
+    meantTask?: string;
+    othersWords?: boolean;
   } | null;
   // Deferred post-compact re-dispatch queue (arrival order, one entry per
   // author burst). `postCompactCompleteIfNeeded` promotes
@@ -1075,6 +1107,8 @@ export interface ConversationSession {
       actorUnknown?: boolean;
       cronJobId?: string;
       saidBy?: string;
+      meantTask?: string;
+      othersWords?: boolean;
     };
     text: string;
   }> | null;
