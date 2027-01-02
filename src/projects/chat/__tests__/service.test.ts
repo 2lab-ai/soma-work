@@ -4481,6 +4481,21 @@ describe('what a person can do with a task, the project does for them (O29, O30)
     expect(chats.sayAgain(project.id, id)).toBe(true);
     await settle(1);
     expect(paths()).toHaveLength(1);
+    // Nor what the model spaces another way this time.
+    const goal = (value: string, end: string) => {
+      script = async ({ call }) => {
+        await call('act_on_tasks', { act: 'goal_add', tasks: ['a'], value, because: 'x' });
+        return end;
+      };
+    };
+    requested = [];
+    goal('Update docs', FAILS);
+    const again = await say('목표에 Update docs 추가해');
+    await settle(1);
+    goal(' Update docs ', 'ok');
+    expect(chats.sayAgain(project.id, again.id)).toBe(true);
+    await settle(1);
+    expect(paths()).toEqual(['/goal']);
   });
 
   it('a turn the bot died in does nothing twice', async () => {
