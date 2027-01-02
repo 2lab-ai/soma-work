@@ -3078,6 +3078,7 @@
   "대화를 압축한 뒤 모델을 바꿉니다": "The model changes once the conversation is compacted",
   "지금 대화가 그 모델에 담기에 깁니다": "The conversation is too long for that model as it is",
   "추론 강도를 바꾸지 못했습니다": "The effort was not changed",
+  "그사이 이 스레드에서 다른 작업이 시작되어 바꾸지 않았습니다": "Not changed: another task has started in this thread meanwhile",
   "<span>대신 한 답</span>": "<span>Answered for them</span>",
   "이 답의 근거": "What this answer rests on",
   "프로젝트가 덧붙인 맥락": "Context the project added",

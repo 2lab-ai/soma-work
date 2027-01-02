@@ -252,6 +252,13 @@ describe('orders', () => {
     expect(chat.beginOrder(order()).made).toBe(true);
   });
 
+  it('an answer on somebody’s words is on record for as long as it may wait in its task’s line', () => {
+    const { order: kept } = chat.beginOrder(order({ key: 'kept', grounded: { asOf: 'u1' } } as never));
+    chat.settleOrder(kept.id, 'sent');
+    for (let n = 0; n < 510; n += 1) chat.settleOrder(chat.beginOrder(order({ key: `k${n}` })).order.id, 'sent');
+    expect(chat.read().orders.some(({ id }) => id === kept.id)).toBe(true);
+  }, 60_000);
+
   it('one the bot died over is there to be finished', () => {
     const { order: made } = chat.beginOrder(order());
     chat = open();

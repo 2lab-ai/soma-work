@@ -410,6 +410,11 @@ function ppInit() {
     onGone: function () {
       if (_pp.left) return;
       _pp.left = true;
+      // Nobody can stop a microphone they do not see.
+      pfSilence('ch');
+      pfSilence('ts');
+      _ts.card = false;
+      tsPaintCard(null);
       pjPaint(pjEl('pj-trouble'), '');
       pjShow('pp', false);
       pjShow('pj-gone', true);

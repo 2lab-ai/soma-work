@@ -4604,6 +4604,19 @@ export class SlackHandler {
   }
 
   /**
+   * It is there, and no turn is known to have read it: what a turn took stays in the queue as done. One that failed, or
+   * whose end nobody knows, can be sent from there once more.
+   */
+  waitingSend(sessionKey: string, clientRef: string): boolean {
+    const items = this.getFollowupView(sessionKey)?.items ?? [];
+    return items.some(
+      ({ state, message }) =>
+        ['queued', 'paused', 'steered', 'reserved', 'claimed', 'failed', 'uncertain'].includes(state) &&
+        message.dashboardClientRef === clientRef,
+    );
+  }
+
+  /**
    * Take a message a host sent under this ref out of the session's queue. False: it is not there, or a turn has read it.
    * Throws when it is there still.
    */

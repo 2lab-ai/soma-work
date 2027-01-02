@@ -335,9 +335,9 @@ export interface ChatOrder {
   decided?: true;
   /**
    * … and rests on words of its person, written `at` (none: they stand in the instructions, for every time): what they
-   * wrote after `asOf` is read before it goes.
+   * wrote after `asOf` is read before it goes. `rules`: the instructions they stand in, by `rulesOf`.
    */
-  grounded?: { asOf: string; at?: number };
+  grounded?: { asOf: string; at?: number; rules?: string };
   /** When one that was held began to go. */
   freedAt?: number;
   /**
@@ -588,8 +588,10 @@ export class ChatStore {
     const last = new Set(new Map(next.events.map((event) => [event.taskId, event.id])).values());
     next.events = settledCut(next.events, (event) => event.state !== 'pending' && !last.has(event.id));
     // An approval can be taken back as long as it lasts, however much was settled since.
-    const lasts = ({ approval }: ChatOrder) =>
-      !!approval && !approval.over && this.now() - approval.at <= ORDER_KEEPS_MS;
+    const lasts = ({ approval, grounded, at }: ChatOrder) =>
+      approval
+        ? !approval.over && this.now() - approval.at <= ORDER_KEEPS_MS
+        : !!grounded && this.now() - at <= ORDER_KEEPS_MS;
     next.orders = settledCut(next.orders, (order) => !isBegun(order) && !isHeld(order) && !lasts(order));
   }
 
@@ -1132,6 +1134,13 @@ export class ChatStore {
     return [...this.coming].some((one) => one.userId === userId);
   }
 
+  /** Words of this person wait for their turn, or are about to. */
+  hasQueued(userId: string): boolean {
+    return (
+      this.isAwaiting(userId) || this.read().posts.some((post) => post.state === 'queued' && post.userId === userId)
+    );
+  }
+
   /** Someone has written something that is not answered yet: it may change what was approved before. */
   hasNewWords(): boolean {
     if (this.coming.size) return true;
@@ -1155,11 +1164,15 @@ export class ChatStore {
     ];
   }
 
-  /** Whether they have written something after that post that nobody has answered yet, or are about to. */
+  /** Whether they have written something after that post that has no whole answer yet, or are about to: it may be a no. */
   hasNewer(userId: string, asOf: string): boolean {
     return (
       this.isAwaiting(userId) ||
-      !!this.after(asOf, userId, ({ state }) => state === 'queued' || state === 'running').length
+      !!this.after(
+        asOf,
+        userId,
+        ({ state, holdsUp }) => state === 'queued' || state === 'running' || state === 'failed' || !!holdsUp,
+      ).length
     );
   }
 

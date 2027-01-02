@@ -36,6 +36,8 @@ export interface TaskNow {
     objective: string;
     state: 'active' | 'paused' | 'queued' | 'complete';
     place?: 'current' | 'queued' | 'paused';
+    /** It failed again for the same reason, and its person was asked what to do next. */
+    stalled?: true;
   }[];
   goalDecision?: { goalId: string; decisionId: string; objective: string; why?: string; at?: number };
   plan?: { revision: number; state: string; summary?: string; at?: number };
@@ -347,9 +349,12 @@ export const ACTS = {
     tells: 'order',
     name: '목표 추가',
     offer: '목표를 더할까요?',
-    ask: ({ goalDecision }, args) => {
+    ask: ({ goalDecision, goals }, args) => {
       // The route takes another goal for a yes to that, and only its person may give it.
       if (goalDecision) return 'It waits for a yes to whether its goal goes on. That comes first.';
+      // Another goal counts as its person's word on that one, and starts it again.
+      if (goals.some(({ stalled }) => stalled))
+        return 'Its goal has stopped over the same failure twice, and another one would start that again. Its person says first what becomes of it.';
       const { text: objective, ...by } = written(args);
       return args.value?.trim() ? post('/goal', { action: 'add', objective, ...by }) : NO_VALUE;
     },

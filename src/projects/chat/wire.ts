@@ -155,7 +155,10 @@ function note(sessionKey: string, what: string, { userId, quote }: SpokenYes): v
 }
 
 /** What only the bot's entry has. */
-export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend' | 'recallSend' | 'tell'> & {
+export type ChatWiring = Pick<
+  ChatHostDeps,
+  'newTasks' | 'send' | 'queuedSend' | 'waitingSend' | 'recallSend' | 'tell'
+> & {
   answerPermission(args: Omit<AnswerPermissionPromptArgs, 'sessions'>): Promise<PermissionPromptAnswer>;
 };
 

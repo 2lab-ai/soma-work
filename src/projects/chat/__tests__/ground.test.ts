@@ -24,6 +24,8 @@ async function ground(
     project?: Partial<Project>;
     /** A file of older posts is not there. */
     lost?: true;
+    /** Something private was said before the words. */
+    secretBefore?: true;
     /** Why it is a no, by what is read with the words. */
     no?: (message: string[]) => string | undefined;
   } = {},
@@ -48,6 +50,7 @@ async function ground(
       copied,
       mayUse: over.mayUse ?? (() => true),
       before: (postId) => [{ by: 'assistant', text: `before ${postId}` }],
+      mayUseBefore: () => !over.secretBefore,
       open: () => [],
       readings: () =>
         new Readings(async ({ text }) => {
@@ -116,8 +119,11 @@ describe('words said before', () => {
   it('a sentence is repeated only where its own post may be', async () => {
     const posts = [post('a', 'Merge it when I say so.', 2 * HOUR), post('b', 'Now, for the secret one.', HOUR)];
     const mayUse = ({ id }: ChatPost) => id === 'a';
+    // It takes both to say it: the one alone is a yes to nothing.
     const both = await ground(posts, 'Merge it when I say so.', { mayUse, says: [1, 2] });
-    expect(both.found).toMatchObject({ postId: 'a', words: 'Merge it when I say so.' });
+    expect(both.found).toEqual({ why: expect.stringContaining('private task') });
+    const one = await ground(posts, 'Merge it when I say so.', { mayUse, says: [1] });
+    expect(one.found).toMatchObject({ postId: 'a', words: 'Merge it when I say so.' });
     const other = await ground(posts, 'Merge it when I say so.', { mayUse, says: [2] });
     expect(other.found).toEqual({ why: expect.stringContaining('private task') });
   });
@@ -173,7 +179,11 @@ describe('words said before', () => {
     const over = { instructions, project: { createdAt: 1 } };
     const named = (ago: number) => [post('a', 'publish version 3', ago)];
     const says = [2];
-    expect((await ground(named(HOUR), instructions, { ...over, says })).found).toMatchObject({ postId: 'a' });
+    // It is the rule that allows it, and it is asked again whether that still stands; the post says for how long.
+    expect((await ground(named(HOUR), instructions, { ...over, says })).found).toMatchObject({
+      ...{ postId: 'a', rule: true },
+      since: NOW - HOUR,
+    });
     expect((await ground(named(2 * APPROVAL_LASTS_MS), instructions, { ...over, says })).found).toEqual({
       why: expect.stringContaining('a day ago'),
     });
@@ -182,6 +192,29 @@ describe('words said before', () => {
     const { read, found } = await ground(pasted, instructions, { ...over, says });
     expect(Object.values(read?.message ?? {})).toContain('no, do not publish it');
     expect(found).toEqual({ why: expect.stringContaining('block of code') });
+  });
+
+  it('hold no longer than the oldest post they need, also where the instructions say the rest', async () => {
+    const posts = [post('a', 'Ship what I name.', 20 * HOUR), post('b', 'Version 3.', HOUR)];
+    expect((await ground(posts, 'Ship what I name.', { says: [1, 2] })).found).toMatchObject({ at: NOW - 20 * HOUR });
+    const rule = { instructions: 'Publish what I name.' };
+    const mixed = await ground(posts, 'Publish what I name.', { ...rule, says: [1, 3] });
+    expect(mixed.found).toMatchObject({ postId: 'b', rule: true, since: NOW - HOUR, words: 'Version 3.' });
+    expect((await ground(posts, 'Publish what I name.', rule)).found).not.toHaveProperty('since');
+  });
+
+  it('a condition that may come from something private said before them goes nowhere', async () => {
+    const posts = [post('a', 'do it then', HOUR)];
+    const signs = { if: 'Acme signs', kind: 'answer' as const, secretBefore: true as const };
+    expect(JSON.stringify((await ground(posts, 'do it then', signs)).found)).not.toContain('Acme');
+    expect((await ground(posts, 'do it then', { secretBefore: true })).found).toMatchObject({ postId: 'a' });
+  });
+
+  it('a heading that says private counts however the sentence under it is spaced', async () => {
+    const posts = [post('a', 'Private:\nPublish  the draft for Acme.', HOUR)];
+    expect((await ground(posts, 'Publish the draft for Acme.', { says: [2] })).found).toEqual({
+      why: expect.stringContaining('private'),
+    });
   });
 
   it('on a condition are leave for no permission; an answer takes the condition along', async () => {

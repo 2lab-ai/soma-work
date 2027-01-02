@@ -64,7 +64,8 @@ function pfMenus() {
 function pfSilence(id) {
   ntDictateStopIn(id);
   var box = pjEl(id + '-composer');
-  if (_recording.indexOf(box) >= 0 && box.cancelRecording) box.cancelRecording();
+  // Also one that waits for the browser's leave to record: it has not said yet that it does.
+  if (box.cancelRecording) box.cancelRecording();
 }
 
 // ── What the field has beside its words ──
@@ -127,6 +128,7 @@ PJ_ACTS.pfNext = function (btn) { pfPut(btn.getAttribute('data-field')); };
 
 // ── Model and effort ──
 var _pfPick = {};
+var _pfSaving = { ch: 0, ts: 0 };
 var _pfSaved = { ch: Promise.resolve(), ts: Promise.resolve() };
 // A task that runs is switched between the models that are offered by name; one's own default may be another.
 function pfRows(id) {
@@ -169,12 +171,17 @@ function pfPicked(id, save) {
     var value = String(e.detail[changed] || '');
     if (!value) return;
     // It shows at once; what the server says stands.
-    var mine = _pfPick[id] = {};
+    var mine = _pfPick[id] = Object.assign({}, _pfPick[id]);
     mine[changed] = value;
     pfRepaint(id);
     // What is sent next waits for it: it is to run on what the picker shows.
-    var saving = save(changed, value);
-    _pfSaved[id] = saving.then(function () {}, function () {});
+    // One after the other: of two at once the later one may arrive first, and the earlier one is not there yet then.
+    // The task is the one that is open now, whichever is when its turn comes.
+    var write = save(changed, value);
+    var saving = _pfSaving[id] ? _pfSaved[id].then(write) : write();
+    _pfSaving[id]++;
+    var over = function () { _pfSaving[id]--; };
+    _pfSaved[id] = saving.then(over, over);
     var r = await saving;
     if (_pfPick[id] === mine) _pfPick[id] = null;
     if (r.ok && r.data && r.data.result && r.data.result.status === 'compacting') pjToast({ title: '대화를 압축한 뒤 모델을 바꿉니다', description: '지금 대화가 그 모델에 담기에 깁니다', tone: 'default', duration: 8000 });
@@ -214,21 +221,29 @@ function pfInitField(id, save) {
   pjEl(id + '-picker').addEventListener('ui-change', pfPicked(id, save));
 }
 function pfInitFields() {
-  pfInitField('ch', async function (changed, value) {
-    var p = ppProject();
-    var patch = {};
-    patch[changed === 'model' ? 'chatModel' : 'chatEffort'] = value;
-    var r = await pjPatchProject(p.id, p.rev, patch, p);
-    if (r.ok && r.data && r.data.project) for (var k in r.data.project) p[k] = r.data.project[k];
-    return r;
+  pfInitField('ch', function (changed, value) {
+    return async function () {
+      var p = ppProject();
+      var patch = {};
+      patch[changed === 'model' ? 'chatModel' : 'chatEffort'] = value;
+      var r = await pjPatchProject(p.id, p.rev, patch, p);
+      if (r.ok && r.data && r.data.project) for (var k in r.data.project) p[k] = r.data.project[k];
+      return r;
+    };
   });
-  pfInitField('ts', async function (changed, value) {
+  pfInitField('ts', function (changed, value) {
     var t = tsRow();
+    var key = t ? tsKey(t) : '';
     var body = {};
     body[changed] = value;
-    var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(t ? tsKey(t) : '') + '/' + changed, body);
-    if (r.ok) await tsRead();
-    return r;
+    return async function () {
+      // Another task may go on in its thread by now.
+      var now = t && ppTask(t.taskId);
+      if (!now || now.taskId !== t.taskId || tsKey(now) !== key) return { ok: false, error: '그사이 이 스레드에서 다른 작업이 시작되어 바꾸지 않았습니다' };
+      var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(key) + '/' + changed, body);
+      if (r.ok) await tsRead();
+      return r;
+    };
   });
   pfMenus();
   pjContext().then(function () { if (_pp.view) { pfRepaint('ch'); if (_ts.id) pfRepaint('ts'); } });

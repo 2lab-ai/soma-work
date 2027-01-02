@@ -1494,6 +1494,7 @@ async function start() {
           stillFits,
         }),
       queuedSend: (sessionKey, clientRef) => slackHandler.queuedSend(sessionKey, clientRef),
+      waitingSend: (sessionKey, clientRef) => slackHandler.waitingSend(sessionKey, clientRef),
       answerPermission: (args) => answerPermissionPrompt({ ...args, sessions: claudeHandler.getSessionRegistry() }),
       recallSend: (sessionKey, clientRef) => slackHandler.recallSend(sessionKey, clientRef),
       tell: (userId, message) =>

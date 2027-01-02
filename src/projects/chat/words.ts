@@ -375,7 +375,12 @@ const hasHeading = (text: string, atItsEnd = false): boolean =>
 export const belowPrivate = (sentences: readonly string[], texts: readonly string[]): boolean =>
   sentences.some((each) =>
     texts.some((text) => {
-      const at = text.lastIndexOf(each);
+      // A sentence comes with one space where its post may have several, or a new line.
+      const words = each
+        .trim()
+        .split(/\s+/)
+        .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      const at = [...text.matchAll(new RegExp(words.join('\\s+'), 'g'))].pop()?.index ?? -1;
       const over = at < 0 ? [] : text.slice(0, at).split('\n');
       return over.some((line) => saidPrivate(line) && hasHeading(`${line}\n`));
     }),

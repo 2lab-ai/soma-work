@@ -176,6 +176,8 @@ export interface ChatHost {
   recall(order: ChatOrder): boolean | Promise<boolean>;
   /** The task's line has it, where its person can still take it out or write it anew. */
   inLine(project: Project, order: ChatOrder): boolean;
+  /** … and no turn has it yet: what one took stays in the line as done. */
+  isUnread(project: Project, order: ChatOrder): boolean;
   /** How a pull request stands, as far as the bot has seen: also of one that no card shows any more. */
   pullState(url: string): string | undefined;
   /** Whether an order arrived: it waits in a line, or a turn took it. */

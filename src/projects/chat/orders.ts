@@ -20,6 +20,7 @@ import { byNumber, type ProjectTaskView } from '../board';
 import { type Project, projectVault } from '../vault';
 import { isPrivate, type Room, readersSee, seesTask } from './access';
 import { APPROVAL_LASTS_MS, leaveToMerge } from './approvals';
+import { writtenAt } from './ground';
 import { type ChatFileData, type ChatHost, fitsWait, type OrderSent } from './port';
 import { prKey } from './pull-requests';
 import { type ChatApproval, type ChatOrder, type ChatStore, isOrderOf, type Retraction } from './store';
@@ -60,6 +61,8 @@ export interface OrderInput {
   leave?: string;
   /** When they wrote them; none: they stand in the instructions. */
   leaveAt?: number;
+  /** They stand in the instructions: those are to be the same still when it goes. */
+  byRules?: true;
   /** What has to be so first, as those words were read. */
   onlyIf?: string;
   /** `words` are the project's own answer. */
@@ -87,6 +90,7 @@ const SHUT = '프로젝트를 보관해서 보내지 않았습니다';
 const UNSURE = '닿았는지 확인하지 못했습니다';
 const NOT_ASKED = '이 작업은 지금 다른 것에 대한 답을 기다립니다. 작업에서 먼저 답해 주세요';
 const LAPSED = '승인한 지 하루가 지났습니다';
+const OTHER_RULES = '그사이 프로젝트 지침이 바뀌었습니다';
 const TAKEN_BACK = '승인을 거두었거나 다시 말했습니다';
 const NEWER = '그 뒤에 새로 쓴 말을 먼저 읽습니다';
 const STOPPED = '보내기 전에 멈췄습니다';
@@ -258,6 +262,7 @@ export class OrderDesk {
       part,
       leave,
       leaveAt,
+      byRules,
       onlyIf,
       stands = () => true,
       replacing,
@@ -303,7 +308,13 @@ export class OrderDesk {
         ...(task ? { taskId: task.taskId } : {}),
         ...(answers ? { answers } : {}),
         ...(leave
-          ? { grounded: { asOf: this.lastOf(input.userId), ...(leaveAt === undefined ? {} : { at: leaveAt }) } }
+          ? {
+              grounded: {
+                asOf: this.lastOf(input.userId),
+                ...(leaveAt === undefined ? {} : { at: leaveAt }),
+                ...(byRules ? { rules: rulesOf(projectVault().get(project.id) ?? project) } : {}),
+              },
+            }
           : {}),
         ...(approval && context ? { context } : {}),
         ...(about.length ? { about } : {}),
@@ -325,12 +336,17 @@ export class OrderDesk {
       if (made && !waits && out) order = this.chat.start(order.id) ?? this.current(order);
     }
     const { state } = order;
-    const mayGo = () => stands() && fresh();
+    // Once it was turned down for their new words it stays so: they may be answered by the time the thread says it.
+    let newer = false;
+    const mayGo = () => {
+      newer ||= !fresh();
+      return stands() && !newer;
+    };
     let said: OrderGiven =
       made && state !== 'held'
         ? await this.send(project, order, mayGo, () => !stands())
         : { state: state === 'sent' || state === 'held' ? state : 'unknown', order, again: !made };
-    if (said.state === 'refused' && stands() && !fresh() && this.chat.stands(order.id)) {
+    if (said.state === 'refused' && stands() && (newer || !fresh()) && this.chat.stands(order.id)) {
       this.chat.putBack(order.id);
       said = { state: 'held', order: this.current(order), again: false };
     }
@@ -394,10 +410,19 @@ export class OrderDesk {
   }
 
   /** Why an approval that was given a while ago is none any more. */
-  private lapsed(project: Project, { approval, grounded, userId }: ChatOrder, taskId: string): string | undefined {
+  private lapsed(
+    project: Project,
+    { approval, grounded, userId, at: given }: ChatOrder,
+    taskId: string,
+  ): string | undefined {
     if (!approval && !grounded) return undefined;
     if (!mayNow(project.id, userId, taskId)) return MAY_NOT;
-    const { at = this.chat.now() } = approval ?? grounded ?? {};
+    const now = projectVault().get(project.id);
+    // One from before the instructions were kept with it cannot be looked at either.
+    const byRules = !!grounded && !approval && (!!grounded.rules || grounded.at === undefined);
+    if (byRules && (!now || rulesOf(now) !== grounded.rules)) return OTHER_RULES;
+    // Instructions have no end, but what was said since is not at hand for ever: a day later they are read anew.
+    const { at = given } = approval ?? grounded ?? {};
     return this.chat.now() - at > APPROVAL_LASTS_MS ? LAPSED : undefined;
   }
 
@@ -638,7 +663,11 @@ export class OrderDesk {
       if (!back.ok) return { state: 'refused', order, message: back.message };
       taskId = back.taskId;
     }
-    const mayGo = () => !!takenBack || !(this.chat.hasNewWords() || this.chat.unreadSince(order).length);
+    let newer = false;
+    const mayGo = () => {
+      newer ||= !takenBack && (this.chat.hasNewWords() || !!this.chat.unreadSince(order).length);
+      return !newer;
+    };
     // Not ahead of what someone has just written.
     if (!mayGo()) return undefined;
     const free = this.chat.letGo(id, { task, taskId, answers }, (now) => this.textOf(now));
@@ -670,7 +699,7 @@ export class OrderDesk {
       // One that is not known to have arrived can still be held back, whatever it is for.
       return (
         state !== 'sent' ||
-        this.host.inLine(project, order) ||
+        this.host.isUnread(project, order) ||
         !!approval.merge?.some((url) => states.get(prKey(url) ?? '') !== 'merged')
       );
     });
@@ -793,6 +822,13 @@ export class OrderDesk {
     return true;
   }
 }
+
+/** The instructions as they are: written anew with the same words they begin anew (`ground.ts`). */
+const rulesOf = (project: Project): string =>
+  createHash('sha256')
+    .update(JSON.stringify([writtenAt(project), project.instructions]))
+    .digest('hex')
+    .slice(0, 16);
 
 /** What an order has to say by now: some of it may be over since it was sent on its way. */
 const says = ({ approval, takenBack }: ChatOrder): string => JSON.stringify([approval, takenBack]);

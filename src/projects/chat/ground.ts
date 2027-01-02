@@ -22,10 +22,11 @@ const STANDING_MAX = 600;
 const STANDING_CHARS = 150_000;
 const SENTENCES_MAX = 4_000;
 
+/** `rule`: an instruction of the project allows it, whichever words say it. `since`: the oldest post that it takes besides. */
+export type Said = NonNullable<ChatDecision['said']> & { rule?: true; since?: number };
 /** Words of a person that tell to do a thing, or why there are none. */
-export type Ground = NonNullable<ChatDecision['said']> | { why: string };
+export type Ground = Said | { why: string };
 
-export type Said = NonNullable<ChatDecision['said']>;
 export const isGround = (found: Ground | undefined): found is Said => !!found && !('why' in found);
 
 const NOT_FOUND =
@@ -47,7 +48,7 @@ const ON_CONDITION = 'They allow it only when something is so that the host cann
 
 const chars = (posts: readonly ChatPost[]): number => posts.reduce((sum, { text }) => sum + text.length, 0);
 /** When the instructions became what they are; not later than that, where it is not known to the minute. */
-const writtenAt = ({ earlier, instructions, instructionsAt, createdAt }: Project): number =>
+export const writtenAt = ({ earlier, instructions, instructionsAt, createdAt }: Project): number =>
   instructionsAt ?? [...earlier].reverse().find((each) => each.instructions !== instructions)?.at ?? createdAt;
 
 export interface EarlierWords {
@@ -60,6 +61,8 @@ export interface EarlierWords {
   mayUse(post: ChatPost): boolean;
   /** What was said here before that post, for whoever reads what it means. */
   before(postId: string): Exchange['earlier'];
+  /** Whether all of that may be repeated where the thing is done. */
+  mayUseBefore(postId: string): boolean;
   open(text: string): string[];
   /** Another place is another reading. */
   readings(): Readings;
@@ -110,16 +113,20 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
     [...(at < 0 ? [] : [theirs[at]]), ...since].every(
       (post) => isShared(post) && from.mayUse(post) && !saidPrivate(post.text),
     );
+  // So may a condition that is only in what was said before them.
+  const isOpenBefore = at < 0 || from.mayUseBefore(source.id);
   const texts = [source, ...since].map(({ text }) => text);
   return found.map((one, n): Ground => {
     if (!isOpen && (!one.yes || one.onlyIf)) return { why: NOT_SAID_WHY };
+    if (one.yes && one.onlyIf && !isOpenBefore) return { why: NOT_SAID_WHY };
     if (!one.yes) return { why: one.why };
     // The task sees to a condition of an answer: it is told of it with the words (`decidedText`).
     if (one.onlyIf && operations[n].kind !== 'answer') return { why: `${ON_CONDITION}: ${one.onlyIf}.` };
-    // Each sentence goes only where its own post may be repeated.
+    // Each sentence goes only where its own post may be repeated, and it takes all of them to say it: “when I say so”
+    // is no yes without the “now”.
     const open = (id: string) => id === source.id || since.some((post) => post.id === id && from.mayUse(post));
-    const says = one.says.map((number) => sentences[number]).filter(({ postId }) => open(postId));
-    if (!says.length) return { why: NOT_HERE };
+    const says = one.says.map((number) => sentences[number]);
+    if (!says.length || !says.every(({ postId }) => open(postId))) return { why: NOT_HERE };
     const quoted = says.map(({ words }) => words);
     if (quoted.some((each) => saidPrivate(each)) || belowPrivate(quoted, texts)) return { why: SAYS_PRIVATE };
     // Such a word may stop it. It allows nothing before its own turn, which would do the same once more.
@@ -130,8 +137,22 @@ export async function earlierGround(from: EarlierWords, operations: readonly Ope
     const old = ({ postId, at: when }: (typeof sentences)[number]) =>
       postId !== INSTRUCTIONS && chat.now() - when > APPROVAL_LASTS_MS;
     if (one.says.some((number) => old(sentences[number]))) return { why: LONG_AGO };
+    // It holds no longer than the oldest post it needs.
+    const posts = says.filter(({ postId }) => postId !== INSTRUCTIONS).map(({ at: when }) => when);
+    const oldest = posts.length ? Math.min(...posts) : undefined;
+    // Under a rule it is the rule that allows it, also where the words that count are of a later post. Those are shown to
+    // whoever may see that post.
+    // A rule is read by fewer people than a post: beside the words of one it is not quoted, only said to be there (`rule`).
+    const ofPosts = says.filter((each) => each.postId !== INSTRUCTIONS);
+    const shown = ofPosts.length ? ofPosts : says;
+    const [{ postId, at: when }] = shown;
     return {
-      ...{ postId: says[0].postId, at: says[0].at, words: says.map(({ words }) => words).join(' ') },
+      ...(at < 0 ? { rule: true as const, ...(oldest === undefined ? {} : { since: oldest }) } : {}),
+      ...{
+        postId,
+        at: at < 0 ? when : (oldest ?? when),
+        words: shown.map(({ words }) => words).join(' '),
+      },
       ...(one.onlyIf ? { onlyIf: one.onlyIf } : {}),
     };
   });
