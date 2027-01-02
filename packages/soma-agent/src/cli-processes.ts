@@ -91,16 +91,16 @@ export function newRunId(): string {
 
 /**
  * The start time of `pid` as `ps` reports it (second resolution), or undefined when no such process runs, or `ps` does
- * not say. In this machine's time zone: the lock and the records of older agents hold it so.
+ * not say (within `timeout` ms, if given). In this machine's time zone: the lock and the records of older agents hold it so.
  */
-export function processStartTime(pid: number, zone?: 'UTC'): string | undefined {
+export function processStartTime(pid: number, zone?: 'UTC', timeout?: number): string | undefined {
   if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
   try {
     const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
       encoding: 'utf8',
       env: { PATH: '/usr/bin:/bin', LC_ALL: 'C', ...(zone ? { TZ: zone } : {}) },
       stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 5_000, // The whole agent waits for it.
+      timeout,
       killSignal: 'SIGKILL',
     }).trim();
     return out ? out.replace(/\s+/g, ' ') : undefined;
@@ -389,21 +389,19 @@ interface SweepOptions {
 export async function sweepCliSession(record: CliProcessRecord, options: SweepOptions): Promise<SessionSweep> {
   const seen = options.seen?.(record.runId);
   let ended = false;
-  let blind = false;
-  for (;;) {
+  // Three at most: its CLI may live on and start more, and an agent that is revoked must end.
+  for (let pass = 1; ; pass += 1) {
     const known = new Map(seen?.noted);
     const outcome = await sweepOnce(record, seen?.noted ?? new Map(record.noted), options);
-    // One that could not tell gets one more try, for what a look still under way says: an agent that is revoked goes after
-    // it. Not for ever: its CLI may be alive, and then there is always a look.
-    if (blind && outcome === 'blind') return 'blind';
-    blind = outcome === 'blind';
     ended ||= outcome === 'ended';
     // A look the executor began while the CLI ran may come in only now, and name a helper nothing else finds: then all
-    // of it once more, from a new list (the pid may be another program's by now). Waited for only here, once the CLI is
-    // dead: nothing holds the first signal back.
+    // of it once more, from a new list (the pid may be another program's by now). Waited for only here: nothing holds the
+    // first signal back.
     const looking = seen?.looking();
-    if (!looking && (!seen || sameEntries(known, seen.noted))) return ended && !blind ? 'ended' : outcome;
     await looking;
+    const same = !seen || sameEntries(known, seen.noted);
+    if (same && (!looking || pass === 3)) return ended && outcome !== 'blind' ? 'ended' : outcome;
+    if (pass === 3) return 'blind'; // What came last has its name on the record by now.
   }
 }
 
@@ -430,7 +428,9 @@ async function sweepOnce(
     }
     const leader = rows?.find((row) => row.pid === record.pid && !row.state?.startsWith('Z'));
     // An older agent's record has its start time in this machine's time zone alone: read so, too. None: the next look tells.
-    const started = leader && (record.born ? leader.started : (hooks.startTime ?? processStartTime)(record.pid));
+    // (The whole agent waits for that look.)
+    const readLocal = hooks.startTime ?? ((pid: number) => processStartTime(pid, undefined, 5_000));
+    const started = leader && (record.born ? leader.started : readLocal(record.pid));
     if (leader && started === undefined) {
       rows = undefined;
       listFailure = 'its start time could not be read';
@@ -550,7 +550,7 @@ export async function sweepOrphanClis(
     const lacksNames = record.state === 'spawned' && record.named === true && !isNamed(runDir, runId);
     if (lacksNames && !options.seen?.(runId)) {
       options.onError?.(
-        `${full}: what this CLI had started could not be written down, so nobody can tell that it is over: kept. Remove the file once nothing of it runs`,
+        `${full}: what this CLI had started could not be written down, so nobody can tell that it is over: kept. Once nothing of it runs, remove the file; if the card is still held then, \`agent release\` in its thread frees it`,
       );
       result.kept.push(runId);
       continue;

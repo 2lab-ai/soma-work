@@ -22,10 +22,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ChannelClose, Frame, FrameChannel, SpawnFrame } from '@soma/remote-node';
 import { packPluginBundle } from '@soma/remote-node/plugin-bundle';
-import { connectionLostReason } from '@soma/remote-node/turn-link';
+import { connectionLostReason, type TurnLink } from '@soma/remote-node/turn-link';
 import { type AgentTiming, type RunningAgent, startAgent } from '@soma/soma-agent/agent';
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS } from '@soma/soma-agent/backoff';
 import type { NodeCredentials } from '@soma/soma-agent/credentials';
+import { runnablePath, TURN_TEMP_ROOTS } from '@soma/soma-agent/node-env';
 import { agentPaths } from '@soma/soma-agent/paths';
 import { registerNode } from '@soma/soma-agent/register';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -45,12 +46,15 @@ interface Proxy {
   target(port: number): void;
   /** What goes through a connection made from now on takes so long each way (ms). */
   lag(ms: number): void;
+  /** No acknowledgment of the main host gets through from now on. */
+  noAcks(): void;
   close(): Promise<void>;
 }
 
 async function startProxy(targetPort: number): Promise<Proxy> {
   let target = targetPort;
   let lag = 0;
+  let deaf = false;
   const pairs = new Set<{ client: net.Socket; upstream: net.Socket; kind: string }>();
   let blocked = false;
   const server = net.createServer((client) => {
@@ -75,7 +79,9 @@ async function startProxy(targetPort: number): Promise<Proxy> {
       }
       pass(upstream, chunk);
     });
-    upstream.on('data', (chunk: Buffer) => pass(client, chunk));
+    upstream.on('data', (chunk: Buffer) => {
+      if (!(deaf && chunk.includes('"type":"ack"'))) pass(client, chunk);
+    });
     const end = () => {
       client.destroy();
       upstream.destroy();
@@ -106,6 +112,9 @@ async function startProxy(targetPort: number): Promise<Proxy> {
     lag(ms) {
       lag = ms;
     },
+    noAcks() {
+      deaf = true;
+    },
     close: () =>
       new Promise<void>((resolve) => {
         for (const pair of pairs) {
@@ -134,6 +143,8 @@ let root: string;
 let main: RoutesServer;
 let proxy: Proxy;
 let agent: RunningAgent;
+/** A folder of programs on the node's PATH. */
+let bin = '';
 let credentials: NodeCredentials;
 let cleared: string[];
 /** What the node's scan for processes a turn left finds. */
@@ -153,8 +164,11 @@ async function startNode(agentWindowMs: number, timing: Partial<AgentTiming> = {
     `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${CLI_VERSION} (Claude Code)"; exit 0; fi\nexec "${process.execPath}" -e "process.on('SIGTERM', () => {}); process.stdin.pipe(process.stdout)" "${root}" "$1"\n`,
     { mode: 0o755 },
   );
-  const bin = path.join(root, 'bin');
-  fs.mkdirSync(bin);
+  // The node takes no program from a folder below /tmp, where turns write; that may be the temp folder here.
+  const cache = path.resolve('node_modules', '.cache');
+  const belowTmp = TURN_TEMP_ROOTS.some((temp) => `${fs.realpathSync(os.tmpdir())}/`.startsWith(`${temp}/`));
+  if (belowTmp) fs.mkdirSync(cache, { recursive: true });
+  bin = fs.realpathSync(fs.mkdtempSync(path.join(belowTmp ? cache : os.tmpdir(), 'rn10b-bin-')));
   fs.symlinkSync('/bin/echo', path.join(bin, 'tool'));
   const paths = agentPaths(path.join(nodeHome, '.soma-agent'));
   const issued = main.services.tokens.issue(OWNER);
@@ -321,6 +335,7 @@ afterEach(async () => {
   await main?.close();
   for (const host of gone.splice(0)) await host.close();
   if (root) fs.rmSync(root, { recursive: true, force: true });
+  if (bin) fs.rmSync(bin, { recursive: true, force: true });
 });
 
 describe('RN-10b end to end — a node turn survives a short connection drop', { timeout: 120_000 }, () => {
@@ -742,21 +757,17 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
       expect(roots).toHaveLength(1);
     });
 
+    const hooksInTheTree = () =>
+      execFileSync('git', ['-C', repo, 'config', 'core.hooksPath', path.join(repo, 'hooks')]);
+    const programLeadsIntoIt = () => {
+      expect(runnablePath(bin, TURN_TEMP_ROOTS)).toBe(bin); // the node runs programs from there
+      fs.rmSync(path.join(bin, 'tool'));
+      fs.symlinkSync(path.join(repo, 'tool'), path.join(bin, 'tool'));
+    };
     it.each([
-      [
-        'its Git runs hooks from a folder in the tree',
-        () => execFileSync('git', ['-C', repo, 'config', 'core.hooksPath', path.join(repo, 'hooks')]),
-        /checkout/,
-      ],
-      [
-        'a program this node runs leads into it',
-        () => {
-          fs.rmSync(path.join(root, 'bin', 'tool'));
-          fs.symlinkSync(path.join(repo, 'tool'), path.join(root, 'bin', 'tool'));
-        },
-        /runs programs from .* the chosen checkout/,
-      ],
-    ])('does not start in a checkout when %s since', async (_what, change, why) => {
+      ['its Git runs hooks from a folder in the tree', hooksInTheTree, /checkout/],
+      ['a program this node runs leads into it', programLeadsIntoIt, /runs programs from .* the chosen checkout/],
+    ] as const)('does not start in a checkout when %s since', async (_what, change, why) => {
       await startNode(60_000);
       const turn = await readyWhileAway(true);
       change();
@@ -777,6 +788,24 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
       expect(fs.readFileSync(copy, 'utf8')).toBe('read me');
     });
 
+    // Bot review of #1768 at fec7b536 (P1).
+    it('… never, when the main host does not acknowledge what was said to it: it ends, in words', async () => {
+      // After its window the link calls nothing a backlog any more, acknowledged or not: a stop may still be on its way.
+      const WINDOW_MS = 10_000;
+      await startNode(WINDOW_MS, { earlierTurnWaitMs: WINDOW_MS + 4_000 });
+      let fetched: () => void = () => {};
+      cliFetched = () => new Promise<void>((resolve) => (fetched = resolve));
+      const turn = await withPlugin('away', false);
+      await new Promise((r) => setTimeout(r, 1_000)); // the node has the spawn, and nothing it said is open
+      proxy.noAcks();
+      proxy.cut('data');
+      await waitFor(() => agentLog.some((l) => l.includes('turn away: re-attached')), 10_000, 'its connection back');
+      fetched();
+      await waitFor(() => turn.closes.length === 1, 40_000, 'the turn over');
+      expect(turn.errors).toEqual(['refused: the main host did not answer on its connection in time']);
+      expect(cliPid('away')).toBeUndefined();
+    });
+
     it('is looked at again though its connection is back by then', async () => {
       await startNode(60_000);
       let give: () => void = () => {};
@@ -785,7 +814,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
       proxy.cut('data');
       await waitFor(() => agentLog.some((l) => l.includes('turn away: re-attached')), 10_000, 'its connection back');
       await new Promise((r) => setTimeout(r, 1_000)); // and all that was sent again is taken
-      execFileSync('git', ['-C', repo, 'config', 'core.hooksPath', path.join(repo, 'hooks')]);
+      hooksInTheTree();
       give();
       await waitFor(() => turn.closes.length === 1, 15_000, 'the turn over');
       expect(cliPid('away')).toBeUndefined();
@@ -814,10 +843,12 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     let sealed = false;
     turn.channel.onFrame((frame) => (sealed ||= 'ch' in frame && frame.ch === 'mirror' && frame.type === 'seal'));
     turn.channel.send({ type: 'kill', signal: 'SIGTERM' });
-    await new Promise((r) => setTimeout(r, 300)); // the node has it
+    await waitFor(() => (turn.channel as TurnLink).stats().keptFrames === 0, 15_000, 'the node to have it');
     fetched();
     await waitFor(() => turn.exits.length === 1, 15_000, 'the turn over');
     expect(sealed).toBe(true);
+    expect(turn.errors).toEqual(['the main side ended the turn before its CLI started']);
+    expect(cliPid('stopped')).toBeUndefined();
   });
 
   it('a turn whose files are still fetched when both connections go is over, as ever, also when it has waited', async () => {

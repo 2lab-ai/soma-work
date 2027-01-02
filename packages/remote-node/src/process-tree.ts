@@ -92,8 +92,8 @@ export function processListingProblem(env: NodeJS.ProcessEnv = process.env): str
     out = execFileSync('ps', PS_ARGS, {
       encoding: 'utf8',
       maxBuffer: 1 << 26,
-      timeout: 15_000,
-      env: { ...env, LC_ALL: 'C' },
+      timeout: SESSION_LIST_TIMEOUT_MS,
+      env: { ...env, LC_ALL: 'C', TZ: 'UTC' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (error) {

@@ -588,6 +588,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     channel.close('exited');
   };
 
+  /** The card's folder at the first try: what was written there, and the turn's mirror, stay with that one. */
+  let home: { readonly path: string; readonly identity: ReturnType<typeof folderIdentity> } | undefined;
   /** {@link NodeExecutorConfig.mayStart} said no: from the start, once it says yes. What comes meanwhile waits; a kill ends it. */
   const again = (frame: SpawnFrame) => {
     if (over()) return;
@@ -613,6 +615,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     // RN-9 — with a chosen checkout the card's own folder is `checkout.cardFolder` (its uploads); the CLI's is `cwd`.
     const folder = prepareWorkingDirectory(frame.checkout ? frame.checkout.cardFolder : frame.cwd, config.workRoot);
     if ('problem' in folder) return refuse(folder.problem, frame.turnId);
+    home ??= { path: folder.path, identity: folderIdentity(folder.path) };
+    const { identity } = home;
+    if (folder.path !== home.path || !stillTheFolder(folder.path, identity)) {
+      held.length = 0;
+      return refuse('the folder of this turn changed while it was made ready', frame.turnId);
+    }
     if (folder.created) emit({ type: 'created-cwd', turnId: frame.turnId, cwd: folder.path });
     if (frame.checkout !== undefined) return startInCheckout(frame, frame.checkout, executable, folder.path);
     // From here on the frame names the folder as it is on this node.
@@ -626,7 +634,6 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     // The profile first (#1533): what arrives meanwhile waits, and a failure refuses the spawn. The folder checked above
     // must still be that folder when the CLI starts (bot review of #1553): the profile is made asynchronously, and a
     // folder swapped meanwhile — for a link out, or another folder — is not the one the checks were about.
-    const identity = folderIdentity(folder.path);
     preparing = true;
     materialize(frame, folder.path).then(
       (extra) =>
@@ -644,6 +651,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
         }),
       (error: Error) => {
         preparing = false;
+        if (config.mayStart?.() === false) return again(frame); // It asked over a connection that was away.
         held.length = 0;
         if (over()) return;
         refuse(`this node could not make the turn's profile: ${error?.message ?? String(error)}`, frame.turnId);
@@ -789,7 +797,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
                 }
                 for (const next of held.splice(0)) deliver(next);
               }),
-            (error: Error) => fail(`this node could not make the turn's profile: ${error?.message ?? String(error)}`),
+            (error: Error) => {
+              if (config.mayStart?.() !== false)
+                return fail(`this node could not make the turn's profile: ${error?.message ?? String(error)}`);
+              release();
+              again(frame);
+            },
           );
         }),
       (error: Error) =>

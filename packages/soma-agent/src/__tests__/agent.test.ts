@@ -19,7 +19,7 @@ import { MAX_CONTROL_PATH_FACTS_PATHS } from '@soma/remote-node/control-frames';
 import { type Frame, fromWireData, toWireData } from '@soma/remote-node/frames';
 import { decodePathFactsAnswer, encodePathFactsQuery } from '@soma/remote-node/path-facts';
 import { isProcessAlive } from '@soma/remote-node/process-tree';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeFakeClaude } from '../__fixtures__/fake-cli';
 import { type FakeMain, startFakeMain } from '../__fixtures__/fake-main';
 import { type FakeRegistry, packCli, startFakeRegistry } from '../__fixtures__/fake-registry';
@@ -492,11 +492,20 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
 
     // Bot review of #1768 at 798dd1c6: the last refusal's own wait can be longer than what is left of those minutes.
     it('… also when a refusal was the last thing heard in them', async () => {
-      await lost({ ...TIMING, reconnectSoonMs: 700 }, '503 Service Unavailable');
-      await waitFor(() => waits().length >= 4, 5_000, 'three refusals');
-      main.away('502 Bad Gateway'); // the fourth wait (400) ends past the 700
-      await waitFor(() => waits().length >= 6, 10_000, 'two waits after those minutes');
-      expect(waits()).toEqual([60, 100, 200, 400, 100, 200]);
+      const MINUTES = 600_000;
+      const now = performance.now.bind(performance);
+      let passed = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + passed);
+      try {
+        await lost({ ...TIMING, reconnectSoonMs: MINUTES }, '503 Service Unavailable');
+        await waitFor(() => waits().length >= 4, 10_000, 'three refusals');
+        main.away('502 Bad Gateway');
+        passed = MINUTES; // they end in the fourth wait (400)
+        await waitFor(() => waits().length >= 6, 10_000, 'two waits after those minutes');
+        expect(waits()).toEqual([60, 100, 200, 400, 100, 200]);
+      } finally {
+        clock.mockRestore();
+      }
     });
   });
 

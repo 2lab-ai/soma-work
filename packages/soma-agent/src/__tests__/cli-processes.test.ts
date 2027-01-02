@@ -852,7 +852,30 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       const looking = () => (++looks < 50 ? new Promise<void>((resolve) => setImmediate(resolve)) : undefined);
       const findMarked = () => Promise.reject(new Error('the scan failed'));
       expect(await sweep({ noted: new Map(), looking }, {}, { findMarked })).toMatchObject({ kept: [run(4280)] });
-      expect(looks).toBe(1);
+      expect(looks).toBe(3);
+    });
+
+    it('… also one that starts something new all the time: that turn is not said to be over', async () => {
+      const noted = new Map<number, string>();
+      let looks = 0;
+      const looking = () => Promise.resolve().then(() => void noted.set(++looks + 5_000, 'T7'));
+      expect(await sweep({ noted, looking })).toMatchObject({ kept: [run(4280)] });
+      expect(looks).toBe(3);
+    });
+
+    // Bot review of #1768 at fec7b536 (P1): that look began while the CLI ran, and the pass that ended the CLI was the last.
+    it('… and what the last look names is ended, too, though no pass could tell', async () => {
+      running.set(CLI.pid, { started: CLI.started, leads: true });
+      const noted = new Map<number, string>();
+      let asked = 0;
+      const looking = () => {
+        asked += 1;
+        if (asked === 1) return Promise.resolve();
+        return asked === 2 ? Promise.resolve().then(() => void noted.set(HELPER.pid, HELPER.started)) : undefined;
+      };
+      const findMarked = () => Promise.reject(new Error('the scan failed'));
+      expect(await sweep({ noted, looking }, {}, { findMarked })).toMatchObject({ kept: [run(4280)] });
+      expect([...new Set(signalled)]).toEqual([CLI.pid, HELPER.pid]);
     });
 
     it('… and where it saw nothing more, what was ended before it still counts', async () => {

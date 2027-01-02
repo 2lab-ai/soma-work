@@ -849,16 +849,18 @@ export function startAgent(options: AgentOptions): RunningAgent {
      * side acknowledges behind all that stood there.
      */
     let settled = () => true;
+    /** That word, by its number. */
+    let word = 0;
     /** Its connection was lost, and nothing of the turn was checked anew since. */
     let wasLost = false;
     if (frame.resume !== undefined) {
       const link = createTurnLink({ windowMs: timing.resumeWindowMs });
-      // The link waits until the main side has taken what was sent again, and that word is the last of it.
-      settled = () => !link.waiting;
+      settled = () => link.state === 'attached' && link.stats().ackedSeq >= word;
       link.onState((state) => {
         if (state !== 'detached' || turn.pid !== undefined) return;
         wasLost = true;
         link.send({ type: 'stderr', data: '' });
+        word = link.stats().lastSeq;
       });
       link.attach(webSocketMessageChannel(socket, decodeLinkMessage));
       resumer.add(ref, frame.resume, link);
@@ -921,6 +923,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
       inner.send({ type: 'error', message: `refused: ${why}` });
       inner.close('input refused');
     };
+    /** When its CLI was first held back though it was ready (`mayStart`). */
+    let heldSince: number | undefined;
     /** The turn as the loopback proxy serves it (from its spawn's turn token on). */
     let proxied: TurnHandle | undefined;
     /** Review R1 of #1553 — the end of what the turn's profile made for it alone (its project config root). */
@@ -1261,7 +1265,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
       mayStart: () => {
         const may = !wasLost;
         wasLost &&= !settled();
-        return may;
+        if (may) return true;
+        heldSince ??= performance.now();
+        if (performance.now() - heldSince >= timing.earlierTurnWaitMs) {
+          refuseInput('the main host did not answer on its connection in time');
+        }
+        return false;
       },
       listProcesses: hooks.table,
       listSession: hooks.listSession,

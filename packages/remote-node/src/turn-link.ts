@@ -194,6 +194,9 @@ export interface TurnLinkStats {
   readonly keptBytes: number;
   /** Slots of the backing store still holding a frame — acknowledged ones are let go at once (G7). */
   readonly retainedSlots: number;
+  /** The last frame this end was given to send, and the last one the peer has acknowledged (0: none). */
+  readonly lastSeq: number;
+  readonly ackedSeq: number;
 }
 
 export interface TurnLink extends FrameChannel {
@@ -645,7 +648,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     stats() {
       let retainedSlots = 0;
       for (const entry of kept) if (entry !== undefined) retainedSlots += 1;
-      return { keptFrames: kept.length - head, keptBytes, retainedSlots };
+      return { keptFrames: kept.length - head, keptBytes, retainedSlots, lastSeq: outSeq, ackedSeq };
     },
     get isClosed() {
       return closed;

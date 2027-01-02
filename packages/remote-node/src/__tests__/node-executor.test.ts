@@ -647,11 +647,18 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     ['a card folder', false],
     ['a checkout', true],
   ] as const)('a spawn in %s that is ready and may not start yet', (_where, chosen) => {
-    async function notYet(more: { second?: () => { path: string } | { problem: string } } = {}) {
+    const OTHER_CARD = 's-other';
+    async function notYet(
+      more: { second?: () => { path: string } | { problem: string }; fails?: boolean; linked?: boolean } = {},
+    ) {
       const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
       const root = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'allowed-')));
       const repo = path.join(root, 'repo');
       fs.mkdirSync(repo);
+      if (more.linked) {
+        fs.mkdirSync(path.join(workRoot, 's-real'));
+        fs.symlinkSync('s-real', path.join(workRoot, 's-again'));
+      }
       const may = { start: false };
       const made: string[] = [];
       let checks = 0;
@@ -660,6 +667,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
         checkCheckout: async () => (++checks > 1 && more.second ? more.second() : { path: repo }),
         materialize: async () => {
           made.push(`--made-${made.length + 1}`);
+          if (more.fails && made.length === 1) throw new Error('the main host did not answer');
           return [made.at(-1) as string];
         },
         mayStart: () => may.start,
@@ -677,17 +685,36 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       return { session, may, made, checks: () => checks, folder: path.join(workRoot, 's-again') };
     }
 
-    it('is made ready again from the start once it may, and starts once, with what it was sent', async () => {
-      const { session, may, made, checks, folder } = await notYet();
-      // Another folder is there now: no matter, nothing of the first look counts.
-      fs.renameSync(folder, `${folder}-before`);
+    it.each([
+      ['', false],
+      [', also when it could not be made ready without its connection', true],
+    ])('is made ready again from the start once it may, and starts once, with what it was sent%s', async (_when, fails) => {
+      const { session, may, made, checks } = await notYet({ fails });
       may.start = true;
       await until(() => session.exit() !== undefined, 10_000, 'exit');
       expect(session.exit()).toMatchObject({ code: 0 });
       expect([made.length, checks()]).toEqual([2, chosen ? 2 : 0]);
       expect(session.events.filter((e) => e.type === 'spawned')).toHaveLength(1);
       expect((JSON.parse(session.stdout()) as { argv: string[] }).argv).toContain('--made-2');
-      expect(fs.existsSync(folder)).toBe(true);
+    });
+
+    // Bot review of #1768 at fec7b536 (P1): an upload would go there, and the turn's mirror stay with the folder before.
+    it.each([
+      ['a link to another card’s', (folder: string) => fs.symlinkSync(OTHER_CARD, folder)],
+      ['a new one', (folder: string) => fs.mkdirSync(folder)],
+      ['none', () => undefined],
+      ['a link that leads elsewhere now', (folder: string) => fs.symlinkSync(OTHER_CARD, folder), true],
+    ])('is refused when the card’s folder is another one by then (%s): nothing more is made in it', async (_what, put, linked = false) => {
+      const { session, may, made, folder } = await notYet({ linked });
+      fs.mkdirSync(path.join(path.dirname(folder), OTHER_CARD));
+      fs.renameSync(folder, `${folder}-before`);
+      put(folder);
+      may.start = true;
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.find((f) => f.type === 'error')).toMatchObject({
+        message: 'the folder of this turn changed while it was made ready',
+      });
+      expect([made.length, session.events.some((e) => e.type === 'spawned')]).toEqual([1, false]);
     });
 
     it('ends when it is stopped meanwhile: nothing starts, and nothing is made ready any more', async () => {
