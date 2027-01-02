@@ -307,6 +307,7 @@ function serve(
     baseEnv?: Record<string, string>;
     spawnEnv?: NodeExecutorConfig['spawnEnv'];
     materialize?: NodeExecutorConfig['materialize'];
+    mayStart?: NodeExecutorConfig['mayStart'];
     checkCheckout?: NodeExecutorConfig['checkCheckout'];
     killGraceMs?: number;
     executable?: string;
@@ -364,6 +365,7 @@ function serve(
     baseEnv: overrides.baseEnv ?? { PATH: process.env.PATH ?? '/usr/bin:/bin' },
     ...(overrides.spawnEnv ? { spawnEnv: overrides.spawnEnv } : {}),
     ...(overrides.materialize ? { materialize: overrides.materialize } : {}),
+    ...(overrides.mayStart ? { mayStart: overrides.mayStart } : {}),
     ...(overrides.checkCheckout ? { checkCheckout: overrides.checkCheckout } : {}),
     resolveCli: (version) =>
       version === '1.0.0' ? (overrides.executable ?? (cli ? wrappers[cli] : undefined)) : undefined,
@@ -638,6 +640,72 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.exit()).toMatchObject({ cleared: true });
     expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
     expect(reached.at(-1)).toBe(at);
+  });
+
+  // Bot review of #1768 at 839d1617 (P1): nothing waits between what was checked of a spawn and its CLI.
+  describe.each([
+    ['a card folder', false],
+    ['a checkout', true],
+  ] as const)('a spawn in %s that is ready and may not start yet', (_where, chosen) => {
+    async function notYet(more: { second?: () => { path: string } | { problem: string } } = {}) {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'allowed-')));
+      const repo = path.join(root, 'repo');
+      fs.mkdirSync(repo);
+      const may = { start: false };
+      const made: string[] = [];
+      let checks = 0;
+      const session = serve('envDump', {
+        workRoot,
+        checkCheckout: async () => (++checks > 1 && more.second ? more.second() : { path: repo }),
+        materialize: async () => {
+          made.push(`--made-${made.length + 1}`);
+          return [made.at(-1) as string];
+        },
+        mayStart: () => may.start,
+      });
+      session.main.send(
+        spawnFrame(chosen ? repo : 's-again', {
+          ...(chosen ? { checkout: { root, cardFolder: 's-again' } } : {}),
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
+      session.main.send({ type: 'stdin-end' });
+      await until(() => made.length === 1, 5_000, 'the preparation');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect([made.length, session.events.some((e) => e.type === 'spawned')]).toEqual([1, false]);
+      return { session, may, made, checks: () => checks, folder: path.join(workRoot, 's-again') };
+    }
+
+    it('is made ready again from the start once it may, and starts once, with what it was sent', async () => {
+      const { session, may, made, checks, folder } = await notYet();
+      // Another folder is there now: no matter, nothing of the first look counts.
+      fs.renameSync(folder, `${folder}-before`);
+      may.start = true;
+      await until(() => session.exit() !== undefined, 10_000, 'exit');
+      expect(session.exit()).toMatchObject({ code: 0 });
+      expect([made.length, checks()]).toEqual([2, chosen ? 2 : 0]);
+      expect(session.events.filter((e) => e.type === 'spawned')).toHaveLength(1);
+      expect((JSON.parse(session.stdout()) as { argv: string[] }).argv).toContain('--made-2');
+      expect(fs.existsSync(folder)).toBe(true);
+    });
+
+    it('ends when it is stopped meanwhile: nothing starts, and nothing is made ready any more', async () => {
+      const { session, may, made } = await notYet();
+      session.main.send({ type: 'kill', signal: 'SIGTERM' });
+      await until(session.closed, 5_000, 'close');
+      may.start = true;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(session.exit()).toMatchObject({ cleared: true });
+      expect([made.length, session.events.some((e) => e.type === 'spawned')]).toEqual([1, false]);
+    });
+
+    it.runIf(chosen)('is refused when the checkout does not pass any more', async () => {
+      const { session, may, made } = await notYet({ second: () => ({ problem: 'its hooks are in the tree' }) });
+      may.start = true;
+      await until(session.closed, 5_000, 'close');
+      expect([made.length, session.events.some((e) => e.type === 'spawned')]).toEqual([1, false]);
+    });
   });
 
   // Bot review of #1553 at 96549cbd (P1): the folder checked before the profile is made must still be that folder when

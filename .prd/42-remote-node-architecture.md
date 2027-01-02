@@ -285,7 +285,7 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | 수명(TTL) | 30 s | RN-2b |
 | 전달 | data 연결 업그레이드의 `Authorization: Bearer <token>` 헤더로만 — URL · 로그 · 파일에 값 없음. 메인은 해시만 보관 | 노드(RN-2a, 시험 C2) · RN-2b |
 | 수락 | 그 순간 발급한 노드의 같은 세대 control이 살아 있을 때만(C3) | RN-2b |
-| CLI 다운로드와 TTL | 노드가 data 연결을 먼저 열어 토큰을 바로 쓰고 CLI는 그 뒤 확보한다(최대 10 분). 그다음 같은 세션의 앞 턴이 그 노드에서 끝난 것을 확인할 때까지 기다린다(최대 10분, 넘으면 글로 거절; 연결이 없는 동안에는 시작하지 않고, 기다리는 턴은 control이 끊겨도 재부착한다 — 에이전트 0.7.1, #1768). 그동안 메인이 보낸 프레임은 순서대로 기다린다 — 받은 메시지 바이트 합 16 MiB · 1024개까지, 두 번째 `spawn`은 쌓기 전에 거절. CLI를 확보하는 사이 data가 닫히거나 control이 끊기면 기다린 프레임은 버리고 CLI를 시작하지 않는다. 노드는 data 연결을 열기 **전에** 그 턴(sessionKey · turnId · `preparing`)을 디스크에 남긴다 — 남기지 못하면 data 연결을 열지 않는다(토큰 미사용). CLI 확보 중 에이전트가 죽으면 다음 에이전트가 기동 때 그 턴을 `turn-ended {cleared: true}`로 보낸다(CLI는 실행된 적 없음, ack까지 재전송) — C4, 노드 시험 C4 · `agent.waiting.test.ts` · `cli.test.ts` 'killed while it fetched' | 노드(RN-2a) |
+| CLI 다운로드와 TTL | 노드가 data 연결을 먼저 열어 토큰을 바로 쓰고 CLI는 그 뒤 확보한다(최대 10 분). 그다음 같은 세션의 앞 턴이 그 노드에서 끝난 것을 확인할 때까지 기다린다(최대 10분, 넘으면 글로 거절; 연결이 없는 동안에는 시작하지 않고, 준비하다 끊겼으면 처음부터 다시 준비한다; 기다리는 턴은 control이 끊겨도 재부착한다, 고른 체크아웃의 턴은 아니다 — 에이전트 0.7.1, #1768). 그동안 메인이 보낸 프레임은 순서대로 기다린다 — 받은 메시지 바이트 합 16 MiB · 1024개까지, 두 번째 `spawn`은 쌓기 전에 거절. CLI를 확보하는 사이 data가 닫히거나 control이 끊기면 기다린 프레임은 버리고 CLI를 시작하지 않는다. 노드는 data 연결을 열기 **전에** 그 턴(sessionKey · turnId · `preparing`)을 디스크에 남긴다 — 남기지 못하면 data 연결을 열지 않는다(토큰 미사용). CLI 확보 중 에이전트가 죽으면 다음 에이전트가 기동 때 그 턴을 `turn-ended {cleared: true}`로 보낸다(CLI는 실행된 적 없음, ack까지 재전송) — C4, 노드 시험 C4 · `agent.waiting.test.ts` · `cli.test.ts` 'killed while it fetched' | 노드(RN-2a) |
 | 다른 검사 | 턴 토큰(R7) · git 토큰(R8) 검사를 대신하지 않는다 | — |
 
 끊김과 폐기 (C5 · C6 · C7):

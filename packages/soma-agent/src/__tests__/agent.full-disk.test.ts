@@ -12,6 +12,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 
 const disk = vi.hoisted(() => ({
   full: false,
+  /** Full for the marks alone, which are made again behind a record with names. */
+  noMarks: false,
   /** How often a turn's record was written. */
   writes: 0,
   /** What happens right before and right after a record with names is written. */
@@ -31,6 +33,11 @@ vi.mock('../fs-util', async (original) => {
       if (names) disk.at?.('before');
       real.writeFileAtomic(file, data, mode);
       if (names) disk.at?.('after');
+      // The mark is made in this same step: it finds no room.
+      if (names && disk.noMarks) {
+        fs.chmodSync(path.dirname(file), 0o500);
+        setImmediate(() => fs.chmodSync(path.dirname(file), 0o700));
+      }
     },
   };
 });
@@ -45,6 +52,7 @@ import {
 } from '../__fixtures__/agent-harness';
 import type { FakeRegistry } from '../__fixtures__/fake-registry';
 import { createCliProcessLedger, sweepOrphanClis } from '../cli-processes';
+import { EXIT_REVOKED } from '../exit-codes';
 
 let work: string;
 let registry: FakeRegistry;
@@ -62,6 +70,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   disk.full = false;
+  disk.noMarks = false;
   h = await createAgentHarness(work, registry);
   left = fs.mkdtempSync(path.join(work, 'left-'));
 });
@@ -113,6 +122,56 @@ it('the record says that it lacks the names, a later agent keeps it, and this on
   expect(turn.exit()).toMatchObject({ cleared: true });
   expect(isProcessAlive(child)).toBe(false);
   expect(records()).toEqual([]);
+}, 60_000);
+
+// Bot review of #1768 at 839d1617: the new names are there, and what says that they are whole finds no room.
+it('a mark that cannot be made again ends nothing: this agent goes on and ends the helper, a later one keeps the record', async () => {
+  disk.noMarks = true;
+  const findMarked = async () => [];
+  h.start({ timing: { ...FAST, orphanRetryMs: 300 }, processes: { findMarked } });
+  await h.main.waitFor('hello');
+  const { channel, turn } = await h.turn({ sessionKey: 'sess-full', turnId: 'full-6' });
+  const cwd = path.join(h.credentials.workRoot, 'full');
+  channel.send({ type: 'spawn', cwd, args: ['helper'], env: {}, cliVersion: CLI, turnId: 'full-6' });
+  await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
+  const { pid, child } = JSON.parse(turn.stdout()) as { pid: number; child: number };
+  helper = child;
+  const files = () => fs.readdirSync(h.paths.run).filter((name) => name.startsWith('turn-'));
+  const file = (end: string) => path.join(h.paths.run, files().find((name) => name.endsWith(end)) ?? 'none');
+  await waitFor(() => files().length === 1 && h.logs.some((line) => line.includes('EACCES')), 15_000, 'no mark');
+  expect([isProcessAlive(pid), isProcessAlive(child), turn.exit()]).toEqual([true, true, undefined]);
+  // An agent that starts now, on what this one would leave.
+  fs.copyFileSync(file('.json'), path.join(left, path.basename(file('.json'))));
+  const record = createCliProcessLedger(left).list()[0];
+  expect(record).toMatchObject({ noted: [[child, expect.any(String)]] });
+  const later = { graceMs: 200, hooks: { findMarked, table: async () => [], listSession: async () => [] } };
+  expect(await sweepOrphanClis(left, later)).toMatchObject({ kept: [record.runId], cleared: [] });
+
+  channel.send({ type: 'kill', signal: 'SIGKILL' });
+  await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+  expect(turn.exit()).toMatchObject({ cleared: true });
+  expect(isProcessAlive(child)).toBe(false);
+  await waitFor(() => files().length === 0, 5_000, 'its record gone');
+}, 60_000);
+
+// Bot review of #1768 at 839d1617: no record names this helper, and nobody may be left who knows it.
+it('revoked while the disk is full: a helper that could not be written down is ended before the agent leaves', async () => {
+  disk.full = true;
+  const agent = h.start({ timing: { ...FAST, killGraceMs: 20_000 }, processes: { findMarked: async () => [] } });
+  await h.main.waitFor('hello');
+  const { channel, turn } = await h.turn({ sessionKey: 'sess-full', turnId: 'full-7' });
+  const cwd = path.join(h.credentials.workRoot, 'full');
+  channel.send({ type: 'spawn', cwd, args: ['helper', 'stubborn'], env: {}, cliVersion: CLI, turnId: 'full-7' });
+  await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
+  const { child } = JSON.parse(turn.stdout()) as { child: number };
+  helper = child;
+  const records = () => fs.readdirSync(h.paths.run).filter((name) => name.startsWith('turn-'));
+  await waitFor(() => records().length === 1, 15_000, 'the helper seen, and no room for it');
+  expect(createCliProcessLedger(h.paths.run).list()[0]).not.toHaveProperty('noted');
+  expect(isProcessAlive(child)).toBe(true);
+  h.main.revoke(h.credentials.nodeId);
+  expect(await agent.done).toBe(EXIT_REVOKED);
+  expect(isProcessAlive(child)).toBe(false);
 }, 60_000);
 
 // Bot review of #1768 at d774c3ff: the names before these would count as whole, and the helper just seen is not in them.
@@ -212,10 +271,13 @@ it('once the disk has room again the record lacks nothing, though that helper is
   await waitFor(() => !isProcessAlive(child), 5_000, 'the helper to end');
   disk.full = false;
   held = true; // the end of the CLI stays under way, for a look at its record
-  process.kill(pid, 'SIGKILL');
-  await waitFor(whole, 5_000, 'the record written');
-  expect(records()).toHaveLength(2);
-  confirm();
+  try {
+    process.kill(pid, 'SIGKILL');
+    await waitFor(whole, 5_000, 'the record written');
+    expect(records()).toHaveLength(2);
+  } finally {
+    confirm();
+  }
   await waitFor(() => turn.exit(), 15_000, 'the turn to end');
   expect(turn.exit()).toMatchObject({ cleared: true });
 }, 60_000);

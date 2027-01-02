@@ -323,13 +323,16 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     });
     await h.main.waitFor('hello');
     const { pid, child } = await stubbornHelper('helper-4', false);
-    await waitFor(() => held, 15_000, 'a look that saw the helper');
-    process.kill(pid, 'SIGKILL'); // not through the channel: that would look first
-    await waitFor(() => !isProcessAlive(pid), 5_000, 'the CLI to end');
     const record = () => createCliProcessLedger(h.paths.run).list()[0] as { noted?: unknown };
-    await new Promise((r) => setTimeout(r, 200));
-    expect(record()).not.toHaveProperty('noted');
-    look();
+    try {
+      await waitFor(() => held, 15_000, 'a look that saw the helper');
+      process.kill(pid, 'SIGKILL'); // not through the channel: that would look first
+      await waitFor(() => !isProcessAlive(pid), 5_000, 'the CLI to end');
+      await new Promise((r) => setTimeout(r, 200));
+      expect(record()).not.toHaveProperty('noted');
+    } finally {
+      look();
+    }
     await waitFor(() => record().noted !== undefined, 700, 'the helper on record at once, not with the next write');
     expect(record().noted).toEqual([[child, processStartTime(child, 'UTC')]]);
     expect(isProcessAlive(child)).toBe(true); // the end is still under way

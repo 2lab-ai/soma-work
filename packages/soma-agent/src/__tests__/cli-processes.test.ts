@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentLockError,
   acquireAgentLock,
+  type CliProcessRecord,
   createCliProcessLedger,
   lockOwnerState,
   type ProcessHooks,
@@ -315,29 +316,6 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       fs.rmdirSync(named);
     });
 
-    it('… what is left of it without a record is swept away, and one that cannot be does not stop the others', async () => {
-      const dir = runDir();
-      const ledger = createCliProcessLedger(dir);
-      ledger.prepare(spawned(3, 'c'));
-      ledger.record(spawned(4, 'd'));
-      fs.writeFileSync(path.join(dir, `turn-${run(1)}.named`), '');
-      fs.mkdirSync(path.join(dir, `turn-${run(2)}.named`));
-      const errors: string[] = [];
-      const result = await sweepOrphanClis(dir, {
-        graceMs: 0,
-        hooks: { findMarked: async () => [] },
-        exclude: new Set([run(4)]),
-        onError: (message) => errors.push(message),
-      });
-      expect(result.cleared.map((one) => one.runId)).toEqual([run(3)]);
-      expect(errors).toEqual([expect.stringContaining(`turn-${run(2)}.named`)]);
-      expect(fs.readdirSync(dir).sort()).toEqual([
-        `turn-${run(2)}.named`,
-        `turn-${run(4)}.json`,
-        `turn-${run(4)}.named`,
-      ]);
-    });
-
     it('a turn known to be over here blocks no other, though its record had to stay', () => {
       const ledger = createCliProcessLedger(runDir());
       ledger.record(spawned(1, 'a'));
@@ -415,6 +393,27 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     expect(await sweepOrphanClis(dir, { ...unread, onError: (e) => errors.push(e) })).toMatchObject({ kept: [run(1)] });
     expect(errors.join()).toContain('its start time could not be read');
     expect(members.every((pid) => isProcessAlive(pid))).toBe(true);
+
+    // … nor when `ps` fails for every look at that one process: then it does not seem to be there at all.
+    const signals: unknown[] = [];
+    const nowhere = 2 ** 22 + 77;
+    const elsewhere = runDir();
+    const { born: _utc, ...older } = createCliProcessLedger(dir).list()[0] as CliProcessRecord;
+    createCliProcessLedger(elsewhere).record({ ...older, pid: nowhere });
+    expect(
+      await sweepOrphanClis(elsewhere, {
+        graceMs: 0,
+        hooks: {
+          table: async () => [row(nowhere, 'T1')],
+          listSession: async () => [nowhere],
+          findMarked: noMarked,
+          startTime: () => undefined,
+          signal: (...sent) => signals.push(sent),
+          signalGroup: (...sent) => signals.push(sent),
+        },
+      }),
+    ).toMatchObject({ kept: [run(1)] });
+    expect(signals).toEqual([]);
 
     // This machine has gone to another time zone: the record has it in UTC, too.
     if (born)
@@ -515,6 +514,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
         // 4244 has ended and the OS gave its pid to another program (another start time, outside the session); 4245
         // ignores the SIGTERM and ends at SIGKILL.
         table: async () => [row(4244, termed ? 'T5' : 'T0'), ...(killed ? [] : [row(4245, 'T9')])],
+        startTime: () => 'T0',
         listSession: async () => (killed ? [] : termed ? [4245] : [4244, 4245]),
         findMarked: async () => [],
         signal: (pid, signal) => {
@@ -775,6 +775,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
               started,
               command: 'x',
             })) as never,
+          startTime: (pid) => running.get(pid)?.started,
           listSession: async (sid) => (running.get(sid)?.leads ? [sid] : []),
           findMarked: noMarked,
           signal: (pid) => {

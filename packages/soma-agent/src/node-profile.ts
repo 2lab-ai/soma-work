@@ -100,8 +100,6 @@ export interface MaterializeInput {
   /** The node's work root: no project config root may lie inside it (a turn writes there). */
   readonly workRoot?: string;
   readonly read: ProfileRead;
-  /** Resolves once the turn's connection is there: the CLI may start. Awaited last, before the final checks. */
-  readonly connected?: () => Promise<void>;
   readonly log?: (line: string) => void;
   /** Whether the agent can write `/`, where the plugins' stdio MCP servers start (tests replace it). */
   readonly launchDirWritable?: () => boolean;
@@ -674,10 +672,7 @@ async function placeUpload(
  */
 export async function materializeProfile(input: MaterializeInput): Promise<MaterializedProfile> {
   const { profile } = input;
-  if (!profile) {
-    await input.connected?.();
-    return { args: [], release: () => undefined };
-  }
+  if (!profile) return { args: [], release: () => undefined };
   const noMcp = new Set(profile.noMcp ?? []);
   // The plugins' stdio MCP servers start from /: one the agent could write is no place to start them from.
   if (profile.plugins.some((hash) => !noMcp.has(hash)) && (input.launchDirWritable ?? launchDirWritable)())
@@ -697,9 +692,8 @@ export async function materializeProfile(input: MaterializeInput): Promise<Mater
       args.push(noMcp.has(hash) ? '--plugin-dir-no-mcp' : '--plugin-dir', dir);
     }
     if (folderFd !== undefined) for (const upload of profile.uploads) await placeUpload(input, folderFd, upload);
-    await input.connected?.();
-    // The copies were checked before the uploads and the connection were awaited: checked again now, with nothing awaited
-    // between here and the CLI's start — one another turn changed meanwhile is not the bundle this turn was given.
+    // The copies were checked before the uploads were awaited: checked again now, with nothing awaited between here
+    // and the CLI's start — one another turn changed meanwhile is not the bundle this turn was given.
     for (const { hash, dir } of copies) {
       if (!holdsBundle(dir, hash))
         throw new NodeProfileError(`plugin ${hash.slice(0, 12)} changed while the turn's profile was made`);

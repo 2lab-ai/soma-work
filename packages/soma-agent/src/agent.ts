@@ -361,8 +361,8 @@ interface TurnState {
   cleared?: boolean;
   /** RN-10b — its channel is a resumable turn link (its `open-channel` carried `resume`). */
   readonly resumable: boolean;
-  /** It waits for an earlier turn of its session, and for its connection if that goes meanwhile. */
-  waits?: boolean;
+  /** Whether it waits for an earlier turn of its session, and for its connection if that goes meanwhile. */
+  waits?: () => boolean;
 }
 
 /** Whether there is a process of that pid; one nobody may ask about is there. No `ps`: this is asked of hundreds. */
@@ -849,11 +849,16 @@ export function startAgent(options: AgentOptions): RunningAgent {
      * side acknowledges behind all that stood there.
      */
     let settled = () => true;
+    /** Its connection was lost, and nothing of the turn was checked anew since. */
+    let wasLost = false;
     if (frame.resume !== undefined) {
       const link = createTurnLink({ windowMs: timing.resumeWindowMs });
-      settled = () => !link.waiting && link.stats().keptFrames === 0;
+      // The link waits until the main side has taken what was sent again, and that word is the last of it.
+      settled = () => !link.waiting;
       link.onState((state) => {
-        if (state === 'detached' && turn.pid === undefined) link.send({ type: 'stderr', data: '' });
+        if (state !== 'detached' || turn.pid !== undefined) return;
+        wasLost = true;
+        link.send({ type: 'stderr', data: '' });
       });
       link.attach(webSocketMessageChannel(socket, decodeLinkMessage));
       resumer.add(ref, frame.resume, link);
@@ -1059,7 +1064,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const stopped = () => waiting.some((held) => held.type === 'kill');
     let left = before.left();
     const waited = left;
-    turn.waits = waited && turn.resumable;
+    // One in a chosen checkout ends with its control connection, as ever: its owner may take the folder back meanwhile.
+    if (waited && turn.resumable) turn.waits = () => waiting.some((held) => held.type === 'spawn' && !held.checkout);
     // Once it waits it goes on only with its connection there: what it needs next may have to come over it.
     while (waited && usable() && !refused && !stopped() && (left || !settled())) {
       await before.pause();
@@ -1069,7 +1075,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
         refuseInput('an earlier turn of its session has not ended here in time');
       }
     }
-    turn.waits = false;
     // From here to the executor nothing is awaited: what was true at the last look still is.
     if (!usable() || refused) {
       // Closed, refused, or its control lost while the CLI was fetched: what waited is dropped, and nothing starts.
@@ -1077,7 +1082,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       if (!inner.isClosed) inner.close(turn.noSpawn ? 'control connection lost' : 'the connection is no longer usable');
       return;
     }
-    if (stopped()) {
+    if (waited && stopped()) {
       // It is over here, with no folder made and no seal: what is left of an earlier turn may still write into the
       // conversation.
       waiting.length = 0;
@@ -1217,6 +1222,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // root is the turn's own and goes when its connection does (review R1 of #1553). RN-9 — with a chosen checkout
       // (where the CLI works and the turn writes) named, the uploads still in the card's folder.
       materialize: async (spawn, cwd, checkout, cardFolderFd) => {
+        releaseProfile?.(); // Made for a start that could not be.
         const made = await materializeProfile({
           profile: spawn.profile,
           folder: cwd,
@@ -1245,15 +1251,17 @@ export function startAgent(options: AgentOptions): RunningAgent {
           ],
           ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
           read: (kind, id, offset, length) => profileRead(spawn.turnToken, kind, id, offset, length),
-          // No CLI starts while the connection is gone; a stop that comes meanwhile ends the turn.
-          connected: async () => {
-            while (!settled()) await new Promise((resolve) => setTimeout(resolve, 50));
-          },
           log: (line) => log(`channel ${frame.channelId}: ${line}`),
         });
         releaseProfile = made.release;
         if (inner.isClosed) made.release();
         return made.args;
+      },
+      // No CLI starts while its connection is gone, nor on what was checked before it came back.
+      mayStart: () => {
+        const may = !wasLost;
+        wasLost &&= !settled();
+        return may;
       },
       listProcesses: hooks.table,
       listSession: hooks.listSession,
@@ -1386,7 +1394,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const doomed: FrameChannel[] = [];
     for (const turn of turns.values()) {
       // One that waits for an earlier turn starts nothing before its connection is back, and goes on with it.
-      if (turn.channel.isClosed || turn.waits) continue;
+      if (turn.channel.isClosed || turn.waits?.()) continue;
       if (turn.pid === undefined) {
         turn.noSpawn = true;
         turn.channel.close('control connection lost before the CLI started');
@@ -1526,9 +1534,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
     // RN-7 (#1538) — the main side's reads of a card folder on this connection: each answered at once, never dropped.
     const reads = createNodeReadServer({ workRoot: credentials.workRoot, checkCheckout, send, log });
     const abandon = (why: string, silent = false) => {
+      // One that has turned this node away has said why, though its connection does not close.
+      if (silent && turnedAway) return socket.terminate();
       lastError = why;
       // Silence is no answer: the main host may be starting.
-      turnedAway ||= !isAccepted && !silent;
+      turnedAway = !isAccepted && !silent;
       log(`control: ${why}`);
       send({ type: 'bye', reason: why.slice(0, 200) });
       socket.terminate();

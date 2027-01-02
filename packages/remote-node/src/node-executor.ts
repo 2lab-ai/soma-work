@@ -111,6 +111,11 @@ export interface NodeExecutorConfig {
     cardFolderFd?: number,
   ) => Promise<readonly string[]>;
   /**
+   * Asked when a spawn is ready: may its CLI start now? If not, nothing waits behind what was checked: once it may, all of
+   * it is made ready again, from the folders on.
+   */
+  readonly mayStart?: () => boolean;
+  /**
    * RN-9 (#1540, D6) — check a spawn's chosen checkout on this node's disk, at this spawn (never a check made earlier):
    * resolves with the checkout's path (its real path, which must be the path asked — no link on its way) or why not. A
    * rejection refuses the spawn too. The profile (`materialize`, its third argument) is made only after it, and the CLI
@@ -583,6 +588,14 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     channel.close('exited');
   };
 
+  /** {@link NodeExecutorConfig.mayStart} said no: from the start, once it says yes. What comes meanwhile waits; a kill ends it. */
+  const again = (frame: SpawnFrame) => {
+    if (over()) return;
+    preparing = config.mayStart?.() === false;
+    if (preparing) setTimeout(() => guarded(() => again(frame)), 50);
+    else start(frame);
+  };
+
   const start = (frame: SpawnFrame) => {
     // Without a process list, what a CLI starts outside its group could not be ended: take no work rather than leak it.
     const blind = processAccessProblem(perl);
@@ -620,6 +633,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
         guarded(() => {
           preparing = false;
           if (over()) return;
+          if (config.mayStart?.() === false) return again(frame);
           if (!stillTheFolder(folder.path, identity)) {
             held.length = 0;
             refuse(`working directory ${frame.cwd} changed while the turn's profile was made`, frame.turnId);
@@ -740,6 +754,10 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
                 if (over()) {
                   release();
                   return;
+                }
+                if (config.mayStart?.() === false) {
+                  release();
+                  return again(frame);
                 }
                 if (!stillTheFolder(cardFolder, cardIdentity)) {
                   release();

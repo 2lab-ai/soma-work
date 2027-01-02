@@ -14,13 +14,14 @@
  * - a turn that waits for an earlier one of its session, behind its data connection: a stop, a lost connection, a main
  *   host that starts again, an earlier turn that does not end.
  */
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ChannelClose, Frame, FrameChannel, SpawnFrame } from '@soma/remote-node';
+import { packPluginBundle } from '@soma/remote-node/plugin-bundle';
 import { connectionLostReason } from '@soma/remote-node/turn-link';
 import { type AgentTiming, type RunningAgent, startAgent } from '@soma/soma-agent/agent';
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS } from '@soma/soma-agent/backoff';
@@ -152,6 +153,9 @@ async function startNode(agentWindowMs: number, timing: Partial<AgentTiming> = {
     `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${CLI_VERSION} (Claude Code)"; exit 0; fi\nexec "${process.execPath}" -e "process.on('SIGTERM', () => {}); process.stdin.pipe(process.stdout)" "${root}" "$1"\n`,
     { mode: 0o755 },
   );
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin);
+  fs.symlinkSync('/bin/echo', path.join(bin, 'tool'));
   const paths = agentPaths(path.join(nodeHome, '.soma-agent'));
   const issued = main.services.tokens.issue(OWNER);
   if (!issued.ok) throw new Error('rate limited');
@@ -160,7 +164,7 @@ async function startNode(agentWindowMs: number, timing: Partial<AgentTiming> = {
     paths,
     credentials,
     cliCache: { resolve: () => cliFetched().then(() => cli), cached: () => [] },
-    cliEnv: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: nodeHome },
+    cliEnv: { PATH: `${bin}:${process.env.PATH ?? '/usr/bin:/bin'}`, HOME: nodeHome },
     timing: {
       reconnectInitialMs: 50,
       reconnectMaxMs: 200,
@@ -255,6 +259,8 @@ async function mainStartsAgain(): Promise<void> {
   proxy.block(false);
 }
 const gone: RoutesServer[] = [];
+/** When a main host that is there again resumes its first card, at the earliest: about a second, and a loaded runner's half. */
+const FIRST_RESUME_MS = 1_500;
 /** For a test that fails before it has done it. */
 const stopLooking: Array<() => void> = [];
 
@@ -389,9 +395,8 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     const old = cliPid('cut') as number;
     const stopCounting = countClis('card');
     await mainStartsAgain();
-    const listening = performance.now();
-    await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 10_000, 'the node online again');
-    expect(performance.now() - listening).toBeLessThan(1_500); // half a second between two looks, and a loaded runner
+    // Nobody asks whether the node is there: the first resume comes when it comes, once, and is refused without a node.
+    await new Promise((r) => setTimeout(r, FIRST_RESUME_MS));
     const resumed = await startEchoTurn('resumed', 'card');
     resumed.input('line-2');
     await waitFor(() => resumed.stdout().includes('line-2\n'), 15_000, 'the resumed turn to answer');
@@ -407,9 +412,8 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     proxy.cut();
     await new Promise((r) => setTimeout(r, 3_500)); // after those at 1 and 3 s it would look again at 7 s
     await mainStartsAgain();
-    const listening = performance.now();
-    await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 10_000, 'the node online again');
-    expect(performance.now() - listening).toBeLessThan(1_500);
+    await new Promise((r) => setTimeout(r, FIRST_RESUME_MS));
+    await runningTurn('resumed', 'card');
   });
 
   describe('a turn that comes while an earlier one of its card has not ended on the node', () => {
@@ -510,6 +514,38 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
       }
     });
 
+    // Bot review of #1768 at 839d1617: each of these questions is answered, and the last answer is always on its way.
+    it('its connection lost and back, it goes on though the main host asks about it all the time', async () => {
+      await startNode(60_000);
+      const first = await runningTurn('first', 'card');
+      const second = await startEchoTurn('second', 'card');
+      second.input('line-2');
+      let id = 0;
+      let answers = 0;
+      second.channel.onFrame((frame) => {
+        if ('ch' in frame && frame.ch === 'rpc') answers += 1;
+      });
+      const asking = setInterval(() => {
+        second.channel.send({
+          ch: 'rpc',
+          type: 'call',
+          id: ++id,
+          method: 'processes',
+          token: 't'.repeat(43),
+          params: {},
+        });
+      }, 30);
+      stopLooking.push(() => clearInterval(asking));
+      await new Promise((r) => setTimeout(r, 300)); // it waits
+      proxy.lag(200);
+      proxy.cut('data');
+      await waitFor(() => agentLog.some((l) => l.includes('turn second: re-attached')), 10_000, 'its connection back');
+      const before = answers;
+      first.channel.send({ type: 'stdin-end' });
+      await waitFor(() => second.stdout().includes('line-2\n'), 15_000, 'the second turn to answer');
+      expect(answers).toBeGreaterThan(before);
+    });
+
     // Bot review of #1768 at dc6ef0bb: a loss may begin and end between two looks.
     it('each loss of its connection is asked about, whether a look sees it or not', async () => {
       await startNode(60_000, { earlierTurnLookMs: 60_000 });
@@ -566,16 +602,18 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
       'while the first one’s CLI is fetched',
     ])('two that come at once %s go one after the other', async (how) => {
       await startNode(60_000);
-      if (how === 'behind a running one') {
-        const first = await runningTurn('first', 'card');
-        setTimeout(() => first.channel.send({ type: 'stdin-end' }), 300);
-      } else {
-        let fetches = 0;
-        cliFetched = () => new Promise((r) => setTimeout(r, fetches++ ? 0 : 1_000)); // the second one has it at once
-      }
+      const first = how === 'behind a running one' ? await runningTurn('first', 'card') : undefined;
+      let fetches = 0;
+      cliFetched = () => new Promise((r) => setTimeout(r, fetches++ || first ? 0 : 1_000)); // the second one has it at once
       const stopCounting = countClis('card');
       const later = await Promise.all([startEchoTurn('second', 'card'), startEchoTurn('third', 'card')]);
       for (const turn of later) turn.input('line-2');
+      if (first) {
+        // Both have their CLI, and wait.
+        await waitFor(() => fetches === 2, 15_000, 'both to wait');
+        await new Promise((r) => setTimeout(r, 300));
+        first.channel.send({ type: 'stdin-end' });
+      }
       const answered = () => later.filter((turn) => turn.stdout().includes('line-2\n'));
       await waitFor(() => answered().length === 1, 15_000, 'one of them to answer');
       expect(answered()).toEqual([later[0]]);
@@ -635,6 +673,151 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     else await waitFor(() => turn.stdout().includes('line-1\n'), 15_000, 'the turn to answer');
     expect(cliPid('kept') === undefined).toBe(stopped);
     expect(turn.stdout()).toBe(stopped ? '' : 'line-1\n');
+  });
+
+  // Bot review of #1768 at 839d1617 (P1 ×4): nothing waits between what is checked of a turn and its CLI.
+  describe('a turn whose connection goes while it is made ready', () => {
+    const plugins = () => path.join(root, 'node-home', '.soma-agent', 'plugins');
+    let repo: string;
+    let bundle: { hash: string; bytes: Buffer };
+    let asked: number;
+    beforeEach(() => {
+      asked = 0;
+      repo = path.join(root, 'src', 'repo');
+      fs.mkdirSync(repo, { recursive: true });
+      execFileSync('git', ['init', '-q', repo]);
+      fs.writeFileSync(path.join(repo, 'tool'), '');
+      const source = path.join(root, 'a-plugin');
+      fs.mkdirSync(source);
+      fs.writeFileSync(path.join(source, 'README.md'), 'read me');
+      bundle = packPluginBundle(source);
+    });
+    /** A turn with a plugin, which this main host gives when `may` says so. */
+    async function withPlugin(turnId: string, checkout: boolean, may = Promise.resolve()): Promise<MainTurn> {
+      const turn = await startEchoTurn(turnId, 'card', {
+        ...(checkout ? { cwd: repo, checkout: { root: path.dirname(repo), cardFolder: 'card' } } : {}),
+        turnToken: 't'.repeat(43),
+        profile: { plugins: [bundle.hash], uploads: [], noMcp: [bundle.hash] },
+      });
+      turn.channel.onFrame((frame) => {
+        if (!('ch' in frame) || frame.ch !== 'rpc' || frame.type !== 'call') return;
+        asked += 1;
+        const { id, params } = frame;
+        const at = Number(params.offset);
+        const data = bundle.bytes.subarray(at, at + Number(params.length)).toString('base64');
+        const result = { size: String(bundle.bytes.length), data };
+        const answer = params.kind === 'plugin' ? { type: 'result', result } : { type: 'fail', message: 'none' };
+        void may.then(() => turn.channel.send({ ch: 'rpc', id, ...answer } as Frame));
+      });
+      turn.input('line-1');
+      return turn;
+    }
+    /** … that has all it needs while its connection is away. */
+    async function readyWhileAway(checkout: boolean): Promise<MainTurn> {
+      const first = await withPlugin('first', false);
+      await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the plugin in the cache');
+      first.channel.send({ type: 'stdin-end' });
+      await waitFor(() => first.closes.length === 1, 15_000, 'the first turn over');
+      let fetched: () => void = () => {};
+      cliFetched = () => new Promise<void>((resolve) => (fetched = resolve));
+      const turn = await withPlugin('away', checkout);
+      await new Promise((r) => setTimeout(r, 300)); // the node has the spawn
+      proxy.block(true);
+      proxy.cut('data');
+      await waitFor(() => agentLog.some((l) => l.includes('turn away: its connection was lost')), 5_000, 'the loss');
+      fetched();
+      await new Promise((r) => setTimeout(r, 1_500));
+      expect(cliPid('away')).toBeUndefined();
+      return turn;
+    }
+
+    it.each([false, true])('starts once its connection is back, one time (in a checkout: %s)', async (checkout) => {
+      await startNode(60_000);
+      const turn = await readyWhileAway(checkout);
+      proxy.block(false);
+      await waitFor(() => turn.stdout().includes('line-1\n'), 15_000, 'it to answer');
+      expect(agentLog.filter((l) => l.includes('started (pid') && l.includes('turn away'))).toHaveLength(1);
+      // What was made for the start that could not be is gone.
+      const roots = fs.readdirSync(path.join(root, 'node-home', '.soma-agent', 'project-config'));
+      expect(roots).toHaveLength(1);
+    });
+
+    it.each([
+      [
+        'its Git runs hooks from a folder in the tree',
+        () => execFileSync('git', ['-C', repo, 'config', 'core.hooksPath', path.join(repo, 'hooks')]),
+        /checkout/,
+      ],
+      [
+        'a program this node runs leads into it',
+        () => {
+          fs.rmSync(path.join(root, 'bin', 'tool'));
+          fs.symlinkSync(path.join(repo, 'tool'), path.join(root, 'bin', 'tool'));
+        },
+        /runs programs from .* the chosen checkout/,
+      ],
+    ])('does not start in a checkout when %s since', async (_what, change, why) => {
+      await startNode(60_000);
+      const turn = await readyWhileAway(true);
+      change();
+      proxy.block(false);
+      await waitFor(() => turn.closes.length === 1, 15_000, 'the turn over');
+      expect(turn.errors).toEqual([expect.stringMatching(why)]);
+      expect(cliPid('away')).toBeUndefined();
+    });
+
+    it('starts with the plugin it was given, though the copy here was changed since', async () => {
+      await startNode(60_000);
+      const turn = await readyWhileAway(false);
+      const copy = path.join(plugins(), bundle.hash, 'README.md');
+      fs.chmodSync(copy, 0o600);
+      fs.writeFileSync(copy, 'read this');
+      proxy.block(false);
+      await waitFor(() => turn.stdout().includes('line-1\n'), 15_000, 'it to answer');
+      expect(fs.readFileSync(copy, 'utf8')).toBe('read me');
+    });
+
+    it('is looked at again though its connection is back by then', async () => {
+      await startNode(60_000);
+      let give: () => void = () => {};
+      const turn = await withPlugin('away', true, new Promise((resolve) => (give = resolve)));
+      await waitFor(() => asked > 0, 15_000, 'the node to ask for the plugin');
+      proxy.cut('data');
+      await waitFor(() => agentLog.some((l) => l.includes('turn away: re-attached')), 10_000, 'its connection back');
+      await new Promise((r) => setTimeout(r, 1_000)); // and all that was sent again is taken
+      execFileSync('git', ['-C', repo, 'config', 'core.hooksPath', path.join(repo, 'hooks')]);
+      give();
+      await waitFor(() => turn.closes.length === 1, 15_000, 'the turn over');
+      expect(cliPid('away')).toBeUndefined();
+    });
+
+    it('never starts when it waits for an earlier one in a checkout and both connections go: its owner may take that back', async () => {
+      await startNode(60_000);
+      const first = await runningTurn('first', 'card');
+      const turn = await withPlugin('away', true);
+      await new Promise((r) => setTimeout(r, 300)); // it waits
+      proxy.cut();
+      await waitFor(() => turn.closes.length === 1, 15_000, 'the turn over');
+      expect(turn.closes[0].reason).toBe('control connection lost before the CLI started');
+      first.channel.send({ type: 'stdin-end' });
+      await waitFor(() => first.closes.length === 1, 15_000, 'the first turn over');
+      await runningTurn('next', 'card');
+      expect(cliPid('away')).toBeUndefined();
+    });
+  });
+
+  it('a turn stopped while its CLI is fetched, with nothing before it here, still seals its conversation', async () => {
+    await startNode(60_000);
+    let fetched: () => void = () => {};
+    cliFetched = () => new Promise<void>((resolve) => (fetched = resolve));
+    const turn = await startEchoTurn('stopped', 'card', { mirror: { held: [] } });
+    let sealed = false;
+    turn.channel.onFrame((frame) => (sealed ||= 'ch' in frame && frame.ch === 'mirror' && frame.type === 'seal'));
+    turn.channel.send({ type: 'kill', signal: 'SIGTERM' });
+    await new Promise((r) => setTimeout(r, 300)); // the node has it
+    fetched();
+    await waitFor(() => turn.exits.length === 1, 15_000, 'the turn over');
+    expect(sealed).toBe(true);
   });
 
   it('a turn whose files are still fetched when both connections go is over, as ever, also when it has waited', async () => {

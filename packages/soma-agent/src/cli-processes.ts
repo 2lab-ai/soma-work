@@ -90,8 +90,8 @@ export function newRunId(): string {
 }
 
 /**
- * The start time of `pid` as `ps` reports it (second resolution), or undefined when no such process runs. In this
- * machine's time zone: the lock and the records of older agents hold it so.
+ * The start time of `pid` as `ps` reports it (second resolution), or undefined when no such process runs, or `ps` does
+ * not say. In this machine's time zone: the lock and the records of older agents hold it so.
  */
 export function processStartTime(pid: number, zone?: 'UTC'): string | undefined {
   if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
@@ -100,6 +100,8 @@ export function processStartTime(pid: number, zone?: 'UTC'): string | undefined 
       encoding: 'utf8',
       env: { PATH: '/usr/bin:/bin', LC_ALL: 'C', ...(zone ? { TZ: zone } : {}) },
       stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5_000, // The whole agent waits for it.
+      killSignal: 'SIGKILL',
     }).trim();
     return out ? out.replace(/\s+/g, ' ') : undefined;
   } catch {
@@ -115,7 +117,6 @@ export function isSameProcess(pid: number, startedAt: string): boolean {
 const RUN_ID = /^[0-9a-f]{32}$/;
 const RECORD = /^turn-([0-9a-f]{32})\.json$/;
 /** See {@link CliProcessRecord.named}. */
-const NAMED = /^turn-([0-9a-f]{32})\.named$/;
 const namedFile = (runDir: string, runId: string) => path.join(runDir, `turn-${runId}.named`);
 /** That file, not something else in its place. */
 const isNamed = (runDir: string, runId: string): boolean => {
@@ -214,7 +215,7 @@ export interface CliProcessLedger {
   leftFor(sessionKey: string, withinMs?: number): 'cli' | UnreadableRecord | undefined;
 }
 
-/** The record first: alone it would stand for a turn nobody can confirm. The other, alone, is swept away. */
+/** The record first: alone it would stand for a turn nobody can confirm. The other, alone, stands for nothing. */
 function removeRecord(runDir: string, file: string, runId: string): void {
   fs.rmSync(file, { force: true });
   try {
@@ -428,14 +429,13 @@ async function sweepOnce(
       listFailure = (error as Error)?.message ?? String(error);
     }
     const leader = rows?.find((row) => row.pid === record.pid && !row.state?.startsWith('Z'));
-    // An older agent's record has its start time in this machine's time zone alone: read so, too. None: it has ended since.
+    // An older agent's record has its start time in this machine's time zone alone: read so, too. None: the next look tells.
     const started = leader && (record.born ? leader.started : (hooks.startTime ?? processStartTime)(record.pid));
-    if (leader && started === undefined && isProcessAlive(record.pid)) {
+    if (leader && started === undefined) {
       rows = undefined;
       listFailure = 'its start time could not be read';
     }
-    const sessionIsOurs =
-      rows !== undefined && (started === undefined || started === (record.born ?? record.startedAt));
+    const sessionIsOurs = rows !== undefined && (!leader || started === (record.born ?? record.startedAt));
     const turn: TurnIdentity = {
       sid: sessionIsOurs ? record.pid : undefined,
       marker: record.marker,
@@ -518,15 +518,6 @@ export async function sweepOrphanClis(
     throw error;
   }
   for (const name of names) {
-    // What an agent left that ended while it removed a record.
-    const named = name.match(NAMED);
-    if (named && !names.includes(`turn-${named[1]}.json`)) {
-      try {
-        fs.rmSync(path.join(runDir, name), { force: true });
-      } catch (error) {
-        options.onError?.((error as Error).message); // The next sweep's: no process waits for it.
-      }
-    }
     const match = name.match(RECORD);
     if (!match) continue;
     const runId = match[1];
