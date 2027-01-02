@@ -698,6 +698,46 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
     expect(fs.existsSync(paths.credentials)).toBe(true);
   });
 
+  // Bot review of #1768 at 839d1617.
+  it('… also while it looks at the first turn: a loose mark of the same name where the link points stays', async () => {
+    const paths = registered();
+    createCliProcessLedger(paths.run).record({
+      runId: '1'.repeat(32),
+      pid: 2 ** 22 + 4800,
+      startedAt: 'Mon Nov 30 10:00:00 2026',
+      sessionKey: 'sess-left',
+      turnId: 'left-1',
+      channelId: 'ch',
+      marker: 'marker-left',
+      turnStartedAt: Date.now() - 5_000,
+    });
+    const loose = `turn-${'2'.repeat(32)}.named`;
+    fs.writeFileSync(path.join(paths.run, loose), '');
+    const outside = path.join(root, 'swapped-while-it-looks');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, loose), 'someone else’s');
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: recorder(false).run,
+      sleep: async () => undefined,
+      processes: {
+        table: async () => {
+          if (!fs.lstatSync(paths.run).isSymbolicLink()) {
+            fs.renameSync(paths.run, path.join(paths.home, 'run-moved'));
+            fs.symlinkSync(outside, paths.run);
+          }
+          return [];
+        },
+        listSession: async () => [],
+        findMarked: async () => [],
+      },
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect(fs.readdirSync(outside)).toEqual([loose]);
+  });
+
   it('a link inside `run` is removed as a link — what it points to is never entered', async () => {
     const paths = registered();
     fs.mkdirSync(paths.run, { recursive: true });

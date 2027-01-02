@@ -111,6 +111,11 @@ export interface NodeExecutorConfig {
     cardFolderFd?: number,
   ) => Promise<readonly string[]>;
   /**
+   * Asked when a spawn is ready: may its CLI start now? If not, nothing waits behind what was checked: once it may, all of
+   * it is made ready again, from the folders on.
+   */
+  readonly mayStart?: () => boolean;
+  /**
    * RN-9 (#1540, D6) — check a spawn's chosen checkout on this node's disk, at this spawn (never a check made earlier):
    * resolves with the checkout's path (its real path, which must be the path asked — no link on its way) or why not. A
    * rejection refuses the spawn too. The profile (`materialize`, its third argument) is made only after it, and the CLI
@@ -176,6 +181,13 @@ export type NodeExecutorEvent =
       readonly cwd: string;
       readonly marker: string;
       readonly since: number;
+      /**
+       * The CLI's descendants seen so far (pid → start time), kept up to date while it runs. One that leads a session of
+       * its own and does not hold the marker is found by nothing else (`turn-end.ts` {@link TurnIdentity}).
+       */
+      readonly noted: ReadonlyMap<number, string>;
+      /** The look under way that may still add to `noted`, its end; none once the CLI has exited and that one is over. */
+      readonly looking: () => Promise<void> | undefined;
     }
   | { readonly type: 'refused'; readonly turnId?: string; readonly reason: string }
   /**
@@ -184,6 +196,8 @@ export type NodeExecutorEvent =
    * the SIGKILL after the grace).
    */
   | { readonly type: 'cleanup-starting'; readonly pid: number }
+  /** A look saw more of the CLI's descendants (`noted`): while it runs, or one under way at its exit, before the first signal. */
+  | { readonly type: 'noted'; readonly pid: number }
   | { readonly type: 'exited'; readonly pid: number; readonly code: number | null; readonly signal: string | null }
   | { readonly type: 'channel-lost'; readonly pid: number; readonly reason: string }
   /** `ps` failed while cleaning up: escaped descendants may survive (the CLI and its group were still signalled). */
@@ -365,6 +379,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   let started = false;
   /** #1533 — the profile is being made: frames wait in {@link held} until the CLI starts. */
   let preparing = false;
+  /**
+   * The spawn was refused, or its connection is gone: nothing starts any more. Not the same as closed: the exit of a
+   * mirrored turn, and the close after it, wait for its seal, and the profile can be ready before that.
+   */
+  let refused = false;
+  const over = () => refused || channel.isClosed;
   const held: Frame[] = [];
   let child: ChildProcess | undefined;
   let pid: number | undefined;
@@ -408,6 +428,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
 
   /** `detail` (review C3b): the node's own reason, for its log only — `reason` is what the main side is sent. */
   const refuse = (reason: string, turnId?: string, detail?: string) => {
+    if (refused) return;
+    refused = true;
     channel.send({ type: 'error', message: reason });
     // Nothing ran: nothing can be left behind.
     channel.send({ type: 'exit', code: null, signal: null, cleared: true });
@@ -430,10 +452,14 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
 
   const noteFrom = (rows: readonly ProcessRow[]) => {
     if (pid === undefined) return;
+    let more = false;
     for (const descendant of descendantPids(pid, rows)) {
       const row = rows.find((r) => r.pid === descendant);
-      if (row) noted.set(descendant, row.started);
+      if (!row || noted.get(descendant) === row.started) continue;
+      noted.set(descendant, row.started);
+      more = true;
     }
+    if (more) emit({ type: 'noted', pid });
   };
 
   /** Note the CLI's current descendants now (while it runs, the parent links still lead to them). */
@@ -562,6 +588,16 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     channel.close('exited');
   };
 
+  /** The card's folder at the first try: what was written there, and the turn's mirror, stay with that one. */
+  let home: { readonly path: string; readonly identity: ReturnType<typeof folderIdentity> } | undefined;
+  /** {@link NodeExecutorConfig.mayStart} said no: from the start, once it says yes. What comes meanwhile waits; a kill ends it. */
+  const again = (frame: SpawnFrame) => {
+    if (over()) return;
+    preparing = config.mayStart?.() === false;
+    if (preparing) setTimeout(() => guarded(() => again(frame)), 50);
+    else start(frame);
+  };
+
   const start = (frame: SpawnFrame) => {
     // Without a process list, what a CLI starts outside its group could not be ended: take no work rather than leak it.
     const blind = processAccessProblem(perl);
@@ -579,6 +615,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     // RN-9 — with a chosen checkout the card's own folder is `checkout.cardFolder` (its uploads); the CLI's is `cwd`.
     const folder = prepareWorkingDirectory(frame.checkout ? frame.checkout.cardFolder : frame.cwd, config.workRoot);
     if ('problem' in folder) return refuse(folder.problem, frame.turnId);
+    home ??= { path: folder.path, identity: folderIdentity(folder.path) };
+    const { identity } = home;
+    if (folder.path !== home.path || !stillTheFolder(folder.path, identity)) {
+      held.length = 0;
+      return refuse('the folder of this turn changed while it was made ready', frame.turnId);
+    }
     if (folder.created) emit({ type: 'created-cwd', turnId: frame.turnId, cwd: folder.path });
     if (frame.checkout !== undefined) return startInCheckout(frame, frame.checkout, executable, folder.path);
     // From here on the frame names the folder as it is on this node.
@@ -592,13 +634,13 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     // The profile first (#1533): what arrives meanwhile waits, and a failure refuses the spawn. The folder checked above
     // must still be that folder when the CLI starts (bot review of #1553): the profile is made asynchronously, and a
     // folder swapped meanwhile — for a link out, or another folder — is not the one the checks were about.
-    const identity = folderIdentity(folder.path);
     preparing = true;
     materialize(frame, folder.path).then(
       (extra) =>
         guarded(() => {
           preparing = false;
-          if (channel.isClosed) return;
+          if (over()) return;
+          if (config.mayStart?.() === false) return again(frame);
           if (!stillTheFolder(folder.path, identity)) {
             held.length = 0;
             refuse(`working directory ${frame.cwd} changed while the turn's profile was made`, frame.turnId);
@@ -609,8 +651,9 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
         }),
       (error: Error) => {
         preparing = false;
+        if (config.mayStart?.() === false) return again(frame); // It asked over a connection that was away.
         held.length = 0;
-        if (channel.isClosed) return;
+        if (over()) return;
         refuse(`this node could not make the turn's profile: ${error?.message ?? String(error)}`, frame.turnId);
       },
     );
@@ -660,7 +703,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       release();
       preparing = false;
       held.length = 0;
-      if (channel.isClosed) return;
+      if (over()) return;
       refuse(problem, frame.turnId, detail);
     };
     let checked: ReturnType<NonNullable<NodeExecutorConfig['checkCheckout']>>;
@@ -672,7 +715,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     checked.then(
       (answer) =>
         guarded(() => {
-          if (channel.isClosed) {
+          if (over()) {
             release();
             preparing = false;
             return;
@@ -716,9 +759,13 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
                 preparing = false;
                 closeQuietly(cardFd);
                 cardFd = undefined;
-                if (channel.isClosed) {
+                if (over()) {
                   release();
                   return;
+                }
+                if (config.mayStart?.() === false) {
+                  release();
+                  return again(frame);
                 }
                 if (!stillTheFolder(cardFolder, cardIdentity)) {
                   release();
@@ -750,7 +797,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
                 }
                 for (const next of held.splice(0)) deliver(next);
               }),
-            (error: Error) => fail(`this node could not make the turn's profile: ${error?.message ?? String(error)}`),
+            (error: Error) => {
+              if (config.mayStart?.() !== false)
+                return fail(`this node could not make the turn's profile: ${error?.message ?? String(error)}`);
+              release();
+              again(frame);
+            },
           );
         }),
       (error: Error) =>
@@ -814,7 +866,16 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       }
     });
     if (pid === undefined) return;
-    emit({ type: 'spawned', pid, turnId: frame.turnId, cwd: frame.cwd, marker, since: cliStartedAt });
+    emit({
+      type: 'spawned',
+      pid,
+      turnId: frame.turnId,
+      cwd: frame.cwd,
+      marker,
+      since: cliStartedAt,
+      noted,
+      looking: () => noting,
+    });
 
     // A CLI that broke its own stdin while still running would leave every later control answer undelivered: unless it
     // exits right away (EPIPE on the way out is ordinary), the channel fails and the CLI tree is ended.
@@ -925,6 +986,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       start(frame);
       return;
     }
+    if (refused) return; // What comes until the connection closes has nobody to go to.
     if (preparing) {
       // The CLI is not started yet (its profile is being made): a kill ends the turn now; anything else waits.
       if (frame.type === 'kill') {

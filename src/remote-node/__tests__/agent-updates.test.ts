@@ -5,7 +5,7 @@
  * it came up on the new version. Every step is on the audit ledger as `node.update`.
  */
 import type { UpdateFrame } from '@soma/remote-node/control-frames';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type AgentUpdateTiming, NodeAgentUpdates, type ServedAgent } from '../agent-updates';
 import type { RemoteNodeAuditRecord } from '../audit';
 
@@ -17,6 +17,7 @@ const TIMING: AgentUpdateTiming = {
   deferMaxMs: 3_600_000,
   answerTimeoutMs: 600_000,
   restartTimeoutMs: 900_000,
+  quietAtStartMs: 0,
 };
 
 let clock: number;
@@ -38,6 +39,43 @@ beforeEach(() => {
 
 const OFFER: UpdateFrame = { type: 'update', version: '0.5.1', sha256: SHA, size: 4242 };
 const outcomes = () => audits.map((a) => `${a.outcome}${a.reason ? ` ${a.reason}` : ''}`);
+
+describe('right after this host started', () => {
+  it('nothing is offered for three minutes: the turns the restart cut are resumed then; a later round offers it', () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    try {
+      const { quietAtStartMs: _none, ...timing } = TIMING;
+      updates = new NodeAgentUpdates({ served: () => served, now: () => clock, timing });
+      vi.advanceTimersByTime(20 * 60_000); // a slow start: no node could connect yet
+      for (const cause of ['hello', 'turn-ended', 'tick'] as const) {
+        expect(updates.offer('node_a', '0.5.0', true, cause)).toBeUndefined();
+      }
+      vi.advanceTimersByTime(180_000 - 1);
+      clock += 3_600_000; // the system clock does not count
+      expect(updates.offer('node_a', '0.5.0', true)).toBeUndefined();
+      expect(updates.statusOf('node_a')).toBeUndefined();
+      vi.advanceTimersByTime(1);
+      expect(updates.offer('node_a', '0.5.0', true)).toEqual(OFFER);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the three minutes are the host’s, from the first node that came: a node that comes later waits what is left of them', () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    try {
+      const { quietAtStartMs: _none, ...timing } = TIMING;
+      updates = new NodeAgentUpdates({ served: () => served, now: () => clock, timing });
+      expect(updates.offer('node_a', '0.5.1', true)).toBeUndefined(); // up to date: never offered anything
+      vi.advanceTimersByTime(170_000);
+      expect(updates.offer('node_b', '0.5.0', true)).toBeUndefined();
+      vi.advanceTimersByTime(10_000);
+      expect(updates.offer('node_b', '0.5.0', true, 'tick')).toEqual(OFFER);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('RN-10a — who is offered the served agent', () => {
   it('an idle agent from 0.5.0 on, older than the served version: offered once, on the record', () => {
@@ -106,6 +144,7 @@ describe('RN-10a — the node’s answer', () => {
       served: () => served,
       audit: (record) => audits.push(record),
       now: () => clock,
+      timing: { quietAtStartMs: 0 },
     });
     expect(prod.offer('node_a', '0.5.0', true)).toEqual(OFFER);
     prod.answered('node_a', { type: 'update-deferred', version: '0.5.1' });

@@ -15,7 +15,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { toWireData } from '@soma/remote-node/frames';
-import { isProcessAlive, ProcessListError, sessionMembers } from '@soma/remote-node/process-tree';
+import { isProcessAlive, ProcessListError, processTableAsync, sessionMembers } from '@soma/remote-node/process-tree';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   type AgentHarness,
@@ -26,7 +26,7 @@ import {
   waitFor,
 } from '../__fixtures__/agent-harness';
 import type { FakeRegistry } from '../__fixtures__/fake-registry';
-import { createCliProcessLedger, newRunId, processStartTime } from '../cli-processes';
+import { createCliProcessLedger, newRunId, processStartTime, sweepOrphanClis } from '../cli-processes';
 import { readCredentials } from '../credentials';
 import { EXIT_REVOKED } from '../exit-codes';
 import { type RunCommand, ServiceError, uninstallService } from '../launchd';
@@ -89,6 +89,15 @@ function leftTurn(marker: string, sessionKey: string, turnId: string): void {
   });
 }
 
+/** A turn of `echo`, which ends as soon as it runs. */
+async function echoTurn(sessionKey: string, turnId: string) {
+  const { channel, turn } = await h.turn({ sessionKey, turnId });
+  const cwd = path.join(h.credentials.workRoot, turnId);
+  channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI, turnId });
+  channel.send({ type: 'stdin-end' });
+  return turn;
+}
+
 /**
  * Wait until the launch gate `pid` has gone round its waiting loop `rounds` more times — each round ends in a `sleep`
  * child, so the gate has read its record meanwhile — or until `opened()` (it exec'd the CLI instead).
@@ -105,6 +114,9 @@ async function gateRounds(pid: number, rounds: number, opened: () => boolean): P
     await new Promise((r) => setTimeout(r, 5));
   }
 }
+
+/** The turn-marker scan, finding none: these helpers have no marker, and the real scan reads every process here. */
+const noMarked = async () => [];
 
 /** The turn-marker scan, seeing only `pid` (while it runs) for `marker` — the real scan's answer, without its cost. */
 function markedOnly(marker: string, pid: number) {
@@ -207,6 +219,240 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     h.main.dropControl(h.credentials.nodeId);
     const hello = await h.main.waitFor('hello', (e) => e.at > dropped, 10_000);
     expect(hello.frame.liveTurns).toEqual([{ sessionKey: 'sess-blind', turnId: 'blind-1' }]);
+  });
+
+  // Bot review of #1768 at eaa5bb5e: the agent may be killed in the middle of a run.
+  it('…and writes down what the CLI starts while it runs: the next agent ends the helper of a killed one', async () => {
+    h.start({ processes: { findMarked: noMarked } });
+    await h.main.waitFor('hello');
+    const { pid, child } = await stubbornHelper('helper-1', false);
+    const record = () => createCliProcessLedger(h.paths.run).list()[0] as { pid: number; noted?: unknown };
+    await waitFor(() => record().noted !== undefined, 5_000, 'the helper on record');
+    expect(record()).toMatchObject({
+      pid,
+      born: processStartTime(pid, 'UTC'),
+      noted: [[child, processStartTime(child, 'UTC')]],
+    });
+    expect([isProcessAlive(pid), isProcessAlive(child)]).toEqual([true, true]);
+    // What the next agent does at its start, with nothing but the record.
+    const left = fs.mkdtempSync(path.join(os.tmpdir(), 'left-by-an-agent-'));
+    try {
+      for (const name of fs.readdirSync(h.paths.run)) {
+        if (name.startsWith('turn-')) fs.copyFileSync(path.join(h.paths.run, name), path.join(left, name));
+      }
+      const swept = await sweepOrphanClis(left, { graceMs: 200, hooks: { findMarked: noMarked } });
+      expect(swept).toMatchObject({ ended: [expect.any(String)], kept: [] });
+      expect([isProcessAlive(pid), isProcessAlive(child)]).toEqual([false, false]);
+    } finally {
+      fs.rmSync(left, { recursive: true, force: true });
+    }
+  });
+
+  // Bot review of #1768 at d5034312: an agent that dies between seeing one and writing it down would leave a record that
+  // counts as whole without it.
+  it('… at once: it stands there before the next look, and a look that finds nothing new writes nothing', async () => {
+    const record = () => createCliProcessLedger(h.paths.run).list()[0] as { noted?: unknown };
+    let seen = false;
+    const onRecord: boolean[] = [];
+    h.start({
+      processes: {
+        findMarked: noMarked,
+        table: async () => {
+          if (seen) onRecord.push(record().noted !== undefined);
+          const rows = await processTableAsync();
+          seen ||= rows.some((row) => rows.some((parent) => parent.pid === row.ppid && parent.ppid === process.pid));
+          return rows;
+        },
+      },
+    });
+    await h.main.waitFor('hello');
+    await stubbornHelper('helper-5', false);
+    await waitFor(() => onRecord.length > 0, 10_000, 'the look after the one that saw the helper');
+    const file = path.join(
+      h.paths.run,
+      fs.readdirSync(h.paths.run).find((name) => /^turn-.*\.json$/.test(name)) as string,
+    );
+    const written = fs.statSync(file).ino; // each write is a new file
+    await waitFor(() => onRecord.length > 4, 30_000, 'more looks');
+    expect(onRecord).not.toContain(false);
+    expect(fs.statSync(file).ino).toBe(written);
+  });
+
+  it('… of those that are still there: a long turn has started thousands', async () => {
+    const GONE = 2 ** 22 + 99; // seen by the look, and over when it is written down
+    let seen = true;
+    h.start({
+      processes: {
+        findMarked: noMarked,
+        table: async () => {
+          const rows = await processTableAsync();
+          const cli = rows.find((row) => row.ppid === process.pid && rows.some((child) => child.ppid === row.pid));
+          return cli && seen ? [{ ...cli, pid: GONE, ppid: cli.pid }, ...rows] : rows;
+        },
+      },
+    });
+    await h.main.waitFor('hello');
+    const { child } = await stubbornHelper('helper-8', false);
+    const record = () => createCliProcessLedger(h.paths.run).list()[0] as { noted?: unknown };
+    await waitFor(() => record().noted !== undefined, 10_000, 'the helper on record');
+    seen = false;
+    expect(record().noted).toEqual([[child, processStartTime(child, 'UTC')]]);
+  });
+
+  // Bot review of #1768 at 81d8b134.
+  it('… also what a look still under way at the CLI’s end finds, as soon as it does', async () => {
+    let look: () => void = () => undefined;
+    const looked = new Promise<void>((resolve) => (look = resolve));
+    let held = false;
+    // A child of a child of this process: what the CLI has started.
+    const seesHelper = (rows: ReadonlyArray<{ pid: number; ppid: number }>) =>
+      rows.some((row) => rows.some((parent) => parent.pid === row.ppid && parent.ppid === process.pid));
+    h.start({
+      timing: { ...FAST, killGraceMs: 5_000 },
+      processes: {
+        findMarked: noMarked,
+        table: async () => {
+          const rows = await processTableAsync();
+          if (!held && seesHelper(rows)) {
+            held = true;
+            await looked;
+          }
+          return rows;
+        },
+      },
+    });
+    await h.main.waitFor('hello');
+    const { pid, child } = await stubbornHelper('helper-4', false);
+    const record = () => createCliProcessLedger(h.paths.run).list()[0] as { noted?: unknown };
+    try {
+      await waitFor(() => held, 15_000, 'a look that saw the helper');
+      process.kill(pid, 'SIGKILL'); // not through the channel: that would look first
+      await waitFor(() => !isProcessAlive(pid), 5_000, 'the CLI to end');
+      await new Promise((r) => setTimeout(r, 200));
+      expect(record()).not.toHaveProperty('noted');
+    } finally {
+      look();
+    }
+    await waitFor(() => record().noted !== undefined, 700, 'the helper on record at once, not with the next write');
+    expect(record().noted).toEqual([[child, processStartTime(child, 'UTC')]]);
+    expect(isProcessAlive(child)).toBe(true); // the end is still under way
+    process.kill(child, 'SIGKILL');
+  });
+
+  // An agent that is killed while the executor still waits for the end leaves this record to the next one.
+  it('… and before the first signal of that end: a sweep that has only the record then finds the helper too', async () => {
+    h.start({ timing: { ...FAST, killGraceMs: 20_000 }, processes: { findMarked: noMarked } });
+    await h.main.waitFor('hello');
+    const { pid, child } = await stubbornHelper('helper-3');
+    const left = fs.mkdtempSync(path.join(os.tmpdir(), 'left-by-an-agent-'));
+    try {
+      const record = () => createCliProcessLedger(h.paths.run).list()[0] as { noted?: unknown };
+      await waitFor(() => record().noted !== undefined, 500, 'the helper on record at once');
+      expect([isProcessAlive(pid), isProcessAlive(child)]).toEqual([false, true]);
+      for (const name of fs.readdirSync(h.paths.run)) {
+        if (name.startsWith('turn-')) fs.copyFileSync(path.join(h.paths.run, name), path.join(left, name));
+      }
+      const errors: string[] = [];
+      const result = await sweepOrphanClis(left, {
+        graceMs: 200,
+        hooks: { findMarked: noMarked },
+        onError: (message) => errors.push(message),
+      });
+      expect({ ...result, errors }).toMatchObject({ ended: [expect.any(String)], kept: [], errors: [] });
+      expect(isProcessAlive(child)).toBe(false);
+    } finally {
+      fs.rmSync(left, { recursive: true, force: true });
+    }
+  });
+
+  /** A CLI with a helper in a session of its own, without the marker, that ignores SIGTERM; `ended`: the CLI just went. */
+  async function stubbornHelper(
+    turnId: string,
+    ended = true,
+    kind = 'stubborn',
+  ): Promise<{ pid: number; child: number }> {
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-helper', turnId });
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'helper'),
+      args: ['helper', kind],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
+    const pids = JSON.parse(turn.stdout()) as { pid: number; child: number };
+    strays.push(pids.child);
+    if (!ended) return pids;
+    // The CLI goes, its helper stays and does not hear SIGTERM: the executor waits out its grace.
+    channel.send({ type: 'kill', signal: 'SIGTERM' });
+    await waitFor(() => !isProcessAlive(pids.pid), 15_000, 'the CLI to end');
+    return pids;
+  }
+
+  it.each([
+    ['its end still under way', true],
+    ['still running', false],
+  ])('revoked: a helper only the executor had seen is ended with the CLI, before the agent leaves: %s', async (_when, ended) => {
+    const agent = h.start({ timing: { ...FAST, killGraceMs: 20_000 } });
+    await h.main.waitFor('hello');
+    const { pid, child } = await stubbornHelper('helper-2', ended);
+    // Let the executor's own look (its output starts one) see the helper: on the record it is only once the CLI ends.
+    if (!ended) await new Promise((r) => setTimeout(r, 1_500));
+    expect([isProcessAlive(pid), isProcessAlive(child)]).toEqual([!ended, true]);
+    h.main.revoke(h.credentials.nodeId);
+    expect(await agent.done).toBe(EXIT_REVOKED);
+    expect(isProcessAlive(child)).toBe(false);
+  });
+
+  // Bot review of #1768 at 5576013b: the sweep found nothing and ended, and with it the agent, before that look came in.
+  it.each([
+    ['', false],
+    [', where the sweep could not tell what is left', true],
+  ])('revoked: … also one that only a look still under way has seen%s', async (_what, blind) => {
+    let look: () => void = () => undefined;
+    const looked = new Promise<void>((resolve) => (look = resolve));
+    let held = false;
+    let lastLook = 0;
+    const seesHelper = (rows: ReadonlyArray<{ pid: number; ppid: number }>) =>
+      rows.some((row) => rows.some((parent) => parent.pid === row.ppid && parent.ppid === process.pid));
+    const agent = h.start({
+      timing: { ...FAST, killGraceMs: 20_000 },
+      processes: {
+        findMarked: async () => {
+          if (blind) throw new Error('the scan failed');
+          return [];
+        },
+        table: async () => {
+          const rows = await processTableAsync();
+          lastLook = performance.now();
+          if (!held && seesHelper(rows)) {
+            held = true;
+            await looked;
+          }
+          return rows;
+        },
+      },
+    });
+    let left = false;
+    void agent.done.then(() => (left = true));
+    await h.main.waitFor('hello');
+    const { pid, child } = await stubbornHelper('helper-6', false);
+    await waitFor(() => held, 15_000, 'a look that saw the helper');
+    process.kill(pid, 'SIGKILL'); // not through the channel: that would look first
+    await waitFor(() => !isProcessAlive(pid), 5_000, 'the CLI to end');
+    const revoked = performance.now();
+    h.main.revoke(h.credentials.nodeId);
+    try {
+      // The sweep goes through once, however many looks that takes, and waits then: none comes any more.
+      const waits = () => lastLook > revoked && performance.now() - lastLook > 1_500;
+      await waitFor(waits, 30_000, 'the sweep to have seen nothing');
+      expect([left, isProcessAlive(child)]).toEqual([false, true]);
+    } finally {
+      look();
+    }
+    expect(await agent.done).toBe(EXIT_REVOKED);
+    expect(isProcessAlive(child)).toBe(false);
   });
 
   it('went blind during the turn: one answer — the exit the main side reads, the record and turn-ended all say not cleared', async () => {
@@ -323,6 +569,107 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     const cleared = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-escaped' && e.cleared, 20_000);
     expect(cleared.turnId).toBe('escaped-1');
     expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
+  });
+
+  // Bot review of #1768 at 0b60db27 (P1): the turns of an earlier agent count too.
+  it('a CLI an earlier agent left and nobody confirmed gone holds the next turn of its session back, no other one', async () => {
+    const marker = 'marker-held';
+    const child = escapedChild(marker);
+    leftTurn(marker, 'sess-held', 'held-1');
+    h.start({
+      timing: { ...FAST, orphanRetryMs: 300, cleanupDeadlineMs: 1_500 },
+      processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
+    });
+    await h.main.waitFor('hello');
+    const held = await echoTurn('sess-held', 'held-2');
+    const other = await echoTurn('sess-other', 'other-1');
+    await waitFor(() => other.exit(), 20_000, 'the other session’s turn to run');
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(h.logs.filter((line) => line.includes('started (pid'))).toHaveLength(1);
+    expect(held.closed()).toBe(false);
+
+    process.kill(child, 'SIGKILL');
+    await waitFor(() => held.exit(), 20_000, 'the turn to run');
+    expect(held.exit()).toMatchObject({ code: 0 });
+  });
+
+  it('… and one that a sweep found gone, though its result cannot be kept, holds back nothing', async () => {
+    leftTurn('marker-gone', 'sess-gone', 'gone-1');
+    const digest = createHash('sha256').update('sess-gone\0gone-1').digest('hex').slice(0, 32);
+    fs.mkdirSync(path.join(h.paths.run, `ended-${digest}.json`));
+    h.start({ timing: { ...FAST, orphanRetryMs: 300 }, processes: { findMarked: noMarked } });
+    await h.main.waitFor('hello');
+    const turn = await echoTurn('sess-gone', 'gone-2');
+    await waitFor(() => turn.exit(), 15_000, 'the turn to run');
+    expect(h.logs.join('\n')).toContain('could not be kept');
+  });
+
+  // Bot review of #1768 at f5501e3a (P1): each waiting turn began a sweep of its own, beside the others.
+  it('turns that wait for what an earlier agent left share the sweeps: one runs at a time', async () => {
+    const children = new Map(['a', 'b', 'c'].map((name) => [`marker-${name}`, escapedChild(`marker-${name}`)]));
+    for (const marker of children.keys()) leftTurn(marker, `sess-${marker}`, `${marker}-1`);
+    let running = 0;
+    let most = 0;
+    h.start({
+      timing: { ...FAST, orphanRetryMs: 60_000, cleanupDeadlineMs: 1_500 },
+      processes: {
+        // A sweep looks at one record after the other: two looks at a time are two sweeps.
+        findMarked: async (_name, marker) => {
+          if (!children.has(marker)) return []; // the turns' own, as they end
+          running += 1;
+          most = Math.max(most, running);
+          await new Promise((r) => setTimeout(r, 20));
+          running -= 1;
+          const child = children.get(marker);
+          return child !== undefined && isProcessAlive(child) ? [child] : [];
+        },
+        signal: () => undefined,
+      },
+    });
+    await h.main.waitFor('hello');
+    for (const child of children.values()) process.kill(child, 'SIGKILL');
+    await waitFor(() => running === 0 && ![...children.values()].some(isProcessAlive), 5_000, 'nothing left');
+    most = 0;
+    const waiting = await Promise.all([...children.keys()].map((marker) => echoTurn(`sess-${marker}`, `${marker}-2`)));
+    await waitFor(() => waiting.every((turn) => turn.exit()), 20_000, 'the three turns to run');
+    expect(most).toBe(1);
+  });
+
+  // Bot review of #1768 at cf97f8c2 (P1): whose CLI it is cannot be told.
+  it('a record that cannot be read holds every turn back and says so, until it is gone', async () => {
+    const damaged = path.join(h.paths.run, `turn-${newRunId()}.json`);
+    fs.mkdirSync(h.paths.run, { recursive: true });
+    fs.writeFileSync(damaged, '{"state":"spaw');
+    h.start();
+    await h.main.waitFor('hello');
+    const turn = await echoTurn('sess-any', 'any-1');
+    await waitFor(() => h.logs.some((line) => line.startsWith(damaged)), 10_000, 'the log to name the file');
+    await new Promise((r) => setTimeout(r, 500));
+    expect(h.logs.filter((line) => line.includes('started (pid'))).toEqual([]);
+    const named = h.logs.filter((line) => line.startsWith(`${damaged} cannot be read (`));
+    expect(named).toEqual([expect.stringContaining('Remove it once no Claude CLI of an earlier turn runs here')]);
+    fs.rmSync(damaged);
+    await waitFor(() => turn.exit(), 15_000, 'the turn to run');
+    expect(turn.exit()).toMatchObject({ code: 0 });
+  });
+
+  it('a sweep that fails as a whole (the records cannot be read) is tried again', async () => {
+    const marker = 'marker-unread';
+    const child = escapedChild(marker);
+    leftTurn(marker, 'sess-unread', 'unread-1');
+    h.start({
+      timing: { ...FAST, orphanRetryMs: 300, cleanupDeadlineMs: 1_500 },
+      processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
+    });
+    await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-unread' && !e.cleared, 15_000);
+    // A file in the place of their folder.
+    fs.renameSync(h.paths.run, `${h.paths.run}.away`);
+    fs.writeFileSync(h.paths.run, '');
+    process.kill(child, 'SIGKILL');
+    await waitFor(() => h.logs.some((line) => /^sweep: .*ENOTDIR/.test(line)), 10_000, 'a sweep to fail');
+    fs.rmSync(h.paths.run);
+    fs.renameSync(`${h.paths.run}.away`, h.paths.run);
+    await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-unread' && e.cleared, 20_000);
   });
 
   it('an ack of an older report (cleared:false) does not drop the newer one (cleared:true) for the same turn', async () => {
@@ -476,6 +823,39 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     // A few retry sweeps later the turn is still confirmed gone each time, and still not kept: the record stays.
     await waitFor(() => h.logs.filter((l) => l.includes('could not be kept')).length >= 2, 15_000, 'two retry sweeps');
     expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-unkept' }]);
+    // Bot review of #1768 at 3f3a7689: that record does not hold up the card, of which nothing runs here any more.
+    const next = await echoTurn('sess-unkept', 'unkept-2');
+    await waitFor(() => next.exit(), 15_000, 'the next turn to run');
+  });
+
+  // Bot review of #1768 at d5034312: the executor has confirmed it, and no later look has to say it again.
+  it('… and its card goes on at once, though every later look at the processes fails', async () => {
+    let ended = false;
+    const findMarked = async () => {
+      if (ended) throw new Error('the scan failed');
+      return [];
+    };
+    h.start({ timing: { ...FAST, orphanRetryMs: 200 }, processes: { findMarked } });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-unkept', turnId: 'unkept-3' });
+    const digest = createHash('sha256').update('sess-unkept\0unkept-3').digest('hex').slice(0, 32);
+    fs.mkdirSync(path.join(h.paths.run, `ended-${digest}.json`));
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'unkept'),
+      args: ['echo'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit() && turn.closed(), 15_000, 'the turn to end');
+    ended = true;
+    expect(turn.exit()).toMatchObject({ cleared: true });
+    const next = await echoTurn('sess-unkept', 'unkept-4');
+    await waitFor(() => next.exit(), 15_000, 'the next turn to run');
+    const kept = createCliProcessLedger(h.paths.run).list();
+    expect(kept.map((one) => one.turnId)).toContain('unkept-3');
   });
 
   it('the launch gate opens only on its own run’s record — never on an earlier turn’s record that names the same pid', async () => {

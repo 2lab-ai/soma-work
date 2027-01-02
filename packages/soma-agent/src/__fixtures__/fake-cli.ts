@@ -11,6 +11,9 @@
  *               this process (a `<runDir>/turn-<runId>.json` naming its pid as spawned) by then; then copies stdin to
  *               stdout
  *   flood <MB> — writes that many MiB to stdout, then exits
+ *   helper [stubborn | busy] — starts a `sleep` child in a session of its own with an empty env (no turn marker), prints
+ *               `{pid, child}` and runs until killed; `stubborn`: the child ignores SIGTERM; `busy`: runs a command of
+ *               a quarter of a second every two seconds besides
  *   marker    — prints `{pid, marker}` (its `SOMA_NODE_TURN`), then runs until its stdin ends
  */
 import * as fs from 'node:fs';
@@ -27,6 +30,14 @@ if (mode === 'echo') {
   const child = spawn('sleep', ['61'], { stdio: 'ignore' });
   process.stdout.write(JSON.stringify({ pid: process.pid, child: child.pid }) + '\\n');
   setInterval(() => {}, 1000);
+} else if (mode === 'helper') {
+  const { spawn } = require('node:child_process');
+  const [command, args] = process.argv[3] === 'stubborn'
+    ? ['/usr/bin/perl', ['-e', '$SIG{TERM} = "IGNORE"; exec "/bin/sleep", "63"']]
+    : ['/bin/sleep', ['63']];
+  const child = spawn(command, args, { stdio: 'ignore', detached: true, env: {} });
+  process.stdout.write(JSON.stringify({ pid: process.pid, child: child.pid }) + '\\n');
+  setInterval(() => process.argv[3] === 'busy' && spawn('/bin/sleep', ['0.3'], { stdio: 'ignore' }), 2000);
 } else if (mode === 'stubborn') {
   const { spawn } = require('node:child_process');
   process.on('SIGTERM', () => {});

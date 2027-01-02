@@ -19,7 +19,7 @@ import { MAX_CONTROL_PATH_FACTS_PATHS } from '@soma/remote-node/control-frames';
 import { type Frame, fromWireData, toWireData } from '@soma/remote-node/frames';
 import { decodePathFactsAnswer, encodePathFactsQuery } from '@soma/remote-node/path-facts';
 import { isProcessAlive } from '@soma/remote-node/process-tree';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeFakeClaude } from '../__fixtures__/fake-cli';
 import { type FakeMain, startFakeMain } from '../__fixtures__/fake-main';
 import { type FakeRegistry, packCli, startFakeRegistry } from '../__fixtures__/fake-registry';
@@ -340,6 +340,173 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     main.dropControl(credentials.nodeId);
     const back = await main.waitFor('connect', (e) => e.at > dropped, 5_000);
     expect(back.at - dropped).toBeLessThan(900);
+  });
+
+  it('… and so does the wait after a refusal that follows', async () => {
+    main.refuseAuth(true);
+    const agent = start({ ...FAST, reconnectInitialMs: 80, reconnectMaxMs: 2_560 });
+    await waitFor(() => main.count('auth') >= 6, 15_000, 'six refused attempts');
+    main.refuseAuth(false);
+    await waitFor(() => agent.status().connection === 'online', 10_000, 'the agent to be online');
+    main.refuseAuth(true);
+    const before = main.count('connect');
+    main.dropControl(credentials.nodeId);
+    await waitFor(() => main.count('connect') >= before + 2, 10_000, 'a refused attempt and the next one');
+    const [refused, next] = main.events.filter((e) => e.type === 'connect').slice(before);
+    expect(next.at - refused.at).toBeLessThan(1_000); // the first step (80 ms), not the one it had reached (2560 ms)
+    main.refuseAuth(false);
+  });
+
+  it('… also when the main host is away and never had taken this node: no quick looks', async () => {
+    main.away('cut');
+    start({ ...FAST, reconnectInitialMs: 80, reconnectMaxMs: 1_280, reconnectSoonStepMs: 60 });
+    const waits = () => logs.flatMap((line) => /reconnecting in (\d+) ms/.exec(line)?.[1] ?? []).map(Number);
+    await waitFor(() => waits().length >= 5, 10_000, 'five waits');
+    expect(waits().slice(0, 5)).toEqual([80, 160, 320, 640, 1_280]);
+  });
+
+  describe('the main host goes away and this node had been accepted by it', () => {
+    const TIMING = { ...FAST, reconnectInitialMs: 100, reconnectMaxMs: 20_000, reconnectSoonStepMs: 60 };
+    /** What the log says of each wait before the next attempt. */
+    const waits = () => logs.flatMap((line) => /reconnecting in (\d+) ms/.exec(line)?.[1] ?? []).map(Number);
+    /** An agent that was online and lost the main host, which answers like this from now on. */
+    async function lost(timing: Partial<AgentTiming>, answer: string) {
+      const agent = start(timing);
+      await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
+      main.away(answer);
+      main.dropControl(credentials.nodeId);
+    }
+
+    it.each([
+      '502 Bad Gateway',
+      '530 Origin Down',
+      'cut',
+    ])('it is back within a step of the main host’s return, however long that took (meanwhile: %s)', async (answer) => {
+      await lost(TIMING, answer);
+      await new Promise((r) => setTimeout(r, 500));
+      const file = fs.statSync(paths.state).ino;
+      await new Promise((r) => setTimeout(r, 1_500)); // a back-off would look at 1.5 s, then at 3.1 s
+      expect(fs.statSync(paths.state).ino).toBe(file); // not written again at each look
+      expect(JSON.parse(fs.readFileSync(paths.state, 'utf8'))).toMatchObject({ connection: 'offline' });
+      main.away(undefined);
+      const returned = Date.now();
+      const back = await main.waitFor('auth', (e) => e.at >= returned && e.verdict === 'ok', 10_000);
+      expect(back.at - returned).toBeLessThan(600);
+      expect(waits()).toEqual([60]); // one line, not one for each look
+      const looks = main.events.filter((e) => e.type === 'connect' && e.at <= back.at).map((e) => e.at);
+      const gaps = looks.slice(2).map((at, i) => at - looks[i + 1]); // from the first look after the loss on
+      expect(gaps.length).toBeGreaterThan(5);
+      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(50);
+    });
+
+    it('each loss has its own time of quick looks, also one that comes after the first one’s is over', async () => {
+      const agent = start({ ...TIMING, reconnectSoonMs: 1_000 });
+      await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
+      main.dropControl(credentials.nodeId);
+      await waitFor(() => main.count('hello') === 2, 5_000, 'the agent back');
+      await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online again');
+      await new Promise((r) => setTimeout(r, 1_200)); // the first loss is older than its time now
+      main.away('cut');
+      main.dropControl(credentials.nodeId);
+      const before = main.count('connect');
+      await new Promise((r) => setTimeout(r, 700)); // a back-off would look at 100 and 300 ms, then at 700
+      expect(main.count('connect') - before).toBeGreaterThanOrEqual(5);
+      expect(waits()).toEqual([60, 60]);
+    });
+
+    it('it backs off as ever once the main host stays away longer than a restart takes', async () => {
+      await lost({ ...TIMING, reconnectSoonMs: 600 }, 'cut');
+      await waitFor(() => waits().length >= 5, 10_000, 'four waits after that time');
+      expect(waits().slice(0, 5)).toEqual([60, 100, 200, 400, 800]);
+    });
+
+    it.each([
+      ['has too many handshakes', () => main.away('503 Service Unavailable')],
+      ['has too many handshakes, told after the upgrade', () => main.away('busy')],
+      ['takes no nodes', () => main.away('404 Not Found')],
+      [
+        'refuses its key',
+        () => {
+          main.away(undefined);
+          main.refuseAuth(true);
+        },
+      ],
+    ])('it backs off as ever when the main host is there and %s', async (_why, refuse) => {
+      const agent = start(TIMING);
+      await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
+      refuse();
+      main.dropControl(credentials.nodeId);
+      await waitFor(() => waits().length >= 5, 10_000, 'four waits after a refusal');
+      expect(waits().slice(0, 5)).toEqual([60, 100, 200, 400, 800]);
+      main.refuseAuth(false);
+    });
+
+    // Bot review of #1768 at d774c3ff.
+    it('one that takes the connection and then says nothing has refused nobody: the looks stay quick', async () => {
+      // Long before silence on a connection in use counts: nobody has taken this node on this one.
+      await lost({ ...TIMING, acceptWithinMs: 300, deadAfterMs: 60_000 }, 'silent');
+      const before = main.count('connect');
+      await new Promise((r) => setTimeout(r, 3_000)); // each look is given up after 300 ms; a back-off would make three
+      expect(main.count('connect') - before).toBeGreaterThanOrEqual(5);
+      expect(waits()).toEqual([60]);
+      main.away(undefined);
+      await waitFor(() => main.count('hello') === 2, 5_000, 'the agent back');
+      await new Promise((r) => setTimeout(r, 1_000)); // one that has taken it may be silent for longer
+      expect(main.count('hello')).toBe(2);
+    });
+
+    it.each([
+      ['the time to take this node is over', { acceptWithinMs: 150 }],
+      ['it has been silent for too long', { deadAfterMs: 150, pingIntervalMs: 50 }],
+    ])('one that says goodbye has refused, also when its connection does not close until %s', async (_when, timing) => {
+      await lost({ ...TIMING, ...timing }, 'bye');
+      await waitFor(() => waits().length >= 4, 10_000, 'three waits after a refusal');
+      expect(waits().slice(0, 4)).toEqual([60, 100, 200, 400]);
+      // What it said is the reason, not that it then did not close.
+      const why = logs.filter((line) => line.startsWith('control: disconnected')).slice(1);
+      expect(why.length).toBeGreaterThanOrEqual(3);
+      for (const line of why) expect(line).toContain('(not now)');
+    });
+
+    it('a host that refuses because it stops (503) and is gone then: the looks are quick again', async () => {
+      await lost(TIMING, '503 Service Unavailable');
+      await waitFor(() => waits().length >= 3, 5_000, 'two refusals');
+      main.away('502 Bad Gateway');
+      const gone = Date.now();
+      const looks = () => main.events.filter((e) => e.type === 'connect' && e.at >= gone).length;
+      await waitFor(() => looks() >= 6, 2_000, 'six quick looks');
+      expect(waits()).toEqual([60, 100, 200]);
+      // Back, and busy: from the first step again, not where the host before it had left it.
+      main.away('503 Service Unavailable');
+      await waitFor(() => waits().length >= 4, 2_000, 'the next refusal');
+      expect(waits()).toEqual([60, 100, 200, 100]);
+    });
+
+    it('… and past those minutes the back-off starts at its first step, not where the refusals had left it', async () => {
+      await lost({ ...TIMING, reconnectSoonMs: 1_500 }, '503 Service Unavailable');
+      await waitFor(() => waits().length >= 4, 5_000, 'three refusals');
+      main.away('502 Bad Gateway');
+      await waitFor(() => waits().length >= 6, 10_000, 'two waits after those minutes');
+      expect(waits()).toEqual([60, 100, 200, 400, 100, 200]);
+    });
+
+    // Bot review of #1768 at 798dd1c6: the last refusal's own wait can be longer than what is left of those minutes.
+    it('… also when a refusal was the last thing heard in them', async () => {
+      const MINUTES = 600_000;
+      const now = performance.now.bind(performance);
+      let passed = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + passed);
+      try {
+        await lost({ ...TIMING, reconnectSoonMs: MINUTES }, '503 Service Unavailable');
+        await waitFor(() => waits().length >= 4, 10_000, 'three refusals');
+        main.away('502 Bad Gateway');
+        passed = MINUTES; // they end in the fourth wait (400)
+        await waitFor(() => waits().length >= 6, 10_000, 'two waits after those minutes');
+        expect(waits()).toEqual([60, 100, 200, 400, 100, 200]);
+      } finally {
+        clock.mockRestore();
+      }
+    });
   });
 
   it('on stop ends every CLI through its channel at once, not by the leftover sweep', async () => {

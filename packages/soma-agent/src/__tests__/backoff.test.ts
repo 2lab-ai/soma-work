@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, reconnectDelay } from '../backoff';
+import { DEFAULT_AGENT_TIMING } from '../agent';
+import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, reconnectDelay, refusedByMainHost } from '../backoff';
 
 describe('reconnect back-off', () => {
   it('starts at one second and caps at sixty', () => {
     expect(RECONNECT_INITIAL_MS).toBe(1_000);
     expect(RECONNECT_MAX_MS).toBe(60_000);
+  });
+
+  it('… but looks every half second for the first ten minutes after an accepted connection was lost', () => {
+    expect(DEFAULT_AGENT_TIMING).toMatchObject({ reconnectSoonMs: 600_000, reconnectSoonStepMs: 500 });
   });
 
   it('doubles per attempt up to the cap (with the jitter at its top)', () => {
@@ -28,6 +33,14 @@ describe('reconnect back-off', () => {
   it('spreads many nodes reconnecting at once (not one shared instant)', () => {
     const delays = new Set(Array.from({ length: 50 }, () => reconnectDelay(3)));
     expect(delays.size).toBeGreaterThan(10);
+  });
+
+  // Bot review of #1768 at 5a08289f.
+  it('a refusal is the main host’s own answer, not that of a proxy whose main host is away', () => {
+    const refused = (status: number) => refusedByMainHost(`Unexpected server response: ${status}`);
+    expect([400, 401, 403, 404, 426, 429, 503].filter((status) => !refused(status))).toEqual([]);
+    expect([500, 502, 504, 520, 521, 522, 523, 524, 530].filter(refused)).toEqual([]);
+    expect(['connect ECONNREFUSED 127.0.0.1:4040', 'socket hang up', ''].filter(refusedByMainHost)).toEqual([]);
   });
 
   it('honours other bounds, and an attempt count far past the cap', () => {

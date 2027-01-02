@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { REDACTED, redactLogOutput, redactLogSecrets } from './redact-logs.js';
 
 // ── Fixtures ────────────────────────────────────────────────
@@ -650,6 +650,9 @@ describe('redactLogSecrets: properties', () => {
     }
     // Two seconds' worth of someone's log must not be two seconds without Slack, the dashboard or another session.
     const long = '"token":\n'.repeat(20_000);
+    // A millisecond for each look at the clock, however fast the machine is.
+    let clock = 0;
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => (clock += 1));
     let turns = 0;
     let done = false;
     const others = (async () => {
@@ -658,9 +661,14 @@ describe('redactLogSecrets: properties', () => {
         turns += 1;
       }
     })();
-    const answer = await redactLogOutput(long);
-    done = true;
-    await others;
+    let answer: string;
+    try {
+      answer = await redactLogOutput(long);
+    } finally {
+      done = true;
+      spy.mockRestore();
+      await others;
+    }
     expect(answer).toBe(redactLogSecrets(long));
     expect(turns).toBeGreaterThan(3);
   });

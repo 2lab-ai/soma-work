@@ -21,6 +21,7 @@ import {
 import { writeFakeClaude } from '../__fixtures__/fake-cli';
 import type { MainChannel } from '../__fixtures__/fake-main';
 import type { FakeRegistry } from '../__fixtures__/fake-registry';
+import type { AgentTiming } from '../agent';
 import type { CliCache } from '../cli-cache';
 import { createCliProcessLedger, newRunId } from '../cli-processes';
 
@@ -154,6 +155,104 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
     );
     channel.close('done');
     held.release();
+  });
+
+  describe('a turn whose session has an earlier one here that has not ended', () => {
+    /** An earlier turn whose end the node cannot confirm until the test says so. */
+    async function withEarlierTurn(earlierTurnWaitMs: number, orphanRetryMs = 150, more: Partial<AgentTiming> = {}) {
+      createCliProcessLedger(h.paths.run).record({
+        runId: newRunId(),
+        pid: 2 ** 22 + 4501,
+        startedAt: 'Mon Nov 30 10:00:00 2026',
+        sessionKey: 'sess-old',
+        turnId: 'old-1',
+        channelId: 'ch_old',
+        marker: 'marker-old',
+        turnStartedAt: Date.now() - 5_000,
+      });
+      const earlier = { ended: false, looks: 0 };
+      h.start({
+        timing: { ...FAST, orphanRetryMs, earlierTurnWaitMs, ...more },
+        processes: {
+          findMarked: async () => {
+            earlier.looks += 1;
+            if (!earlier.ended) throw new Error('injected: the marker scan fails');
+            return [];
+          },
+        },
+      });
+      await h.main.waitFor('hello');
+      const before = earlier.looks; // the one at the start
+      const { channel, turn } = await h.turn({ sessionKey: 'sess-old', turnId: 'next-1' });
+      const marker = path.join(h.root, 'next-ran');
+      channel.send(markSpawn(channel, marker));
+      channel.send({ type: 'stdin-end' });
+      return { channel, turn, marker, earlier, before };
+    }
+
+    it('its data connection is there at once, and its CLI starts once the earlier turn has ended', async () => {
+      const { turn, marker, earlier } = await withEarlierTurn(60_000);
+      await new Promise((r) => setTimeout(r, 1_000));
+      expect([turn.closed(), fs.existsSync(marker), started()]).toEqual([false, false, []]);
+      earlier.ended = true;
+      await waitFor(() => turn.exit(), 15_000, 'the turn to run');
+      expect(turn.exit()).toMatchObject({ code: 0, cleared: true });
+      expect(fs.existsSync(marker)).toBe(true);
+    });
+
+    it('… a stop meanwhile ends it there, and no CLI runs', async () => {
+      const { channel, turn, marker, earlier, before } = await withEarlierTurn(60_000, 600_000);
+      await waitFor(() => earlier.looks > before, 15_000, 'the turn to wait: it has the earlier one looked for');
+      channel.send({ type: 'kill', signal: 'SIGTERM' });
+      await waitFor(() => turn.exit(), 5_000, 'the turn to end');
+      expect(turn.exit()).toMatchObject({ cleared: true });
+      expect(fs.existsSync(marker)).toBe(false);
+    });
+
+    // Bot review of #1768 at 8cc76c60.
+    it('… also when the earlier one has ended by the next look: nothing of it is begun', async () => {
+      const { channel, turn, earlier, before } = await withEarlierTurn(60_000, 600_000, { earlierTurnLookMs: 1_500 });
+      await waitFor(() => earlier.looks > before, 15_000, 'the turn to wait');
+      const folder = path.join(h.credentials.workRoot, 'sess-old');
+      fs.rmdirSync(folder); // the executor would make it
+      channel.send({ type: 'kill', signal: 'SIGTERM' });
+      earlier.ended = true;
+      const run = createCliProcessLedger(h.paths.run);
+      for (const record of run.list()) if (record.turnId === 'old-1') run.remove(record.runId);
+      await waitFor(() => turn.exit(), 5_000, 'the turn to end');
+      expect(errors(turn)).toEqual(['the main side ended the turn before its CLI started']);
+      expect(fs.existsSync(folder)).toBe(false);
+    });
+
+    // Bot review of #1768 at d774c3ff.
+    it('… also when the earlier one has ended by the time it looks again, past that time', async () => {
+      const { turn, marker, earlier, before } = await withEarlierTurn(1_500, 600_000);
+      await waitFor(() => earlier.looks > before, 15_000, 'the turn to wait');
+      // This process is held up over the end of the wait, and the earlier turn ends meanwhile.
+      earlier.ended = true;
+      const run = createCliProcessLedger(h.paths.run);
+      for (const record of run.list()) if (record.turnId === 'old-1') run.remove(record.runId);
+      const heldUp = performance.now() + 1_800;
+      while (performance.now() < heldUp);
+      await waitFor(() => turn.closed(), 5_000, 'the turn to end');
+      expect(errors(turn).join()).toContain('an earlier turn of its session has not ended here in time');
+      expect([fs.existsSync(marker), started()]).toEqual([false, []]);
+    });
+
+    it('… the control connection goes meanwhile, and this main side cannot take the turn back: it is over', async () => {
+      const { turn, marker, earlier, before } = await withEarlierTurn(60_000, 600_000);
+      await waitFor(() => earlier.looks > before, 15_000, 'the turn to wait');
+      h.main.dropControl(h.credentials.nodeId);
+      await waitFor(() => turn.closed(), 5_000, 'the turn to end');
+      expect([fs.existsSync(marker), started()]).toEqual([false, []]);
+    });
+
+    it('… and it is refused, in words, when that takes too long', async () => {
+      const { turn, marker } = await withEarlierTurn(500);
+      await waitFor(() => turn.closed(), 5_000, 'the turn to end');
+      expect(errors(turn).join()).toContain('an earlier turn of its session has not ended here in time');
+      expect([fs.existsSync(marker), started()]).toEqual([false, []]);
+    });
   });
 
   it('a turn the node cannot keep on disk gets no data connection — its one-time token is never used', async () => {

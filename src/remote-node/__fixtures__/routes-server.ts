@@ -79,6 +79,7 @@ export async function startRoutesServer(options: RoutesServerOptions): Promise<R
   const services = createRemoteNodeServices({
     ...options,
     dataDir: options.dataDir,
+    agentUpdateTiming: { quietAtStartMs: 0, ...options.agentUpdateTiming },
     // RN-10a — the bundle the routes serve is the one nodes are offered.
     ...(options.bundlePath ? { agentBundlePath: options.bundlePath } : {}),
   });

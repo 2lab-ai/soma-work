@@ -8,8 +8,9 @@
  *            reconnect back-off starts over, and any `turn-ended` it kept is sent.
  *   data     `wss://<main>/agent/channel/<channelId>`, one per turn, when the main side sends `open-channel`. The
  *            agent dials at once (the one-time token, only in the `Authorization` header, is used within its short
- *            life), then makes sure it has the CLI that SDK version pins (`cli-cache.ts`); frames the main side sends
- *            meanwhile wait, in order, until the RN-1 executor (`serveProcessChannel`) takes the connection over —
+ *            life), then makes sure it has the CLI that SDK version pins (`cli-cache.ts`) and that nothing of an earlier
+ *            turn of that session still runs here; frames the main side sends meanwhile wait, in order, until the RN-1
+ *            executor (`serveProcessChannel`) takes the connection over —
  *            bounded by the bytes they took on the wire and by their number, a second `spawn` refused before it is
  *            kept, and handed over only while the connection is still good (open, and its control not lost).
  *
@@ -88,7 +89,14 @@ import { decodePathFactsQuery } from '@soma/remote-node/path-facts';
 import { type ProcessRow, signalGroup, signalPids } from '@soma/remote-node/process-tree';
 import { createTurnLink, decodeLinkMessage, RESUME_WINDOW_MS } from '@soma/remote-node/turn-link';
 import WebSocket from 'ws';
-import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, reconnectDelay } from './backoff';
+import {
+  RECONNECT_INITIAL_MS,
+  RECONNECT_MAX_MS,
+  RECONNECT_SOON_MS,
+  RECONNECT_SOON_STEP_MS,
+  reconnectDelay,
+  refusedByMainHost,
+} from './backoff';
 import { checkNodeCheckout, type NodeCheckoutTarget, protectedLinkTargets } from './checkout';
 import type { CliCache } from './cli-cache';
 import {
@@ -98,8 +106,10 @@ import {
   createCliProcessLedger,
   newRunId,
   processStartTime,
+  type SeenRun,
   SWEEP_KILL_GRACE_MS,
   sweepOrphanClis,
+  type UnreadableRecord,
 } from './cli-processes';
 import { deleteCredentials, type NodeCredentials } from './credentials';
 import { EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK, EXIT_REVOKED, EXIT_UPDATE_RESTART } from './exit-codes';
@@ -125,10 +135,15 @@ export const CONTROL_LOSS_GRACE_MS = 10_000;
 export interface AgentTiming {
   readonly reconnectInitialMs: number;
   readonly reconnectMaxMs: number;
+  /** How long after an accepted connection was lost the agent looks again at this step, without backing off. */
+  readonly reconnectSoonMs: number;
+  readonly reconnectSoonStepMs: number;
   /** How often the agent pings the main side on the control connection. */
   readonly pingIntervalMs: number;
   /** Hearing nothing on the control connection for this long ends it (and a reconnect follows). */
   readonly deadAfterMs: number;
+  /** An open control connection on which the main side has not taken this node by then ends (and a reconnect follows). */
+  readonly acceptWithinMs: number;
   /** G — see {@link CONTROL_LOSS_GRACE_MS}. */
   readonly controlLossGraceMs: number;
   /** SIGTERM → SIGKILL grace when a CLI tree is ended. */
@@ -146,19 +161,28 @@ export interface AgentTiming {
   readonly resumeAnswerMs: number;
   /** RN-10b — the pause before a turn whose new connection failed is asked back again. */
   readonly resumeRetryMs: number;
+  /** How long a turn waits, behind its data connection, for the CLI of an earlier turn of its session; then it is refused. */
+  readonly earlierTurnWaitMs: number;
+  /** How often it looks meanwhile: this at first, ten times as long after a minute and a half. */
+  readonly earlierTurnLookMs: number;
 }
 
 export const DEFAULT_AGENT_TIMING: AgentTiming = {
   reconnectInitialMs: RECONNECT_INITIAL_MS,
   reconnectMaxMs: RECONNECT_MAX_MS,
+  reconnectSoonMs: RECONNECT_SOON_MS,
+  reconnectSoonStepMs: RECONNECT_SOON_STEP_MS,
   pingIntervalMs: 15_000,
   deadAfterMs: 45_000,
+  acceptWithinMs: 15_000,
   controlLossGraceMs: CONTROL_LOSS_GRACE_MS,
   killGraceMs: SWEEP_KILL_GRACE_MS,
   orphanRetryMs: 30_000,
   resumeWindowMs: RESUME_WINDOW_MS,
   resumeAnswerMs: RESUME_ANSWER_TIMEOUT_MS,
   resumeRetryMs: RESUME_RETRY_MS,
+  earlierTurnWaitMs: 10 * 60_000,
+  earlierTurnLookMs: 100,
 };
 
 /** The largest frame a data connection takes from the main side (a spawn frame carries the CLI's whole argument list). */
@@ -337,6 +361,18 @@ interface TurnState {
   cleared?: boolean;
   /** RN-10b — its channel is a resumable turn link (its `open-channel` carried `resume`). */
   readonly resumable: boolean;
+  /** Whether it waits for an earlier turn of its session, and for its connection if that goes meanwhile. */
+  waits?: () => boolean;
+}
+
+/** Whether there is a process of that pid; one nobody may ask about is there. No `ps`: this is asked of hundreds. */
+function isThere(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
 }
 
 export function startAgent(options: AgentOptions): RunningAgent {
@@ -380,6 +416,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     listSession: hooks.listSession,
     findMarked: hooks.findMarked,
     signal: hooks.signal,
+    startTime: hooks.startTime,
   };
 
   let state: ConnectionState = 'starting';
@@ -387,6 +424,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
   let lastError: string | undefined;
   let finishing = false;
   let attempt = 0;
+  /** When the accepted control connection was lost; unset while there is one. */
+  let lostAt: number | undefined;
   let control: WebSocket | undefined;
   /** The control connection the main side accepted (turn-ended goes only there). */
   let accepted: WebSocket | undefined;
@@ -465,6 +504,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
   });
   let finishing$: Promise<number> | undefined;
 
+  let stateWritten: string | undefined;
   const writeState = () => {
     if (!lock) return; // Only the agent that holds the home reports for it.
     const file: AgentStateFile = {
@@ -478,8 +518,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
       channels: channels.size,
       ...(lastError ? { lastError } : {}),
     };
+    const text = `${JSON.stringify(file, null, 2)}\n`;
+    if (text === stateWritten) return;
     try {
-      writeFileAtomic(paths.state, `${JSON.stringify(file, null, 2)}\n`, 0o600);
+      writeFileAtomic(paths.state, text, 0o600);
+      stateWritten = text;
     } catch (error) {
       log(`cannot write ${paths.state}: ${(error as Error).message}`);
     }
@@ -570,9 +613,16 @@ export function startAgent(options: AgentOptions): RunningAgent {
       cleanupDeadlineMs: timing.cleanupDeadlineMs,
       exclude: running,
       hooks: sweepHooks,
+      seen: (runId) => cliRuns.get(runId),
+      // With its record, so that no write still to come brings that back.
+      onRemoved: (runId) => {
+        cliRuns.delete(runId);
+        ledger.remove(runId);
+      },
       onError: (message) => log(`${why}: ${message}`),
       // Kept on disk before the record goes: a result is never only in memory.
       onCleared: (record) => {
+        ledger.isOver(record.runId);
         const kept = reportTurnEnded(
           { sessionKey: record.sessionKey, turnId: record.turnId },
           true,
@@ -583,6 +633,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     });
     if (result.ended.length > 0) log(`${why}: ended ${result.ended.length} CLI session(s) left running`);
     if (result.kept.length > 0) {
+      result.kept.forEach(keepNoted);
       log(`${why}: ${result.kept.length} CLI session(s) not confirmed gone; kept for the next try`);
       if (why === 'startup') {
         // A previous agent's turn, over but not confirmed: the main side hears it once (cleared:true follows later).
@@ -604,9 +655,32 @@ export function startAgent(options: AgentOptions): RunningAgent {
     if (finishing || retryTimer) return;
     retryTimer = setTimeout(() => {
       retryTimer = undefined;
-      void sweep(timing.killGraceMs, 'sweep').catch((error) => log(`sweep: ${(error as Error).message}`));
+      retrySweep();
     }, timing.orphanRetryMs);
     retryTimer.unref?.();
+  };
+  /** One at a time: two of the same records signal and report the same turns, and take twice as long. */
+  let sweeping = false;
+  /** How many have begun. One that began after a record was seen looks at it. */
+  let sweeps = 0;
+  const retrySweep = () => {
+    if (finishing) return; // Its own sweep has them.
+    if (sweeping) {
+      scheduleRetrySweep(); // It may have begun before what this one is for.
+      return;
+    }
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+    sweeping = true;
+    sweeps += 1;
+    void sweep(timing.killGraceMs, 'sweep')
+      .catch((error) => {
+        log(`sweep: ${(error as Error).message}`);
+        scheduleRetrySweep();
+      })
+      .finally(() => {
+        sweeping = false;
+      });
   };
 
   // ── data connections ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -621,18 +695,116 @@ export function startAgent(options: AgentOptions): RunningAgent {
     turns.delete(turn.channelId);
     const kept = reportTurnEnded(turn.ref, cleared, { marker: turn.marker, turnStartedAt: turn.since });
     // No CLI of it ever started, so nothing of it runs: its record goes once its result is kept.
-    if (turn.pid === undefined && kept) forget(turn);
+    if (turn.pid === undefined) {
+      if (kept) forget(turn);
+      else scheduleRetrySweep();
+    }
     return kept;
+  };
+
+  /**
+   * What is left here of the session's earlier turns, as far as this agent can tell. `turn`: one it opened that has not
+   * ended (its CLI runs, or may still start). Else what the records say of CLIs no turn here runs any more, of an
+   * earlier agent maybe. `self`: the turn that asks. It waits for those before it: of two that come at once, one goes.
+   */
+  const leftOfSession = (self: TurnState) => {
+    for (const turn of turns.values()) {
+      if (turn === self) break;
+      if (turn.ref.sessionKey === self.ref.sessionKey) return 'turn';
+    }
+    return ledger.leftFor(self.ref.sessionKey, timing.earlierTurnLookMs);
+  };
+
+  /** The records nobody can read that the log has named: each once, not at every look. */
+  const toldUnreadable = new Set<string>();
+  const tellUnreadable = ({ unreadable, reason }: UnreadableRecord) => {
+    if (toldUnreadable.has(unreadable)) return;
+    toldUnreadable.add(unreadable);
+    const what =
+      unreadable === paths.run
+        ? 'until it can be'
+        : 'while it is there. Remove it once no Claude CLI of an earlier turn runs here';
+    log(`${unreadable} cannot be read (${reason}): no turn starts on this node ${what}`);
+  };
+
+  /** The CLI runs of this agent whose record is there: the record, and what the executor has seen the CLI start (live). */
+  const cliRuns = new Map<
+    string,
+    SeenRun & {
+      readonly record: Parameters<typeof ledger.record>[0];
+      /** End the CLI now, if it still runs; its executor ends what it has started. */
+      readonly end: (reason: string) => void;
+      /** The log has said that it cannot be written. */
+      told?: true;
+      /** What its record names, while that counts as whole. */
+      written?: ReadonlyMap<number, string>;
+      /** Those that were gone at a look: nobody asks for them again. */
+      readonly gone: Map<number, string>;
+    }
+  >();
+  /** The record may outlive its turn, and this process: a later agent knows only what stands there. */
+  const keepNoted = (runId: string) => {
+    const run = cliRuns.get(runId);
+    if (!run) return;
+    // Once: on a disk that is full this comes back with every helper.
+    const tell = (what: string) => {
+      if (!run.told) log(`turn ${run.record.turnId}: cannot add what its CLI had started to its record: ${what}`);
+      run.told = true;
+    };
+    // Those that are there: a long turn has started thousands.
+    const there = new Map<number, string>();
+    for (const [pid, started] of run.noted) {
+      if (run.gone.get(pid) === started) continue;
+      (isThere(pid) ? there : run.gone).set(pid, started);
+    }
+    // Nothing new: the record stays as it is. To write it is to take its mark away first, and a full disk keeps it away.
+    const { written } = run;
+    if (written && [...there].every(([pid, started]) => written.get(pid) === started)) return;
+    run.written = undefined;
+    try {
+      const failed = ledger.addNoted({ ...run.record, noted: [...there] });
+      if (failed) tell(failed.message);
+      else run.written = there;
+    } catch (error) {
+      // A later agent would take that record for whole. This one still knows what runs there.
+      tell(`${(error as Error).message}; ending the turn`);
+      run.end('the node cannot write down what the turn has started');
+    }
   };
 
   /** Remove a turn's record (a failure leaves it to a later sweep). */
   const forget = (turn: TurnState) => {
     try {
       ledger.remove(turn.runId);
+      cliRuns.delete(turn.runId);
     } catch (error) {
       log(`turn ${turn.ref.turnId}: cannot remove its record: ${(error as Error).message}`);
       scheduleRetrySweep();
     }
+  };
+
+  /** One turn's wait for the earlier ones of its session ({@link leftOfSession}). */
+  const earlierTurns = (self: TurnState) => {
+    const since = performance.now();
+    let sweepsBefore: number | undefined;
+    const waited = () => performance.now() - since;
+    return {
+      waited,
+      /** Something of them is left. A sweep comes for it, one that began after the first look. */
+      left(): boolean {
+        const left = leftOfSession(self);
+        if (typeof left === 'object') tellUnreadable(left);
+        if (left && left !== 'turn') {
+          sweepsBefore ??= sweeps;
+          if (sweeps === sweepsBefore) retrySweep();
+        }
+        return left !== undefined;
+      },
+      pause: () =>
+        new Promise<void>((resolve) =>
+          setTimeout(resolve, timing.earlierTurnLookMs * Math.min(10, 1 + waited() / 10_000)),
+        ),
+    };
   };
 
   const openChannel = async (frame: OpenChannelFrame) => {
@@ -671,8 +843,25 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const ref: TurnRef = { sessionKey: frame.sessionKey, turnId: frame.turnId };
     // RN-10b — a turn the main side gave a resume secret runs on a resumable turn link (re-attached after a drop).
     let inner: FrameChannel;
+    /**
+     * Its connection is there, and what was said here is acknowledged. No CLI starts before: a stop may stand on the main
+     * side while the connection is gone, and is sent once it is back. So an empty word is said at each loss, which the main
+     * side acknowledges behind all that stood there.
+     */
+    let settled = () => true;
+    /** That word, by its number. */
+    let word = 0;
+    /** Its connection was lost, and nothing of the turn was checked anew since. */
+    let wasLost = false;
     if (frame.resume !== undefined) {
       const link = createTurnLink({ windowMs: timing.resumeWindowMs });
+      settled = () => link.state === 'attached' && link.stats().ackedSeq >= word;
+      link.onState((state) => {
+        if (state !== 'detached' || turn.pid !== undefined) return;
+        wasLost = true;
+        link.send({ type: 'stderr', data: '' });
+        word = link.stats().lastSeq;
+      });
       link.attach(webSocketMessageChannel(socket, decodeLinkMessage));
       resumer.add(ref, frame.resume, link);
       resumeBytes.set(turnKey(ref), countBytes);
@@ -734,6 +923,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
       inner.send({ type: 'error', message: `refused: ${why}` });
       inner.close('input refused');
     };
+    /** When its CLI was first held back though it was ready (`mayStart`). */
+    let heldSince: number | undefined;
     /** The turn as the loopback proxy serves it (from its spawn's turn token on). */
     let proxied: TurnHandle | undefined;
     /** Review R1 of #1553 — the end of what the turn's profile made for it alone (its project config root). */
@@ -826,6 +1017,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
         const cleared = out.cleared === true && !turn.blind;
         const kept = endTurn(turn, cleared);
         if (turn.pid !== undefined) {
+          // The next turn of the session waits for the processes, not for this record, which a full disk may hold here.
+          if (cleared) ledger.isOver(turn.runId);
           if (cleared && kept) forget(turn);
           else {
             log(`channel ${frame.channelId}: CLI pid ${turn.pid}'s turn is not confirmed ended; its record is kept`);
@@ -867,10 +1060,39 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // A turn that brings a turn token is refused by the executor (no LLM path); the others run as before.
       log(`channel ${frame.channelId}: the turn proxy could not start: ${(error as Error).message}`);
     }
+    // The CLI of an earlier turn of the session may still run here: that one ends first. A main host that was killed and is
+    // back resumes the session at once, and has the cut turn ended only now (its `resume-turn` is answered
+    // `resume-refused`). Or a turn ended without a sign that its processes are gone: the next sweep comes now, for all that
+    // wait. What the main side sends meanwhile waits as it did while the CLI was fetched; a stop in it ends the wait.
+    const before = earlierTurns(turn);
+    const stopped = () => waiting.some((held) => held.type === 'kill');
+    let left = before.left();
+    const waited = left;
+    // One in a chosen checkout ends with its control connection, as ever: its owner may take the folder back meanwhile.
+    if (waited && turn.resumable) turn.waits = () => waiting.some((held) => held.type === 'spawn' && !held.checkout);
+    // Once it waits it goes on only with its connection there: what it needs next may have to come over it.
+    while (waited && usable() && !refused && !stopped() && (left || !settled())) {
+      await before.pause();
+      left = before.left();
+      // A look that comes late (this process was held up) starts nothing either.
+      if (before.waited() >= timing.earlierTurnWaitMs) {
+        refuseInput('an earlier turn of its session has not ended here in time');
+      }
+    }
+    // From here to the executor nothing is awaited: what was true at the last look still is.
     if (!usable() || refused) {
       // Closed, refused, or its control lost while the CLI was fetched: what waited is dropped, and nothing starts.
       waiting.length = 0;
       if (!inner.isClosed) inner.close(turn.noSpawn ? 'control connection lost' : 'the connection is no longer usable');
+      return;
+    }
+    if (waited && stopped()) {
+      // It is over here, with no folder made and no seal: what is left of an earlier turn may still write into the
+      // conversation.
+      waiting.length = 0;
+      inner.send({ type: 'error', message: 'the main side ended the turn before its CLI started' });
+      executorChannel.send({ type: 'exit', code: null, signal: null, cleared: true });
+      inner.close('stopped');
       return;
     }
 
@@ -884,15 +1106,31 @@ export function startAgent(options: AgentOptions): RunningAgent {
           const startedAt = (hooks.startTime ?? processStartTime)(event.pid);
           try {
             if (!startedAt) throw new Error('its start time could not be read');
-            ledger.record({
+            const record = {
               runId,
               pid: event.pid,
               startedAt,
+              born: processStartTime(event.pid, 'UTC'),
               sessionKey: turn.ref.sessionKey,
               turnId: turn.ref.turnId,
               channelId: frame.channelId,
               marker: event.marker,
               turnStartedAt: event.since,
+            };
+            ledger.record(record);
+            const end = (reason: string) => {
+              if (turn.cliExited) return;
+              inner.send({ type: 'error', message: `${reason}: it was ended` });
+              signalGroup(event.pid, 'SIGKILL');
+              signalPids([event.pid], 'SIGKILL');
+            };
+            cliRuns.set(runId, {
+              record,
+              noted: event.noted,
+              looking: event.looking,
+              end,
+              written: new Map(),
+              gone: new Map(),
             });
           } catch (error) {
             const reason = (error as Error).message;
@@ -924,6 +1162,13 @@ export function startAgent(options: AgentOptions): RunningAgent {
           // nothing is paused after. Its pid is no longer the CLI's to root the tree at.
           turn.cliExited = true;
           processes.release();
+          // What is left is known by these names only: an agent killed meanwhile leaves them to the next one.
+          keepNoted(runId);
+          return;
+        case 'noted':
+          // At once: an agent that is killed now leaves a record that names all it has seen. It comes with a look at the
+          // process list that found something new, four times a second at most.
+          keepNoted(runId);
           return;
         case 'exited':
           // RN-6 — the CLI is gone (its pid may be another program's soon); a release still owed is retried here.
@@ -981,6 +1226,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // root is the turn's own and goes when its connection does (review R1 of #1553). RN-9 — with a chosen checkout
       // (where the CLI works and the turn writes) named, the uploads still in the card's folder.
       materialize: async (spawn, cwd, checkout, cardFolderFd) => {
+        releaseProfile?.(); // Made for a start that could not be.
         const made = await materializeProfile({
           profile: spawn.profile,
           folder: cwd,
@@ -1015,6 +1261,18 @@ export function startAgent(options: AgentOptions): RunningAgent {
         if (inner.isClosed) made.release();
         return made.args;
       },
+      // No CLI starts while its connection is gone, nor on what was checked before it came back.
+      mayStart: () => {
+        const may = !wasLost;
+        wasLost &&= !settled();
+        if (may) return true;
+        heldSince ??= performance.now();
+        if (performance.now() - heldSince >= timing.earlierTurnWaitMs) {
+          refuseInput('the main host did not answer on its connection in time');
+        }
+        return false;
+      },
+      listProcesses: hooks.table,
       listSession: hooks.listSession,
       findMarked: hooks.findMarked,
       killGraceMs: timing.killGraceMs,
@@ -1114,15 +1372,23 @@ export function startAgent(options: AgentOptions): RunningAgent {
 
   // ── control connection ───────────────────────────────────────────────────────────────────────────────────────────
 
-  const scheduleReconnect = () => {
+  /** `turnedAway`: the main host was there and did not take this node; `lost`: it had taken it. */
+  const scheduleReconnect = (turnedAway: boolean, lost: boolean) => {
     if (finishing || reconnectTimer) return;
-    const delay = reconnectDelay(attempt, {
-      initialMs: timing.reconnectInitialMs,
+    if (lostAt !== undefined && performance.now() - lostAt >= timing.reconnectSoonMs) {
+      // Those minutes are over: the back-off starts at its first step, whatever was refused in them.
+      lostAt = undefined;
+      attempt = 0;
+    }
+    const soon = !turnedAway && lostAt !== undefined;
+    const delay = reconnectDelay(soon ? 0 : attempt, {
+      initialMs: soon ? timing.reconnectSoonStepMs : timing.reconnectInitialMs,
       maxMs: timing.reconnectMaxMs,
       random: options.random,
     });
-    attempt += 1;
-    log(`control: disconnected${lastError ? ` (${lastError})` : ''}; reconnecting in ${delay} ms`);
+    attempt = soon ? 0 : attempt + 1;
+    // One line for all the looks of these minutes.
+    if (lost || !soon) log(`control: disconnected${lastError ? ` (${lastError})` : ''}; reconnecting in ${delay} ms`);
     reconnectTimer = setTimeout(() => {
       reconnectTimer = undefined;
       connect();
@@ -1136,7 +1402,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
   const onControlLost = () => {
     const doomed: FrameChannel[] = [];
     for (const turn of turns.values()) {
-      if (turn.channel.isClosed) continue;
+      // One that waits for an earlier turn starts nothing before its connection is back, and goes on with it.
+      if (turn.channel.isClosed || turn.waits?.()) continue;
       if (turn.pid === undefined) {
         turn.noSpawn = true;
         turn.channel.close('control connection lost before the CLI started');
@@ -1259,7 +1526,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
 
   const connect = () => {
     if (finishing) return;
-    setState('connecting');
+    // While it looks for the main host it has lost, twice a second, it stays offline: not two writes for each look.
+    if (state !== 'offline' || lostAt === undefined) setState('connecting');
     const socket = new WebSocket(`${wsOrigin}/agent/connect`, {
       maxPayload: MAX_CONTROL_FRAME_BYTES * 2,
       handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
@@ -1267,14 +1535,19 @@ export function startAgent(options: AgentOptions): RunningAgent {
     control = socket;
     let helloSent = false;
     let isAccepted = false;
+    let turnedAway = false;
     let lastHeard = Date.now();
     const send = (frame: ControlFrame) => {
       if (socket.readyState === WebSocket.OPEN) socket.send(encodeControlFrame(frame));
     };
     // RN-7 (#1538) — the main side's reads of a card folder on this connection: each answered at once, never dropped.
     const reads = createNodeReadServer({ workRoot: credentials.workRoot, checkCheckout, send, log });
-    const abandon = (why: string) => {
+    const abandon = (why: string, silent = false) => {
+      // One that has turned this node away has said why, though its connection does not close.
+      if (silent && turnedAway) return socket.terminate();
       lastError = why;
+      // Silence is no answer: the main host may be starting.
+      turnedAway = !isAccepted && !silent;
       log(`control: ${why}`);
       send({ type: 'bye', reason: why.slice(0, 200) });
       socket.terminate();
@@ -1284,6 +1557,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       isAccepted = true;
       accepted = socket;
       attempt = 0;
+      lostAt = undefined;
       lastError = undefined;
       log(`online as ${credentials.nodeId} at ${credentials.url}`);
       setState('online');
@@ -1295,15 +1569,20 @@ export function startAgent(options: AgentOptions): RunningAgent {
 
     const heartbeat = setInterval(() => {
       if (Date.now() - lastHeard > timing.deadAfterMs) {
-        abandon(`no answer from the main host for ${timing.deadAfterMs} ms`);
+        abandon(`no answer from the main host for ${timing.deadAfterMs} ms`, true);
         return;
       }
       if (helloSent) send({ type: 'ping' });
     }, timing.pingIntervalMs);
     heartbeat.unref?.();
+    let acceptTimer: ReturnType<typeof setTimeout> | undefined;
 
     socket.on('open', () => {
       lastHeard = Date.now();
+      acceptTimer = setTimeout(() => {
+        if (!isAccepted) abandon(`the main host did not take this node within ${timing.acceptWithinMs} ms`, true);
+      }, timing.acceptWithinMs);
+      acceptTimer.unref?.();
     });
     socket.on('message', (raw) => {
       lastHeard = Date.now();
@@ -1392,6 +1671,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
           return;
         case 'bye':
           lastError = frame.reason;
+          turnedAway = !isAccepted;
           log(`the main host closed the connection: ${frame.reason}`);
           socket.close(1000);
           return;
@@ -1399,16 +1679,20 @@ export function startAgent(options: AgentOptions): RunningAgent {
     });
     socket.on('error', (error) => {
       lastError = error.message;
+      if (refusedByMainHost(error.message)) turnedAway = true;
     });
-    socket.on('close', () => {
+    socket.on('close', (code) => {
+      if (code === 1013) turnedAway = true; // `busy`: too many handshakes, told after the upgrade.
       clearInterval(heartbeat);
+      clearTimeout(acceptTimer);
       reads.close();
       if (control === socket) control = undefined;
       if (accepted === socket) accepted = undefined;
       if (finishing) return;
       if (isAccepted) onControlLost();
+      if (isAccepted) lostAt = performance.now();
       setState('offline');
-      scheduleReconnect();
+      scheduleReconnect(turnedAway, isAccepted);
     });
   };
 

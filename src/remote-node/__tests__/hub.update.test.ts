@@ -167,6 +167,19 @@ describe('RN-10a — the hub offers the served agent', () => {
     expect(peer.frames.filter((f) => f.type === 'update')).toHaveLength(1);
   });
 
+  // #1768 — quiet after the first node came (the first turns are resumed then); the keep-alive rounds offer it after that.
+  it('not at the hello of the first node: a keep-alive round offers it once the host’s first minutes are over', async () => {
+    await main.close();
+    const agentUpdateTiming = { quietAtStartMs: 600 };
+    main = await startRoutesServer({ dataDir, bundlePath, hub: { pingIntervalMs: 100 }, agentUpdateTiming });
+    const node = addNode();
+    const peer = await connect(node);
+    await sleep(300);
+    expect(peer.frames.some((f) => f.type === 'update')).toBe(false);
+    expect(await peer.next('update')).toMatchObject({ version: SERVED });
+    expect(peer.frames.filter((f) => f.type === 'challenge')).toHaveLength(1); // on the connection it had
+  });
+
   it('an agent older than 0.5.0 never gets the frame', async () => {
     const node = addNode();
     const peer = await connect(node, '0.4.0');

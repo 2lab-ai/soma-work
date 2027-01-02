@@ -307,6 +307,7 @@ function serve(
     baseEnv?: Record<string, string>;
     spawnEnv?: NodeExecutorConfig['spawnEnv'];
     materialize?: NodeExecutorConfig['materialize'];
+    mayStart?: NodeExecutorConfig['mayStart'];
     checkCheckout?: NodeExecutorConfig['checkCheckout'];
     killGraceMs?: number;
     executable?: string;
@@ -321,6 +322,8 @@ function serve(
     backlogTimeoutMs?: number;
     backlogHardBytes?: number;
     onEvent?: (event: NodeExecutorEvent) => void;
+    /** The exit, and the close after it, wait for this: what the mirror of a turn does with them. */
+    sealed?: Promise<void>;
   } = {},
 ): Session {
   const { main, node } = channelPair();
@@ -346,10 +349,23 @@ function serve(
   main.onClose(() => {
     closed = true;
   });
-  serveProcessChannel(node, {
+  const { sealed } = overrides;
+  const served: FrameChannel = sealed
+    ? {
+        send: (frame) => (frame.type === 'exit' ? !!sealed.then(() => node.send(frame)) : node.send(frame)),
+        onFrame: (listener) => node.onFrame(listener),
+        onClose: (listener) => node.onClose(listener),
+        close: (reason) => void sealed.then(() => node.close(reason)),
+        get isClosed() {
+          return node.isClosed;
+        },
+      }
+    : node;
+  serveProcessChannel(served, {
     baseEnv: overrides.baseEnv ?? { PATH: process.env.PATH ?? '/usr/bin:/bin' },
     ...(overrides.spawnEnv ? { spawnEnv: overrides.spawnEnv } : {}),
     ...(overrides.materialize ? { materialize: overrides.materialize } : {}),
+    ...(overrides.mayStart ? { mayStart: overrides.mayStart } : {}),
     ...(overrides.checkCheckout ? { checkCheckout: overrides.checkCheckout } : {}),
     resolveCli: (version) =>
       version === '1.0.0' ? (overrides.executable ?? (cli ? wrappers[cli] : undefined)) : undefined,
@@ -579,6 +595,144 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect((session.received[0] as { message: string }).message).toMatch(/did not match its hash/);
     expect(session.exit()).toMatchObject({ code: null, signal: null, cleared: true });
     expect(session.events.map((e) => e.type)).toEqual(['created-cwd', 'refused']);
+  });
+
+  // Bot review of #1768 at 066d8caf (P1): the exit of a mirrored turn waits for its seal, so its connection is still
+  // open when the profile is ready.
+  it.each([
+    ['the profile is made', 'profile', false],
+    ['the profile of a checkout turn is made', 'profile', true],
+    ['the checkout is checked', 'check', true],
+  ] as const)('a stop while %s: refused once, and nothing starts, though the connection is still open', async (_what, at, chosen) => {
+    const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'allowed-')));
+    const repo = path.join(root, 'repo');
+    fs.mkdirSync(repo);
+    let ready: () => void = () => {};
+    let seal: () => void = () => {};
+    const reached: string[] = [];
+    const step = (name: string) => {
+      reached.push(name);
+      return name === at ? new Promise<void>((resolve) => (ready = resolve)) : Promise.resolve();
+    };
+    const session = serve('envDump', {
+      workRoot,
+      sealed: new Promise((resolve) => (seal = resolve)),
+      checkCheckout: () => step('check').then(() => ({ path: repo })),
+      materialize: () => step('profile').then(() => []),
+    });
+    session.main.send(
+      spawnFrame(chosen ? repo : 's-stop', {
+        ...(chosen ? { checkout: { root, cardFolder: 's-stop' } } : {}),
+        profile: { plugins: [], uploads: [] },
+      }),
+    );
+    await until(() => reached.includes(at), 5_000, 'the preparation');
+    session.main.send({ type: 'kill', signal: 'SIGTERM' });
+    session.main.send({ type: 'kill', signal: 'SIGKILL' });
+    await until(() => session.events.some((e) => e.type === 'refused'), 5_000, 'the refusal');
+    ready();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(session.main.isClosed).toBe(false);
+    seal();
+    await until(session.closed, 5_000, 'close');
+    expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+    expect(session.exit()).toMatchObject({ cleared: true });
+    expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
+    expect(reached.at(-1)).toBe(at);
+  });
+
+  // Bot review of #1768 at 839d1617 (P1): nothing waits between what was checked of a spawn and its CLI.
+  describe.each([
+    ['a card folder', false],
+    ['a checkout', true],
+  ] as const)('a spawn in %s that is ready and may not start yet', (_where, chosen) => {
+    const OTHER_CARD = 's-other';
+    async function notYet(
+      more: { second?: () => { path: string } | { problem: string }; fails?: boolean; linked?: boolean } = {},
+    ) {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'allowed-')));
+      const repo = path.join(root, 'repo');
+      fs.mkdirSync(repo);
+      if (more.linked) {
+        fs.mkdirSync(path.join(workRoot, 's-real'));
+        fs.symlinkSync('s-real', path.join(workRoot, 's-again'));
+      }
+      const may = { start: false };
+      const made: string[] = [];
+      let checks = 0;
+      const session = serve('envDump', {
+        workRoot,
+        checkCheckout: async () => (++checks > 1 && more.second ? more.second() : { path: repo }),
+        materialize: async () => {
+          made.push(`--made-${made.length + 1}`);
+          if (more.fails && made.length === 1) throw new Error('the main host did not answer');
+          return [made.at(-1) as string];
+        },
+        mayStart: () => may.start,
+      });
+      session.main.send(
+        spawnFrame(chosen ? repo : 's-again', {
+          ...(chosen ? { checkout: { root, cardFolder: 's-again' } } : {}),
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
+      session.main.send({ type: 'stdin-end' });
+      await until(() => made.length === 1, 5_000, 'the preparation');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect([made.length, session.events.some((e) => e.type === 'spawned')]).toEqual([1, false]);
+      return { session, may, made, checks: () => checks, folder: path.join(workRoot, 's-again') };
+    }
+
+    it.each([
+      ['', false],
+      [', also when it could not be made ready without its connection', true],
+    ])('is made ready again from the start once it may, and starts once, with what it was sent%s', async (_when, fails) => {
+      const { session, may, made, checks } = await notYet({ fails });
+      may.start = true;
+      await until(() => session.exit() !== undefined, 10_000, 'exit');
+      expect(session.exit()).toMatchObject({ code: 0 });
+      expect([made.length, checks()]).toEqual([2, chosen ? 2 : 0]);
+      expect(session.events.filter((e) => e.type === 'spawned')).toHaveLength(1);
+      expect((JSON.parse(session.stdout()) as { argv: string[] }).argv).toContain('--made-2');
+    });
+
+    // Bot review of #1768 at fec7b536 (P1): an upload would go there, and the turn's mirror stay with the folder before.
+    it.each([
+      ['a link to another card’s', (folder: string) => fs.symlinkSync(OTHER_CARD, folder)],
+      ['a new one', (folder: string) => fs.mkdirSync(folder)],
+      ['none', () => undefined],
+      ['a link that leads elsewhere now', (folder: string) => fs.symlinkSync(OTHER_CARD, folder), true],
+    ])('is refused when the card’s folder is another one by then (%s): nothing more is made in it', async (_what, put, linked = false) => {
+      const { session, may, made, folder } = await notYet({ linked });
+      fs.mkdirSync(path.join(path.dirname(folder), OTHER_CARD));
+      fs.renameSync(folder, `${folder}-before`);
+      put(folder);
+      may.start = true;
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.find((f) => f.type === 'error')).toMatchObject({
+        message: 'the folder of this turn changed while it was made ready',
+      });
+      expect([made.length, session.events.some((e) => e.type === 'spawned')]).toEqual([1, false]);
+    });
+
+    it('ends when it is stopped meanwhile: nothing starts, and nothing is made ready any more', async () => {
+      const { session, may, made } = await notYet();
+      session.main.send({ type: 'kill', signal: 'SIGTERM' });
+      await until(session.closed, 5_000, 'close');
+      may.start = true;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(session.exit()).toMatchObject({ cleared: true });
+      expect([made.length, session.events.some((e) => e.type === 'spawned')]).toEqual([1, false]);
+    });
+
+    it.runIf(chosen)('is refused when the checkout does not pass any more', async () => {
+      const { session, may, made } = await notYet({ second: () => ({ problem: 'its hooks are in the tree' }) });
+      may.start = true;
+      await until(session.closed, 5_000, 'close');
+      expect([made.length, session.events.some((e) => e.type === 'spawned')]).toEqual([1, false]);
+    });
   });
 
   // Bot review of #1553 at 96549cbd (P1): the folder checked before the profile is made must still be that folder when
@@ -1569,6 +1723,9 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.exit()).toMatchObject({ cleared: false });
     expect(session.aliveAt.get('exit')).toBe(false);
     expect(session.events.some((e) => e.type === 'cleanup-blind')).toBe(true);
+    // Whoever ends the turn beside or after it knows whom to look for: nothing else finds a helper without the marker.
+    const spawned = session.events.find((e) => e.type === 'spawned') as { noted: ReadonlyMap<number, string> };
+    expect(spawned.noted.get(pids[0])).toMatch(/\d{4}/);
   });
 
   it('with the session unreadable, the CLI’s process group still gets SIGTERM and the whole grace before SIGKILL', async () => {

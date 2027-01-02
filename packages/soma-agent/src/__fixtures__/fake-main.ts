@@ -134,6 +134,11 @@ export interface FakeMain {
   silenceControl(nodeId: string): void;
   /** Refuse every authentication from now on (`bye`), as a main that does not accept the node would. */
   refuseAuth(on: boolean): void;
+  /**
+   * What stands in this host's place answers each new control connection: an HTTP status, a cut line, an open one on which
+   * nobody speaks, or one that says goodbye (`bye`) and does not close. Undefined: none.
+   */
+  away(answer: string | 'cut' | 'busy' | 'silent' | undefined): void;
   /** Answer each `turn-ended` with `turn-ended-ack` (on) or leave it unanswered (off — an ack lost on the way). */
   ackTurnEnded(on: boolean): void;
   /** Send any control frame to the node now (a late or out-of-order answer). */
@@ -174,6 +179,7 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
   const confirmed = new Set<string>(); // `sessionKey turnId` the node reported cleared over control
   const issuedTokens: string[] = [];
   let refusing = false;
+  let instead: string | undefined;
   let acking = true;
   const listeners = new Set<() => void>();
   const record = (event: FakeMainEvent) => {
@@ -335,6 +341,19 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
   server.on('upgrade', (req, socket, head) => {
     const url = req.url ?? '';
     if (url === '/agent/connect') {
+      if (instead !== undefined) {
+        record({ type: 'connect', at: Date.now() });
+        if (instead === 'cut') socket.destroy();
+        else if (instead === 'silent') wss.handleUpgrade(req, socket, head, () => undefined);
+        else if (instead === 'bye')
+          wss.handleUpgrade(req, socket, head, (ws) => {
+            ws.send(encodeControlFrame({ type: 'bye', reason: 'not now' }));
+            socket.pause();
+          });
+        else if (instead === 'busy') wss.handleUpgrade(req, socket, head, (ws) => ws.close(1013, 'busy'));
+        else refuseUpgrade(socket, instead);
+        return;
+      }
       wss.handleUpgrade(req, socket, head, (ws) => serveControl(ws));
       return;
     }
@@ -463,6 +482,9 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
     silenceControl(nodeId) {
       const control = controls.get(nodeId);
       if (control) silenced.add(control);
+    },
+    away(answer) {
+      instead = answer;
     },
     refuseAuth(on) {
       refusing = on;

@@ -13,15 +13,20 @@
  *   2. `spawned` — the CLI's pid, its start time, the turn marker and when the turn's CLI started — before the CLI's
  *      binary runs: the agent's launch gate holds the exec until its own run's record names its own pid. Writing it can
  *      fail the spawn: `record` throws, and a start time it could not read is never recorded.
+ *   Beside it, from before it is written, stands `turn-<runId>.named`, empty: what the record says of the CLI's helpers
+ *   (`noted`) is whole as long as that file is there. To write a helper down the file is taken away first, which needs no
+ *   space, and put back behind the new record: an agent that is killed in between, or meets a full disk, leaves a record
+ *   no later agent takes the turn for over on.
  * - A record goes once the turn's result is kept (`turn-reports.ts`) and, for a CLI that ran, once the turn's
  *   processes are confirmed gone: the executor's `exit` said `cleared`, or a sweep confirmed it.
  * - The sweep (at startup, at stop, and later for records kept) takes a `preparing` record as a turn whose CLI never
  *   ran, and judges a `spawned` one exactly as the executor judges a turn's end — the one judgment in
- *   `@soma/remote-node/turn-end`: the CLI's session members, and every same-user process holding the turn marker
- *   wherever it went (a child that called setsid included); SIGTERM, the grace, SIGKILL to the set read again, and a
- *   confirmation that reads the whole set again. A recorded pid now held by another process means the CLI's session is
- *   gone (a pid is not reused while it names a session): the session is not read, the marker still is. A lookup that
- *   fails keeps the record for next time.
+ *   `@soma/remote-node/turn-end`: the CLI's session members, every same-user process holding the turn marker
+ *   wherever it went (a child that called setsid included), and the descendants the executor had noted (`noted`: the
+ *   agent has them of its own turns, and writes them into a record that outlives its turn); SIGTERM, the grace, SIGKILL
+ *   to the set read again, and a confirmation that reads the whole set again. A recorded pid now held by another process
+ *   means the CLI's session is gone (a pid is not reused while it names a session): the session is not read, the marker
+ *   still is. A lookup that fails keeps the record for next time.
  *
  * The same folder holds the one-agent lock (`agent.lock`): two agents on one agent home would sweep each other's CLIs.
  */
@@ -58,6 +63,8 @@ export interface CliProcessRecord {
   readonly pid: number;
   /** `ps -o lstart=` of the process when it was recorded: with the pid, it names the process. */
   readonly startedAt: string;
+  /** The same in UTC, which an agent in another time zone reads alike. Absent: an older agent's. */
+  readonly born?: string;
   readonly sessionKey: string;
   readonly turnId: string;
   readonly channelId: string;
@@ -65,6 +72,14 @@ export interface CliProcessRecord {
   readonly marker: string;
   /** When the turn's CLI was started (ms since the epoch): a process older than that is not the turn's. */
   readonly turnStartedAt: number;
+  /**
+   * The CLI's descendants its executor has noted (pid, start time), those that were there when this was written: about a
+   * second after one is seen while the CLI runs, and before its end is cleaned up. A helper with a session of its own and
+   * without the marker is found by these alone.
+   */
+  readonly noted?: ReadonlyArray<readonly [pid: number, started: string]>;
+  /** `noted` is whole only while `turn-<runId>.named` is there. Absent: an older agent's, which kept no such names. */
+  readonly named?: true;
 }
 
 export type TurnRecord = PreparingRecord | CliProcessRecord;
@@ -74,14 +89,19 @@ export function newRunId(): string {
   return randomBytes(16).toString('hex');
 }
 
-/** The start time of `pid` as `ps` reports it (second resolution), or undefined when no such process runs. */
-export function processStartTime(pid: number): string | undefined {
+/**
+ * The start time of `pid` as `ps` reports it (second resolution), or undefined when no such process runs, or `ps` does
+ * not say (within `timeout` ms, if given). In this machine's time zone: the lock and the records of older agents hold it so.
+ */
+export function processStartTime(pid: number, zone?: 'UTC', timeout?: number): string | undefined {
   if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
   try {
     const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
       encoding: 'utf8',
-      env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+      env: { PATH: '/usr/bin:/bin', LC_ALL: 'C', ...(zone ? { TZ: zone } : {}) },
       stdio: ['ignore', 'pipe', 'ignore'],
+      timeout,
+      killSignal: 'SIGKILL',
     }).trim();
     return out ? out.replace(/\s+/g, ' ') : undefined;
   } catch {
@@ -96,6 +116,31 @@ export function isSameProcess(pid: number, startedAt: string): boolean {
 
 const RUN_ID = /^[0-9a-f]{32}$/;
 const RECORD = /^turn-([0-9a-f]{32})\.json$/;
+/** See {@link CliProcessRecord.named}. */
+const namedFile = (runDir: string, runId: string) => path.join(runDir, `turn-${runId}.named`);
+/** That file, not something else in its place. */
+const isNamed = (runDir: string, runId: string): boolean => {
+  try {
+    return fs.lstatSync(namedFile(runDir, runId)).isFile();
+  } catch {
+    return false;
+  }
+};
+
+function isNoted(value: unknown): value is Array<[number, string]> {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (entry) =>
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        Number.isSafeInteger(entry[0]) &&
+        entry[0] > 1 &&
+        typeof entry[1] === 'string' &&
+        entry[1] !== '',
+    )
+  );
+}
 
 function parseRecord(value: unknown, runId: string): TurnRecord | undefined {
   const r = value as Record<string, unknown> | undefined;
@@ -121,7 +166,9 @@ function parseRecord(value: unknown, runId: string): TurnRecord | undefined {
     typeof r.marker !== 'string' ||
     r.marker === '' ||
     typeof r.turnStartedAt !== 'number' ||
-    !Number.isFinite(r.turnStartedAt)
+    !Number.isFinite(r.turnStartedAt) ||
+    (r.born !== undefined && typeof r.born !== 'string') ||
+    (r.noted !== undefined && !isNoted(r.noted))
   ) {
     return undefined;
   }
@@ -132,17 +179,50 @@ function parseRecord(value: unknown, runId: string): TurnRecord | undefined {
     startedAt: r.startedAt,
     marker: r.marker,
     turnStartedAt: r.turnStartedAt,
+    ...(typeof r.born === 'string' ? { born: r.born } : {}),
+    ...(isNoted(r.noted) ? { noted: r.noted } : {}),
+    ...(r.named === true ? { named: true as const } : {}),
   };
+}
+
+export interface UnreadableRecord {
+  readonly unreadable: string;
+  readonly reason: string;
 }
 
 export interface CliProcessLedger {
   /** Write the turn's `preparing` record (atomically, 0600). Throws when it cannot — its data connection must then not open. */
   prepare(record: Omit<PreparingRecord, 'state'>): void;
   /** Write the turn's `spawned` record over it (atomically, 0600). Throws when it cannot — the CLI must then not run. */
-  record(record: Omit<CliProcessRecord, 'state'>): void;
+  record(record: Omit<CliProcessRecord, 'state' | 'noted' | 'named'>): void;
+  /**
+   * Write what the CLI of that run has started into its record. Why it could not, else undefined: the record does not count
+   * as whole then. Who still knows those processes ends them and removes it; for anyone else the turn is never confirmed
+   * over ({@link sweepOrphanClis}). Throws when not even that can be said of the record: then the turn must end while this
+   * process knows.
+   */
+  addNoted(record: Omit<CliProcessRecord, 'state' | 'named'>): Error | undefined;
+  /** Nothing of that run is left here, though its record is (its result could not be kept): nobody waits for it. */
+  isOver(runId: string): void;
   /** Remove the record of that one run. */
   remove(runId: string): void;
   list(): TurnRecord[];
+  /**
+   * What on record may be a CLI of this session that still runs: `cli`, one that started; or a record (or the folder) that
+   * cannot be read, which counts for every session, since whose it is cannot be told. `withinMs`: an answer from a look
+   * that old is good enough (many turns that wait ask together, and a look reads every record).
+   */
+  leftFor(sessionKey: string, withinMs?: number): 'cli' | UnreadableRecord | undefined;
+}
+
+/** The record first: alone it would stand for a turn nobody can confirm. The other, alone, stands for nothing. */
+function removeRecord(runDir: string, file: string, runId: string): void {
+  fs.rmSync(file, { force: true });
+  try {
+    fs.rmSync(namedFile(runDir, runId), { force: true });
+  } catch {
+    // It stands for nothing any more.
+  }
 }
 
 export function createCliProcessLedger(runDir: string): CliProcessLedger {
@@ -150,10 +230,57 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
     if (!RUN_ID.test(runId)) throw new Error(`not a run id: ${JSON.stringify(runId)}`);
     return path.join(runDir, `turn-${runId}.json`);
   };
-  // One line, `pid` before any other number and never last: the launch gate reads `"pid":<its own pid>,` in it.
+  // One line, `pid` before any other number and never last: the launch gate reads `"pid":<its own pid>,` in it. (The
+  // pids of `noted` have no name there.)
   const write = (record: TurnRecord) => {
     makeDir(runDir, 0o700);
     writeFileAtomic(file(record.runId), `${JSON.stringify(record)}\n`, 0o600);
+    lastLook = undefined;
+  };
+  /** What {@link CliProcessLedger.leftFor} saw last. Only this process writes records here: a write ends it. */
+  let lastLook: ({ readonly at: number } & ReturnType<typeof look>) | undefined;
+  const over = new Set<string>();
+  const spawnedRecord = (record: Omit<CliProcessRecord, 'state' | 'named'>): CliProcessRecord => ({
+    state: 'spawned',
+    runId: record.runId,
+    pid: record.pid,
+    startedAt: record.startedAt,
+    sessionKey: record.sessionKey,
+    turnId: record.turnId,
+    channelId: record.channelId,
+    marker: record.marker,
+    turnStartedAt: record.turnStartedAt,
+    named: true,
+    ...(record.born ? { born: record.born } : {}),
+    ...(record.noted?.length ? { noted: record.noted } : {}),
+  });
+  /** The sessions with a CLI on record, and the first record (or the folder) nobody can read. */
+  const look = (): { readonly sessions: ReadonlySet<string>; readonly unreadable?: UnreadableRecord } => {
+    const sessions = new Set<string>();
+    let names: string[];
+    try {
+      names = fs.readdirSync(runDir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { sessions };
+      return { sessions, unreadable: { unreadable: runDir, reason: (error as Error).message } };
+    }
+    let unreadable: UnreadableRecord | undefined;
+    for (const name of names) {
+      const match = name.match(RECORD);
+      if (!match) continue;
+      const full = path.join(runDir, name);
+      let reason = 'it is not a turn record';
+      try {
+        const record = parseRecord(JSON.parse(fs.readFileSync(full, 'utf8')), match[1]);
+        if (record?.state === 'spawned' && !over.has(record.runId)) sessions.add(record.sessionKey);
+        if (record) continue;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; // Gone meanwhile.
+        reason = (error as Error).message;
+      }
+      unreadable ??= { unreadable: full, reason };
+    }
+    return { sessions, unreadable };
   };
   return {
     prepare(record) {
@@ -168,20 +295,29 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
     record(record) {
       if (!record.startedAt) throw new Error(`no start time for pid ${record.pid}: not recorded`);
       if (!record.marker) throw new Error(`no turn marker for pid ${record.pid}: not recorded`);
-      write({
-        state: 'spawned',
-        runId: record.runId,
-        pid: record.pid,
-        startedAt: record.startedAt,
-        sessionKey: record.sessionKey,
-        turnId: record.turnId,
-        channelId: record.channelId,
-        marker: record.marker,
-        turnStartedAt: record.turnStartedAt,
-      });
+      // First: the CLI runs as soon as its record is there, and a record without that file is confirmed by nobody else.
+      makeDir(runDir, 0o700);
+      fs.writeFileSync(namedFile(runDir, record.runId), '', { mode: 0o600 });
+      write(spawnedRecord(record));
+    },
+    addNoted(record) {
+      const named = namedFile(runDir, record.runId);
+      fs.rmSync(named, { force: true });
+      try {
+        write(spawnedRecord(record));
+        fs.writeFileSync(named, '', { mode: 0o600 });
+        return undefined;
+      } catch (error) {
+        return error as Error;
+      }
+    },
+    isOver(runId) {
+      over.add(runId);
+      lastLook = undefined;
     },
     remove(runId) {
-      fs.rmSync(file(runId), { force: true });
+      removeRecord(runDir, file(runId), runId);
+      over.delete(runId);
     },
     list() {
       if (!fs.existsSync(runDir)) return [];
@@ -198,6 +334,11 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
       }
       return out;
     },
+    leftFor(sessionKey, withinMs = 0) {
+      if (!lastLook || performance.now() - lastLook.at >= withinMs) lastLook = { at: performance.now(), ...look() };
+      // The unreadable one first: the session's own CLI ends by itself, that one is there until somebody removes it.
+      return lastLook.unreadable ?? (lastLook.sessions.has(sessionKey) ? 'cli' : undefined);
+    },
   };
 }
 
@@ -210,10 +351,34 @@ export interface ProcessHooks {
   readonly signal?: (pid: number, signal: NodeJS.Signals) => void;
   /** Signal a process group (default `kill(-pgid)`) — used only for a session that is still the CLI's. */
   readonly signalGroup?: (pgid: number, signal: NodeJS.Signals) => void;
+  /** A process's start time as a record has it (default {@link processStartTime}). */
+  readonly startTime?: (pid: number) => string | undefined;
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
+/** What this process knows of a CLI run of its own, as its executor sees it. */
+export interface SeenRun {
+  /** What the CLI has started, kept up to date; the record has what was there when it was written. */
+  readonly noted: ReadonlyMap<number, string>;
+  /** The look under way that may still add to it. */
+  readonly looking: () => Promise<void> | undefined;
+}
+
+const sameEntries = (a: ReadonlyMap<number, string>, b: ReadonlyMap<number, string>) =>
+  a.size === b.size && [...a].every(([pid, started]) => b.get(pid) === started);
+
 export type SessionSweep = 'ended' | 'cleared' | 'reused' | 'blind';
+
+interface SweepOptions {
+  readonly graceMs: number;
+  /** The longest ending one turn's processes may take (ms) — default `turn-end`'s DEFAULT_CLEANUP_DEADLINE_MS. */
+  readonly cleanupDeadlineMs?: number;
+  readonly hooks?: ProcessHooks;
+  /** What this process knows of its own runs. */
+  readonly seen?: (runId: string) => SeenRun | undefined;
+  /** Why a turn could not be confirmed gone (a process list that failed, a process still there at the deadline). */
+  readonly onError?: (message: string) => void;
+}
 
 /**
  * End everything of the turn a record names, by the executor's own judgment (`turn-end`). `ended`: something of it
@@ -221,15 +386,30 @@ export type SessionSweep = 'ended' | 'cleared' | 'reused' | 'blind';
  * now, and nothing of the turn ran; `blind`: a lookup failed, or something was still there at the cleanup deadline —
  * not confirmed.
  */
-export async function sweepCliSession(
+export async function sweepCliSession(record: CliProcessRecord, options: SweepOptions): Promise<SessionSweep> {
+  const seen = options.seen?.(record.runId);
+  let ended = false;
+  // Three at most: its CLI may live on and start more, and an agent that is revoked must end.
+  for (let pass = 1; ; pass += 1) {
+    const known = new Map(seen?.noted);
+    const outcome = await sweepOnce(record, seen?.noted ?? new Map(record.noted), options);
+    ended ||= outcome === 'ended';
+    // A look the executor began while the CLI ran may come in only now, and name a helper nothing else finds: then all
+    // of it once more, from a new list (the pid may be another program's by now). Waited for only here: nothing holds the
+    // first signal back.
+    const looking = seen?.looking();
+    await looking;
+    const same = !seen || sameEntries(known, seen.noted);
+    if (same && (!looking || pass === 3)) return ended && outcome !== 'blind' ? 'ended' : outcome;
+    if (pass === 3) return 'blind'; // What came last has its name on the record by now.
+  }
+}
+
+/** One pass of {@link sweepCliSession}; `noted`: the descendants to look for besides the session and the marker. */
+async function sweepOnce(
   record: CliProcessRecord,
-  options: {
-    readonly graceMs: number;
-    /** The longest ending the turn's processes may take (ms) — default `turn-end`'s DEFAULT_CLEANUP_DEADLINE_MS. */
-    readonly cleanupDeadlineMs?: number;
-    readonly hooks?: ProcessHooks;
-    readonly onError?: (message: string) => void;
-  },
+  noted: ReadonlyMap<number, string>,
+  options: SweepOptions,
 ): Promise<SessionSweep> {
   const hooks = options.hooks ?? {};
   const signal = hooks.signal ?? ((pid: number, sig: NodeJS.Signals) => signalPids([pid], sig));
@@ -247,11 +427,20 @@ export async function sweepCliSession(
       listFailure = (error as Error)?.message ?? String(error);
     }
     const leader = rows?.find((row) => row.pid === record.pid && !row.state?.startsWith('Z'));
-    const sessionIsOurs = rows !== undefined && (!leader || leader.started === record.startedAt);
+    // An older agent's record has its start time in this machine's time zone alone: read so, too. None: the next look tells.
+    // (The whole agent waits for that look.)
+    const readLocal = hooks.startTime ?? ((pid: number) => processStartTime(pid, undefined, 5_000));
+    const started = leader && (record.born ? leader.started : readLocal(record.pid));
+    if (leader && started === undefined) {
+      rows = undefined;
+      listFailure = 'its start time could not be read';
+    }
+    const sessionIsOurs = rows !== undefined && (!leader || started === (record.born ?? record.startedAt));
     const turn: TurnIdentity = {
       sid: sessionIsOurs ? record.pid : undefined,
       marker: record.marker,
       since: record.turnStartedAt,
+      noted,
     };
     const lookups: TurnLookups = {
       listSession: hooks.listSession ?? ((sid: number) => sessionMembers(sid)),
@@ -303,27 +492,32 @@ export interface SweepResult {
   readonly cleared: TurnRecord[];
 }
 
-/** Sweep every record in `runDir` except the runs in `exclude` (the turns still going here). Never throws for a process list. */
+/**
+ * Sweep every record in `runDir` except the runs in `exclude` (the turns still going here). Never throws for a process
+ * list; throws when the folder is there and cannot be read (nothing was swept then).
+ */
 export async function sweepOrphanClis(
   runDir: string,
-  options: {
-    readonly graceMs: number;
-    /** The longest ending one turn's processes may take (ms) — default `turn-end`'s DEFAULT_CLEANUP_DEADLINE_MS. */
-    readonly cleanupDeadlineMs?: number;
+  options: SweepOptions & {
     readonly exclude?: ReadonlySet<string>;
-    readonly hooks?: ProcessHooks;
-    /** Why a turn could not be confirmed gone (a process list that failed, a process still there at the deadline). */
-    readonly onError?: (message: string) => void;
     /**
      * Called with a record whose turn is confirmed gone, before the record is removed — to keep the turn's result
      * (`turn-reports.ts`). A throw keeps the record for the next try.
      */
     readonly onCleared?: (record: TurnRecord) => void;
+    /** Called once its record is gone, in the same step. */
+    readonly onRemoved?: (runId: string) => unknown;
   },
 ): Promise<SweepResult> {
   const result: SweepResult = { ended: [], reused: [], kept: [], cleared: [] };
-  if (!fs.existsSync(runDir)) return result;
-  for (const name of fs.readdirSync(runDir).sort()) {
+  let names: string[];
+  try {
+    names = fs.readdirSync(runDir).sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result;
+    throw error;
+  }
+  for (const name of names) {
     const match = name.match(RECORD);
     if (!match) continue;
     const runId = match[1];
@@ -353,16 +547,26 @@ export async function sweepOrphanClis(
       result.kept.push(runId);
       continue;
     }
+    const lacksNames = record.state === 'spawned' && record.named === true && !isNamed(runDir, runId);
+    if (lacksNames && !options.seen?.(runId)) {
+      options.onError?.(
+        `${full}: what this CLI had started could not be written down, so nobody can tell that it is over: kept. Once nothing of it runs, remove the file; if the card is still held then, \`agent release\` in its thread frees it`,
+      );
+      result.kept.push(runId);
+      continue;
+    }
     if (outcome === 'reused') result.reused.push(runId);
     if (outcome === 'ended') result.ended.push(runId);
     try {
       options.onCleared?.(record);
+      removeRecord(runDir, full, runId);
+      options.onRemoved?.(runId);
     } catch (error) {
+      // This one stays for the next try; the others go on.
       options.onError?.((error as Error).message);
       result.kept.push(runId);
       continue;
     }
-    fs.rmSync(full, { force: true });
     result.cleared.push(record);
   }
   return result;

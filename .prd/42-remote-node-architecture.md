@@ -154,7 +154,8 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
 - **control** `wss://<대시보드 주소>/agent/connect` — 노드마다 하나, 상시. 첫 프레임은 메인의 `challenge`, 노드는 등록한 Ed25519
   키로 `nodeId|nonce|ts`에 서명한 `auth`(R18, 시계 오차 ±60 s — `AUTH_MAX_CLOCK_SKEW_MS`)와 `hello`로 답한다. 생존은 `ping`/`pong`.
   메인은 수락하지 않은 노드에 `challenge` · `bye` 말고 보내지 않으므로, hello 뒤 첫 프레임이 수락 신호다. 끊기면 노드는 1 s → 60 s
-  지터 백오프로 다시 건다.
+  지터 백오프로 다시 건다. 받아들여졌던 연결이 끊긴 뒤 첫 10분은 0.25–0.5 s마다 건다(메인이 대답하고 거절하면 물러난다) — 대개 메인의 재기동이고, 그 재기동이
+  끊은 턴의 재개가 웹 서버가 뜨고 1–2초 뒤에 시작한다(에이전트 0.7.1, #1768).
 - **data** `wss://<대시보드 주소>/agent/channel/<channelId>` — 턴마다 하나. 메인이 control로 `open-channel`을 보내면 노드가 연다. 그
   위에서 RN-1 프레임(`spawn` · `stdin` · `stdin-end` · `stdout` · `stderr` · `kill` · `flow` · `exit` · `error`)이 CLI 하나를 나른다.
   `exit`의 `cleared`는 노드가 CLI 세션 전체가 사라졌음을 확인했다는 뜻이고, 메인은 그 확인 전까지 세션을 붙들어 둔다(RN-1).
@@ -284,7 +285,7 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | 수명(TTL) | 30 s | RN-2b |
 | 전달 | data 연결 업그레이드의 `Authorization: Bearer <token>` 헤더로만 — URL · 로그 · 파일에 값 없음. 메인은 해시만 보관 | 노드(RN-2a, 시험 C2) · RN-2b |
 | 수락 | 그 순간 발급한 노드의 같은 세대 control이 살아 있을 때만(C3) | RN-2b |
-| CLI 다운로드와 TTL | 노드가 data 연결을 먼저 열어 토큰을 바로 쓰고 CLI는 그 뒤 확보한다(최대 10 분). 그동안 메인이 보낸 프레임은 순서대로 기다린다 — 받은 메시지 바이트 합 16 MiB · 1024개까지, 두 번째 `spawn`은 쌓기 전에 거절. 그 사이 data가 닫히거나 control이 끊기면 기다린 프레임은 버리고 CLI를 시작하지 않는다. 노드는 data 연결을 열기 **전에** 그 턴(sessionKey · turnId · `preparing`)을 디스크에 남긴다 — 남기지 못하면 data 연결을 열지 않는다(토큰 미사용). CLI 확보 중 에이전트가 죽으면 다음 에이전트가 기동 때 그 턴을 `turn-ended {cleared: true}`로 보낸다(CLI는 실행된 적 없음, ack까지 재전송) — C4, 노드 시험 C4 · `agent.waiting.test.ts` · `cli.test.ts` 'killed while it fetched' | 노드(RN-2a) |
+| CLI 다운로드와 TTL | 노드가 data 연결을 먼저 열어 토큰을 바로 쓰고 CLI는 그 뒤 확보한다(최대 10 분). 그다음 같은 세션의 앞 턴이 그 노드에서 끝난 것을 확인할 때까지 기다린다(최대 10분, 넘으면 글로 거절; 연결이 없는 동안에는 시작하지 않고, 준비하다 끊겼으면 처음부터 다시 준비한다; 기다리는 턴은 control이 끊겨도 재부착한다, 고른 체크아웃의 턴은 아니다 — 에이전트 0.7.1, #1768). 그동안 메인이 보낸 프레임은 순서대로 기다린다 — 받은 메시지 바이트 합 16 MiB · 1024개까지, 두 번째 `spawn`은 쌓기 전에 거절. CLI를 확보하는 사이 data가 닫히거나 control이 끊기면 기다린 프레임은 버리고 CLI를 시작하지 않는다. 노드는 data 연결을 열기 **전에** 그 턴(sessionKey · turnId · `preparing`)을 디스크에 남긴다 — 남기지 못하면 data 연결을 열지 않는다(토큰 미사용). CLI 확보 중 에이전트가 죽으면 다음 에이전트가 기동 때 그 턴을 `turn-ended {cleared: true}`로 보낸다(CLI는 실행된 적 없음, ack까지 재전송) — C4, 노드 시험 C4 · `agent.waiting.test.ts` · `cli.test.ts` 'killed while it fetched' | 노드(RN-2a) |
 | 다른 검사 | 턴 토큰(R7) · git 토큰(R8) 검사를 대신하지 않는다 | — |
 
 끊김과 폐기 (C5 · C6 · C7):

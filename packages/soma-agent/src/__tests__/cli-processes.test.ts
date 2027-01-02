@@ -9,13 +9,17 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { isProcessAlive, ProcessListError } from '@soma/remote-node/process-tree';
-import { afterEach, describe, expect, it } from 'vitest';
+import { MIN_CONFIRMATION_SCANS } from '@soma/remote-node/turn-end';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentLockError,
   acquireAgentLock,
+  type CliProcessRecord,
   createCliProcessLedger,
   lockOwnerState,
+  type ProcessHooks,
   processStartTime,
+  type SeenRun,
   sweepOrphanClis,
 } from '../cli-processes';
 
@@ -31,6 +35,8 @@ const noMarked = async (): Promise<number[]> => [];
 const run = (n: number) => n.toString(16).padStart(32, '0');
 /** A process-list row of a stand-in process table (`started`: its start time, which with the pid names a process). */
 const row = (pid: number, started: string) => ({ pid, ppid: 1, state: 'S', started, command: 'x' });
+/** A process's start time as the process list has it. */
+const listedStart = (pid: number) => processStartTime(pid, 'UTC') as string;
 /**
  * The sweep's pause between rounds, as a real (short) timer: the cleanup loop yields to the event loop as it does in
  * production, instead of spinning on resolved promises until its deadline.
@@ -113,6 +119,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
         channelId: 'c1',
         marker: 'm-c1',
         turnStartedAt: T0_MS,
+        named: true,
       },
     ]);
     const file = `turn-${run(4242)}.json`;
@@ -204,7 +211,166 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     expect(ledger.list()).toEqual([]);
   });
 
-  it('ends at startup a recorded CLI group still running as the same process — the whole group', async () => {
+  describe('what on record may be a CLI of a session that still runs', () => {
+    const spawned = (n: number, sessionKey: string) => ({
+      runId: run(n),
+      pid: 4_242,
+      startedAt: 'Mon Nov 30 10:00:00 2026',
+      sessionKey,
+      turnId: 't',
+      channelId: 'c',
+      marker: 'm',
+      turnStartedAt: T0_MS,
+    });
+    const fileOf = (dir: string, n: number) => path.join(dir, `turn-${run(n)}.json`);
+
+    it('one that started, of that session: until its record goes. Not one that never did, nor another session’s', () => {
+      const dir = runDir();
+      const ledger = createCliProcessLedger(dir);
+      ledger.prepare({ runId: run(1), sessionKey: 'a', turnId: 't', channelId: 'c' });
+      ledger.record(spawned(2, 'b'));
+      expect(ledger.leftFor('a')).toBeUndefined();
+      expect(ledger.leftFor('b')).toBe('cli');
+      ledger.remove(run(2));
+      expect(ledger.leftFor('b')).toBeUndefined();
+    });
+
+    // Bot review of #1768 at 798dd1c6: 32 turns may wait, and each asks ten times a second at first.
+    it('many that ask together share one look, and a record written here is in it at once', () => {
+      const dir = runDir();
+      const ledger = createCliProcessLedger(dir);
+      ledger.record(spawned(1, 'a'));
+      expect(ledger.leftFor('a', 60_000)).toBe('cli');
+      fs.rmSync(fileOf(dir, 1)); // behind its back: only a new look sees that
+      expect(ledger.leftFor('a', 60_000)).toBe('cli');
+      expect(ledger.leftFor('b', 60_000)).toBeUndefined();
+      ledger.record(spawned(2, 'b'));
+      expect(ledger.leftFor('b', 60_000)).toBe('cli');
+      fs.rmSync(fileOf(dir, 2));
+      expect(ledger.leftFor('b')).toBeUndefined();
+    });
+
+    // Bot review of #1768 at 81d8b134: the disk was full when the names were to be written, and the agent was restarted.
+    it('one whose helpers could not be written down is over only for who knows them; a later write names them after all', async () => {
+      const dir = runDir();
+      const ledger = createCliProcessLedger(dir);
+      const gone = { ...spawned(1, 'a'), pid: 2 ** 22 + 4242, marker: 'marker-unnamed' };
+      const knows = (...noted: Array<[number, string]>) => ({ noted: new Map(noted), looking: () => undefined });
+      const sweep = (seen?: (runId: string) => SeenRun | undefined, onCleared?: () => void) => {
+        const errors: string[] = [];
+        return sweepOrphanClis(dir, {
+          graceMs: 100,
+          hooks: { findMarked: async () => [] },
+          onError: (message) => errors.push(message),
+          ...(seen ? { seen } : {}),
+          ...(onCleared ? { onCleared } : {}),
+        }).then((result) => ({ kept: result.kept, cleared: result.cleared.length, errors }));
+      };
+      const [record, named] = [`turn-${run(1)}.json`, `turn-${run(1)}.named`];
+      ledger.record(gone);
+      expect(fs.readdirSync(dir).sort()).toEqual([record, named]);
+      const lacksNames = () => fs.rmSync(path.join(dir, named)); // as `addNoted` leaves it when it cannot write
+      lacksNames();
+      expect(ledger.list()).toHaveLength(1);
+      expect(ledger.leftFor('a')).toBe('cli');
+      expect(ledger.leftFor('b')).toBeUndefined();
+
+      expect(await sweep()).toEqual({ kept: [run(1)], cleared: 0, errors: [expect.stringContaining(record)] });
+      expect(await sweep(() => undefined)).toMatchObject({ kept: [run(1)] });
+      fs.mkdirSync(path.join(dir, named)); // something else in its place says nothing
+      expect(await sweep()).toMatchObject({ kept: [run(1)] });
+      fs.rmdirSync(path.join(dir, named));
+      expect(ledger.leftFor('a')).toBe('cli');
+      expect(await sweep(() => knows([2 ** 22 + 4243, 'T9']))).toEqual({ kept: [], cleared: 1, errors: [] });
+      expect(fs.readdirSync(dir)).toEqual([]);
+
+      ledger.record(gone);
+      lacksNames();
+      expect(ledger.addNoted({ ...gone, noted: [[2 ** 22 + 4243, 'T9']] })).toBeUndefined();
+      expect(fs.readdirSync(dir).sort()).toEqual([record, named]);
+      expect(await sweep()).toMatchObject({ kept: [], cleared: 1 });
+      expect(fs.readdirSync(dir)).toEqual([]); // the sweep takes both
+
+      ledger.record(gone);
+      ledger.remove(run(1));
+      expect(fs.readdirSync(dir)).toEqual([]);
+
+      // An agent before 0.7.1 kept no names, and its record says nothing of them: judged as ever.
+      const { named: _not, ...older } = ledger.list()[0] ?? { state: 'spawned', ...gone };
+      fs.writeFileSync(path.join(dir, record), JSON.stringify({ ...older }));
+      expect(await sweep()).toMatchObject({ kept: [], cleared: 1, errors: [] });
+    });
+
+    it('… the record is there only with what says that it is whole, and goes before it', () => {
+      const dir = runDir();
+      const ledger = createCliProcessLedger(dir);
+      const named = path.join(dir, `turn-${run(1)}.named`);
+      fs.mkdirSync(named); // in its way: it can be neither written nor removed as a file
+      expect(() => ledger.record(spawned(1, 'a'))).toThrow();
+      expect(fs.existsSync(fileOf(dir, 1))).toBe(false); // no CLI runs on it
+      fs.writeFileSync(fileOf(dir, 1), 'the record before');
+      expect(() => ledger.addNoted({ ...spawned(1, 'a'), noted: [] })).toThrow();
+      expect(fs.readFileSync(fileOf(dir, 1), 'utf8')).toBe('the record before'); // nothing behind a mark that stays
+      ledger.remove(run(1));
+      expect(fs.readdirSync(dir)).toEqual([path.basename(named)]);
+      fs.rmdirSync(named);
+    });
+
+    it('a turn known to be over here blocks no other, though its record had to stay', () => {
+      const ledger = createCliProcessLedger(runDir());
+      ledger.record(spawned(1, 'a'));
+      expect(ledger.leftFor('a', 60_000)).toBe('cli');
+      ledger.isOver(run(1));
+      expect(ledger.leftFor('a', 60_000)).toBeUndefined();
+      ledger.remove(run(1));
+      ledger.record(spawned(1, 'a'));
+      expect(ledger.leftFor('a')).toBe('cli');
+    });
+
+    it.each([
+      ['cannot be parsed', '{"state":"spaw', /JSON/],
+      ['is no record', '{}', /not a turn record/],
+      [
+        'names what its CLI started in no shape it could be looked for',
+        JSON.stringify({ state: 'spawned', ...spawned(1, 'b'), noted: [{ pid: 7, started: 'T1' }] }),
+        /not a turn record/,
+      ],
+      ['cannot be read', undefined, /EISDIR/],
+    ])('a record that %s counts for every session, by its name, until it is gone', (_what, content, reason) => {
+      const dir = runDir();
+      const ledger = createCliProcessLedger(dir);
+      const file = fileOf(dir, 1);
+      if (content === undefined) fs.mkdirSync(file);
+      else fs.writeFileSync(file, content);
+      expect(ledger.leftFor('a')).toEqual({ unreadable: file, reason: expect.stringMatching(reason) });
+      // Also beside the session's own record, and when that one is gone.
+      ledger.record(spawned(2, 'a'));
+      expect(ledger.leftFor('a')).toMatchObject({ unreadable: file });
+      ledger.remove(run(2));
+      expect(ledger.leftFor('a')).toMatchObject({ unreadable: file });
+      fs.rmSync(file, { recursive: true });
+      expect(ledger.leftFor('a')).toBeUndefined();
+    });
+
+    it('no folder: nothing. One that cannot be looked into counts for every session', () => {
+      const dir = runDir();
+      expect(createCliProcessLedger(path.join(dir, 'none')).leftFor('a')).toBeUndefined();
+      const file = path.join(dir, 'file');
+      fs.writeFileSync(file, '');
+      const inFile = path.join(file, 'run'); // below a file: `existsSync` says no to it, as to a folder it may not see
+      for (const folder of [file, inFile]) {
+        expect(createCliProcessLedger(folder).leftFor('a')).toEqual({
+          unreadable: folder,
+          reason: expect.stringContaining('ENOTDIR'),
+        });
+      }
+    });
+  });
+
+  it.each([
+    ['an older agent’s record', false],
+    ['one with its start time in UTC', true],
+  ])('ends at startup a recorded CLI group still running as the same process — the whole group (%s)', async (_what, born) => {
     const dir = runDir();
     const { leader } = detachedTree();
     await waitFor(() => groupMembers(leader).length >= 3, 3_000);
@@ -221,13 +387,50 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       turnStartedAt: Date.now(),
     });
 
+    // Whose session it is cannot be told while its start time cannot be read.
+    const errors: string[] = [];
+    const unread = { graceMs: 0, hooks: { findMarked: noMarked, startTime: () => undefined } };
+    expect(await sweepOrphanClis(dir, { ...unread, onError: (e) => errors.push(e) })).toMatchObject({ kept: [run(1)] });
+    expect(errors.join()).toContain('its start time could not be read');
+    expect(members.every((pid) => isProcessAlive(pid))).toBe(true);
+
+    // … nor when `ps` fails for every look at that one process: then it does not seem to be there at all.
+    const signals: unknown[] = [];
+    const nowhere = 2 ** 22 + 77;
+    const elsewhere = runDir();
+    const { born: _utc, ...older } = createCliProcessLedger(dir).list()[0] as CliProcessRecord;
+    createCliProcessLedger(elsewhere).record({ ...older, pid: nowhere });
+    expect(
+      await sweepOrphanClis(elsewhere, {
+        graceMs: 0,
+        hooks: {
+          table: async () => [row(nowhere, 'T1')],
+          listSession: async () => [nowhere],
+          findMarked: noMarked,
+          startTime: () => undefined,
+          signal: (...sent) => signals.push(sent),
+          signalGroup: (...sent) => signals.push(sent),
+        },
+      }),
+    ).toMatchObject({ kept: [run(1)] });
+    expect(signals).toEqual([]);
+
+    // This machine has gone to another time zone: the record has it in UTC, too.
+    if (born)
+      for (const one of createCliProcessLedger(dir).list()) {
+        if (one.state === 'spawned')
+          createCliProcessLedger(dir).record({ ...one, startedAt: 'elsewhere', born: listedStart(leader) });
+      }
     const result = await sweepOrphanClis(dir, { graceMs: 500, hooks: { findMarked: noMarked } });
     expect(result.ended).toEqual([run(1)]);
     expect(await waitFor(() => members.every((pid) => !isProcessAlive(pid)), 3_000)).toBe(true);
     expect(createCliProcessLedger(dir).list()).toEqual([]);
   });
 
-  it('leaves alone a recorded pid now held by another process (pid reuse), and forgets the record', async () => {
+  it.each([
+    ['of an older agent', {}],
+    ['', { born: 'Thu Jan 1 00:00:00 1970' }],
+  ])('leaves alone a recorded pid now held by another process (pid reuse), and forgets the record%s', async (_whose, born) => {
     const dir = runDir();
     const { leader } = detachedTree();
     createCliProcessLedger(dir).record({
@@ -235,6 +438,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       pid: leader,
       // Not this process's start time: the CLI recorded here ended long ago and the OS reused its pid.
       startedAt: 'Thu Jan  1 09:00:00 1970',
+      ...born,
       sessionKey: 's',
       turnId: 't',
       channelId: 'c',
@@ -310,6 +514,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
         // 4244 has ended and the OS gave its pid to another program (another start time, outside the session); 4245
         // ignores the SIGTERM and ends at SIGKILL.
         table: async () => [row(4244, termed ? 'T5' : 'T0'), ...(killed ? [] : [row(4245, 'T9')])],
+        startTime: () => 'T0',
         listSession: async () => (killed ? [] : termed ? [4245] : [4244, 4245]),
         findMarked: async () => [],
         signal: (pid, signal) => {
@@ -456,6 +661,261 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     expect(second.ended).toEqual([run(4250)]);
     expect(signals.filter(([p]) => p === 4251).map(([, s]) => s)).toEqual(['SIGTERM', 'SIGKILL']);
     expect(cleared).toEqual([run(4250)]);
+  });
+
+  it('a helper the executor had noted — a session of its own, no marker — is ended before the turn counts as gone; without that note nobody would see it', async () => {
+    const swept = async (noted?: Array<[number, string]>) => {
+      const dir = runDir();
+      const helper = spawn('/bin/sleep', ['74'], { detached: true, stdio: 'ignore', env: {} });
+      children.push(helper);
+      const pid = helper.pid as number;
+      const note = noted ?? [[pid, listedStart(pid)] as [number, string]];
+      createCliProcessLedger(dir).record({
+        runId: run(4260),
+        pid: 2 ** 22 + 4260,
+        startedAt: 'T0',
+        sessionKey: 's',
+        turnId: 't',
+        channelId: 'c',
+        marker: 'm-c',
+        turnStartedAt: T0_MS,
+        ...(note.length > 0 ? { noted: note.map(([p, at]) => [p || pid, at] as const) } : {}),
+      });
+      // An agent that runs in another time zone now.
+      vi.stubEnv('TZ', 'Pacific/Auckland');
+      const result = await sweepOrphanClis(dir, { graceMs: 2_000, hooks: { findMarked: noMarked } }).finally(() =>
+        vi.unstubAllEnvs(),
+      );
+      expect(createCliProcessLedger(dir).list()).toEqual([]);
+      return { result, alive: isProcessAlive(pid) };
+    };
+    expect(await swept()).toMatchObject({ result: { ended: [run(4260)] }, alive: false });
+    // The pid is another program's by now (another start time): left alone. And a record with nothing noted.
+    expect(await swept([[0, 'Mon Nov 30 10:00:00 2026']])).toMatchObject({ result: { ended: [] }, alive: true });
+    expect(await swept([])).toMatchObject({ result: { ended: [] }, alive: true });
+  });
+
+  it('… also when only this process knows of it, and one record that cannot be removed does not stop the sweep', async () => {
+    const dir = runDir();
+    const ledger = createCliProcessLedger(dir);
+    const helper = spawn('/bin/sleep', ['75'], { detached: true, stdio: 'ignore', env: {} });
+    children.push(helper);
+    const pid = helper.pid as number;
+    for (const n of [4270, 4271]) {
+      ledger.record({
+        runId: run(n),
+        pid: 2 ** 22 + n,
+        startedAt: 'T0',
+        sessionKey: `s-${n}`,
+        turnId: 't',
+        channelId: 'c',
+        marker: `m-${n}`,
+        turnStartedAt: T0_MS,
+      });
+    }
+    const errors: string[] = [];
+    const result = await sweepOrphanClis(dir, {
+      graceMs: 2_000,
+      hooks: { findMarked: noMarked },
+      seen: (runId) =>
+        runId === run(4271) ? { noted: new Map([[pid, listedStart(pid)]]), looking: () => undefined } : undefined,
+      onError: (message) => errors.push(message),
+      onCleared: ({ runId }) => {
+        if (runId !== run(4270)) return;
+        const file = path.join(dir, `turn-${runId}.json`);
+        fs.rmSync(file);
+        fs.mkdirSync(file); // what stands there now is not removed as a file
+      },
+    });
+    expect(result).toMatchObject({ kept: [run(4270)], ended: [run(4271)] });
+    expect(errors).toEqual([expect.stringContaining('turn-')]);
+    expect(isProcessAlive(pid)).toBe(false);
+  });
+
+  // Bot review of #1768 at 5576013b: the node is removed while the executor still waits for a list it asked for before
+  // its CLI exited. What that one names, nothing else finds.
+  describe('a helper its executor sees only while the sweep runs', () => {
+    const CLI = { pid: 2 ** 22 + 76, started: 'T0' };
+    const HELPER = { pid: 2 ** 22 + 77, started: 'T7' };
+    const NONE: SeenRun = { noted: new Map(), looking: () => undefined };
+    let dir: string;
+    let running: Map<number, { started: string; leads?: boolean }>;
+    let signalled: number[];
+    beforeEach(() => {
+      dir = runDir();
+      createCliProcessLedger(dir).record({
+        runId: run(4280),
+        pid: CLI.pid,
+        startedAt: CLI.started,
+        sessionKey: 's',
+        turnId: 't',
+        channelId: 'c',
+        marker: 'm',
+        turnStartedAt: T0_MS,
+      });
+      running = new Map([[HELPER.pid, { started: HELPER.started }]]);
+      signalled = [];
+    });
+    /** A machine with what is in `running`; a signal ends it. */
+    const sweep = (
+      seen: SeenRun,
+      more: Partial<Parameters<typeof sweepOrphanClis>[1]> = {},
+      hooks: ProcessHooks = {},
+    ) =>
+      sweepOrphanClis(dir, {
+        graceMs: 0,
+        seen: () => seen,
+        hooks: {
+          table: async () =>
+            [...running].map(([pid, { started }]) => ({
+              pid,
+              ppid: 1,
+              pgid: pid,
+              state: 'S',
+              started,
+              command: 'x',
+            })) as never,
+          startTime: (pid) => running.get(pid)?.started,
+          listSession: async (sid) => (running.get(sid)?.leads ? [sid] : []),
+          findMarked: noMarked,
+          signal: (pid) => {
+            signalled.push(pid);
+            running.delete(pid);
+          },
+          sleep: async () => undefined,
+          ...hooks,
+        },
+        ...more,
+      });
+    /** A look under way, and what it says in the end. */
+    function heldLook() {
+      const noted = new Map<number, string>();
+      let end: () => void = () => undefined;
+      let looking: Promise<void> | undefined = new Promise<void>((resolve) => {
+        end = () => {
+          noted.set(HELPER.pid, HELPER.started);
+          looking = undefined;
+          resolve();
+        };
+      });
+      return { seen: { noted, looking: () => looking } satisfies SeenRun, end: () => end() };
+    }
+
+    it('the CLI is ended at once, the turn is over only after that look, and what it saw is ended too', async () => {
+      running.set(CLI.pid, { started: CLI.started, leads: true });
+      const look = heldLook();
+      let over = false;
+      const swept = sweep(look.seen).finally(() => (over = true));
+      await new Promise((r) => setTimeout(r, 100));
+      expect([over, signalled]).toEqual([false, [CLI.pid]]);
+      look.end();
+      expect(await swept).toMatchObject({ ended: [run(4280)], kept: [] });
+      expect(signalled).toEqual([CLI.pid, HELPER.pid]);
+      expect(fs.readdirSync(dir)).toEqual([]);
+    });
+
+    it('… and a program that got the CLI’s pid meanwhile is left alone', async () => {
+      running.set(CLI.pid, { started: CLI.started, leads: true });
+      const look = heldLook();
+      const swept = sweep(look.seen, {}, { startTime: (pid) => running.get(pid)?.started });
+      await new Promise((r) => setTimeout(r, 100));
+      running.set(CLI.pid, { started: 'T9', leads: true });
+      look.end();
+      expect(await swept).toMatchObject({ ended: [run(4280)], kept: [] });
+      expect(signalled).toEqual([CLI.pid, HELPER.pid]);
+      expect(running.has(CLI.pid)).toBe(true);
+    });
+
+    // Bot review of #1768 at d5034312: the revoked agent left with the first answer.
+    it.each([
+      ['and then it can', 1, { ended: [run(4280)], kept: [] }],
+      ['nor then: once more, and no further', Number.POSITIVE_INFINITY, { ended: [], kept: [run(4280)] }],
+    ])('… also where the first pass could not tell, %s', async (_then, failures, result) => {
+      const look = heldLook();
+      let scans = 0;
+      const findMarked = async () => {
+        scans += 1;
+        if (scans <= failures) throw new Error('the scan failed');
+        return [];
+      };
+      const swept = sweep(look.seen, {}, { findMarked });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(signalled).toEqual([]);
+      look.end();
+      expect(await swept).toMatchObject(result);
+      expect(signalled).toContain(HELPER.pid);
+    });
+
+    it('… and where a look is always under way, as of a CLI that lives on, it ends all the same', async () => {
+      let looks = 0;
+      // As long as it is asked, and for the test's sake not for ever.
+      const looking = () => (++looks < 50 ? new Promise<void>((resolve) => setImmediate(resolve)) : undefined);
+      const findMarked = () => Promise.reject(new Error('the scan failed'));
+      expect(await sweep({ noted: new Map(), looking }, {}, { findMarked })).toMatchObject({ kept: [run(4280)] });
+      expect(looks).toBe(3);
+    });
+
+    it('… also one that starts something new all the time: that turn is not said to be over', async () => {
+      const noted = new Map<number, string>();
+      let looks = 0;
+      const looking = () => Promise.resolve().then(() => void noted.set(++looks + 5_000, 'T7'));
+      expect(await sweep({ noted, looking })).toMatchObject({ kept: [run(4280)] });
+      expect(looks).toBe(3);
+    });
+
+    // Bot review of #1768 at fec7b536 (P1): that look began while the CLI ran, and the pass that ended the CLI was the last.
+    it('… and what the last look names is ended, too, though no pass could tell', async () => {
+      running.set(CLI.pid, { started: CLI.started, leads: true });
+      const noted = new Map<number, string>();
+      let asked = 0;
+      const looking = () => {
+        asked += 1;
+        if (asked === 1) return Promise.resolve();
+        return asked === 2 ? Promise.resolve().then(() => void noted.set(HELPER.pid, HELPER.started)) : undefined;
+      };
+      const findMarked = () => Promise.reject(new Error('the scan failed'));
+      expect(await sweep({ noted, looking }, {}, { findMarked })).toMatchObject({ kept: [run(4280)] });
+      expect([...new Set(signalled)]).toEqual([CLI.pid, HELPER.pid]);
+    });
+
+    it('… and where it saw nothing more, what was ended before it still counts', async () => {
+      let asked = 0;
+      const looking = () => (++asked === 1 ? Promise.resolve() : undefined);
+      const gone: string[][] = [];
+      const result = await sweep(
+        { noted: new Map([[HELPER.pid, HELPER.started]]), looking },
+        { onRemoved: (runId) => gone.push([runId, ...fs.readdirSync(dir)]) },
+      );
+      expect(result).toMatchObject({ ended: [run(4280)], kept: [] });
+      expect(gone).toEqual([[run(4280)]]); // told in the step in which its record goes
+    });
+
+    it('… or is over by then, but came in after the last scan', async () => {
+      let reads = 0;
+      class Late extends Map<number, string> {
+        override *[Symbol.iterator](): MapIterator<[number, string]> {
+          yield* super[Symbol.iterator]();
+          reads += 1;
+          if (reads === 1 + MIN_CONFIRMATION_SCANS) this.set(HELPER.pid, HELPER.started); // after the last one
+        }
+      }
+      expect(await sweep({ ...NONE, noted: new Late() })).toMatchObject({ ended: [run(4280)], kept: [] });
+      expect(signalled).toEqual([HELPER.pid]);
+    });
+  });
+
+  // Bot review of #1768 at 5576013b: read as an empty folder, it armed no further sweep.
+  it('a folder that is there and cannot be read is no empty one', async () => {
+    const dir = runDir();
+    expect(await sweepOrphanClis(path.join(dir, 'none'), { graceMs: 0 })).toMatchObject({ kept: [], cleared: [] });
+    const inside = path.join(dir, 'home', 'run');
+    fs.mkdirSync(inside, { recursive: true });
+    fs.chmodSync(path.dirname(inside), 0o000);
+    try {
+      await expect(sweepOrphanClis(inside, { graceMs: 0 })).rejects.toThrow(/EACCES/);
+    } finally {
+      fs.chmodSync(path.dirname(inside), 0o700);
+    }
   });
 
   it('leaves out the records it is told to (the turns still running)', async () => {
